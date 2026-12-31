@@ -2,6 +2,7 @@
 #include "Controls.h"
 #include "Dpi.h"
 #include "ExportUtil.h"
+#include "IconButton.h"
 #include "ParameterWorkspace.h"
 #include "TextFindSupport.h"
 #include "Theme.h"
@@ -20,9 +21,8 @@ constexpr wchar_t kValue[] = L"DetailDisplayScheme";
 constexpr UINT kSchemeChanged = WM_APP + 1140;
 constexpr UINT kVisibilityChanged = WM_APP + 1141;
 enum : int { kToggle = 1, kFind, kCopy, kExport };
-const wchar_t* Text(const wchar_t* zh, const wchar_t* en) {
-    return PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? zh : en;
-}
+// 说明：Light 界面只显示中文，本文件的按钮、菜单和提示文字直接写中文，不按系统语言切换。
+// LoadScheme 从注册表读取上次保存的详情位置；读不到或值越界时用“下方折叠”。
 DetailDisplayScheme LoadScheme() {
     DWORD value = 0, bytes = sizeof(value);
     if (::RegGetValueW(HKEY_CURRENT_USER, kSettings, kValue, RRF_RT_REG_DWORD,
@@ -56,11 +56,14 @@ bool SetGlobalDetailDisplayScheme(DetailDisplayScheme scheme) {
     for (const auto host : hosts) if (::IsWindow(host)) ::SendMessageW(host, kSchemeChanged, 0, 0);
     return true;
 }
+// CreateDetailDisplayMenu 创建“详细信息位置”子菜单，四项依次对应 DetailDisplayScheme 的四个值。
+// 调用：CreateDetailDisplayMenu(kDetailDisplayMenuId)；入参 firstCommand：第一项的命令 ID；
+// 返回：弹出菜单句柄，失败返回 nullptr；当前方案以单选标记显示。
 HMENU CreateDetailDisplayMenu(UINT firstCommand) {
     const auto menu = ::CreatePopupMenu();
     if (!menu) return nullptr;
-    const wchar_t* labels[]{Text(L"下方折叠", L"Below, collapsed"), Text(L"右侧", L"Right"),
-        Text(L"行内（原生列表使用右侧）", L"Inline (native lists use right pane)"), Text(L"独立窗口", L"Separate window")};
+    // labels：四种详情位置的菜单文字；Light 的列表页不支持行内展开，选“行内”时显示在右侧。
+    const wchar_t* labels[]{L"下方折叠", L"右侧", L"行内（显示在右侧）", L"独立窗口"};
     for (UINT index = 0; index < 4; ++index) ::AppendMenuW(menu, MF_STRING, firstCommand + index, labels[index]);
     UpdateDetailDisplayMenu(menu, firstCommand);
     return menu;
@@ -76,6 +79,8 @@ struct DetailLayoutHost::Impl {
     std::vector<HWND> ancestors; // Only this host's actual parent chain; no global window enumeration/timer.
     RECT area{};
     std::wstring title;
+    HWND tooltip = nullptr;   // 四个按钮共用的悬停提示窗口，按顶层窗口归属，析构时手动销毁。
+    std::wstring toggleTip;   // 展开/收起按钮当前登记的提示文字，相同时不重复登记。
     bool available = false, pageVisible = false, expanded = false, floatingRequested = false, visibilityQueued = false;
 
     ~Impl() {
@@ -87,6 +92,8 @@ struct DetailLayoutHost::Impl {
             ::RemoveWindowSubclass(editor, Keys, 1140);
             ::SetParent(editor, page); // Page retains ownership of its original document/control.
         }
+        // 提示窗口不随子窗口自动销毁，先于按钮所在的面板销毁。
+        if (::IsWindow(tooltip)) ::DestroyWindow(tooltip);
         if (::IsWindow(floating)) ::DestroyWindow(floating);
         if (::IsWindow(pane)) ::DestroyWindow(pane);
     }
@@ -98,13 +105,23 @@ struct DetailLayoutHost::Impl {
     bool visible() const {
         return pageVisible && ::IsWindowVisible(page) && !::IsIconic(::GetAncestor(page, GA_ROOT));
     }
+    // arrangePane 按当前方案摆放详情面板内的按钮与正文，并更新展开/收起按钮的文字和提示。
+    // 调用：面板尺寸、方案或展开状态变化后调用；无入参、无返回值。
     void arrangePane() {
         if (!pane || !editor) return;
         RECT client{};
         ::GetClientRect(pane, &client);
-        const bool collapsed = !isFloating() && !isRight() && !expanded;
-        ::SetWindowTextW(actions[0], collapsed ? Text(L"展开采样详情", L"Show sample details") :
-            (!isFloating() && !isRight() ? Text(L"收起详情", L"Collapse details") : title.c_str()));
+        const bool collapsed = !isFloating() && !isRight() && !expanded; // 下方折叠且未展开。
+        const bool bottom = !isFloating() && !isRight();                 // 详情位于列表下方。
+        // 下方时按钮是“展开/收起 + 标题”；右侧或独立窗口时只显示标题。
+        const std::wstring toggleText = collapsed ? L"展开" + title : bottom ? L"收起" + title : title;
+        ::SetWindowTextW(actions[0], toggleText.c_str());
+        const wchar_t* tip = collapsed ? L"展开详情区，查看选中项的完整内容" :
+            bottom ? L"收起详情区，让列表占满页面" : L"详情位置可在“窗口 > 详细信息位置”中更改";
+        if (tooltip && toggleTip != tip) {
+            toggleTip = tip;
+            SetToolTipText(tooltip, actions[0], toggleTip);
+        }
         for (std::size_t i = 1; i < actions.size(); ++i) ::ShowWindow(actions[i], collapsed ? SW_HIDE : SW_SHOW);
         ::ShowWindow(editor, collapsed ? SW_HIDE : SW_SHOW);
         const int width = (std::max)(1L, client.right);
@@ -242,11 +259,17 @@ struct DetailLayoutHost::Impl {
             else if (LOWORD(wp) == kCopy) CopyTextToClipboard(hwnd, Document(self->editor), self->title);
             else if (LOWORD(wp) == kExport) {
                 const auto document = Document(self->editor); // Freeze before the native save-dialog message loop.
-                std::wstring error;
+                std::wstring error;                                       // 保存失败时的原因（含错误码）。
+                const std::wstring detailName = self->title;              // 详情名称，同样在对话框消息循环前冻结。
+                const std::wstring dialogTitle = L"导出" + detailName;    // 保存对话框标题，例如“导出采样详情”。
                 const auto result = SaveUtf8TextFileWithDialog(hwnd, L"BehaviorAnalysis-sample.txt",
-                    Text(L"导出采样详情", L"Export sample details"), L"Text (*.txt)\0*.txt\0All (*.*)\0*.*\0", L"txt", document, &error);
-                if (result == SaveTextFileResult::Failed && ::IsWindow(hwnd)) ::MessageBoxW(hwnd, error.c_str(),
-                    Text(L"导出失败", L"Export failed"), MB_OK | MB_ICONERROR);
+                    dialogTitle.c_str(), L"文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0", L"txt", document, &error);
+                // 失败时先说明结果，再给原因和下一步。
+                if (result == SaveTextFileResult::Failed && ::IsWindow(hwnd)) {
+                    // prompt：失败提示正文（不叫 message，避免遮蔽窗口过程的 message 参数）。
+                    const std::wstring prompt = L"无法导出" + detailName + L"：" + error + L"\r\n请检查目标位置后重试。";
+                    ::MessageBoxW(hwnd, prompt.c_str(), L"导出失败", MB_OK | MB_ICONERROR);
+                }
             }
             return 0;
         case WM_CLOSE:
@@ -281,11 +304,17 @@ bool DetailLayoutHost::create(HWND page, HWND view, HWND editor, std::wstring ti
     self.pane = ::CreateWindowExW(WS_EX_CONTROLPARENT, kClass, L"", WS_CHILD | WS_CLIPCHILDREN,
         0, 0, 1, 1, page, nullptr, cls.hInstance, &self);
     if (!self.pane || !::SetParent(editor, self.pane)) return false;
+    // 四个按钮：展开/收起（兼作标题）、查找、复制全部、导出。
     self.actions = {CreateButton(self.pane, kToggle, self.title, 0, 0, 1, 1),
-        CreateButton(self.pane, kFind, Text(L"查找…", L"Find…"), 0, 0, 1, 1),
-        CreateButton(self.pane, kCopy, Text(L"复制全部", L"Copy all"), 0, 0, 1, 1),
-        CreateButton(self.pane, kExport, Text(L"导出…", L"Export…"), 0, 0, 1, 1)};
+        CreateButton(self.pane, kFind, L"查找…", 0, 0, 1, 1),
+        CreateButton(self.pane, kCopy, L"复制全部", 0, 0, 1, 1),
+        CreateButton(self.pane, kExport, L"导出…", 0, 0, 1, 1)};
     if (std::any_of(self.actions.begin(), self.actions.end(), [](HWND control) { return !control; })) return false;
+    // 悬停释义：提示窗口创建失败时按钮照常可用，只是没有提示；展开/收起的提示由 arrangePane 按状态登记。
+    self.tooltip = CreateToolTipHost(self.pane);
+    SetToolTipText(self.tooltip, self.actions[1], L"在详情中查找文字（Ctrl+F）");
+    SetToolTipText(self.tooltip, self.actions[2], L"把详情全文复制到剪贴板");
+    SetToolTipText(self.tooltip, self.actions[3], L"把详情全文保存为文本文件");
     for (const auto control : self.actions) if (!::SetWindowSubclass(control, Impl::Keys, 1140, reinterpret_cast<DWORD_PTR>(&self))) return false;
     if (!::SetWindowSubclass(editor, Impl::Keys, 1140, reinterpret_cast<DWORD_PTR>(&self))) return false;
     AttachTextFindSupport(editor);

@@ -48,32 +48,98 @@ std::wstring WideAscii(std::string_view value) {
 }
 
 // 输入共享控制器确认的实际阶段，返回原生详情使用的中文标签；不根据连接或装载事实推断 Ready。
+// 调用：StartupStageText(startup->stage)；返回静态字符串，未知阶段返回“未知”。
+// 文字与主程序 API 监控页的启动阶段保持一致（“监控组件”“监控会话”）。
 const wchar_t* StartupStageText(ks::winapi_monitor::CaptureStartupStage stage)
 {
     using Stage = ks::winapi_monitor::CaptureStartupStage; // 与Qt及项目采集共用唯一阶段定义。
     switch (stage)
     {
     case Stage::IdentityVerified:
-        return L"身份核对完成";
+        return L"已确认目标进程";
     case Stage::AgentResolved:
-        return L"Agent 路径已解析";
+        return L"已找到监控组件";
     case Stage::ConfigPublished:
-        return L"配置已发布";
+        return L"已准备监控配置";
     case Stage::AgentLoadStarted:
-        return L"Agent 装载已开始";
+        return L"正在装入监控组件";
     case Stage::AgentModuleVerified:
-        return L"Agent 模块已核验";
-    // 协议阶段分别显示，安装回执不能代替含当前活动覆盖核验的Ready屏障。
+        return L"监控组件已装入";
+    // 连接阶段分别显示，安装完成不能代替含当前活动覆盖确认的就绪屏障。
     case Stage::PipeConnected:
-        return L"管道已连接";
+        return L"已连接监控组件";
     case Stage::SessionReady:
-        return L"会话已就绪";
+        return L"监控会话已建立";
     case Stage::HooksInstalled:
-        return L"钩子已安装";
+        return L"API 拦截已安装";
     case Stage::Ready:
-        return L"已就绪";
+        return L"监控已就绪";
     }
-    return L"";
+    return L"未知";
+}
+
+// 把后端失败阶段名与 Win32 错误码拼成一句界面文字：结论在前，阶段名和错误码放末尾括号。
+// 调用：StageFailureText(progress.stage, progress.error)；
+// 入参 stage：后端稳定的 ASCII 阶段名（可为空串）；error：Win32 错误码。
+// 返回：例如“监控过程中出错（launch-entry，错误 5）”。
+std::wstring StageFailureText(std::string_view stage, DWORD error)
+{
+    std::wstring technical = WideAscii(stage); // 阶段名只作排查用，放进括号。
+    if (!technical.empty())
+    {
+        technical += L"，";
+    }
+    technical += L"错误 " + std::to_wstring(error);
+    return L"监控过程中出错（" + technical + L"）";
+}
+
+// 把项目写入失败拼成一句界面文字；内部错误类别、失败步骤和 Win32 错误码放末尾括号。
+// 调用：ArchiveFailureText(capture.archive)；入参 archive：首个项目或提交失败；
+// 返回：例如“保存到项目失败（ioError/lightApiWorker，错误 31）”。
+std::wstring ArchiveFailureText(const Ksword::BehaviorAnalysis::ProjectResult& archive)
+{
+    std::wstring technical = WideAscii(Ksword::BehaviorAnalysis::ProjectErrorName(archive.error)); // 错误类别名。
+    const std::string_view detail = archive.detail ? std::string_view(archive.detail) : std::string_view(); // 失败步骤，可为空。
+    if (!detail.empty())
+    {
+        technical += L"/" + WideAscii(detail);
+    }
+    if (archive.nativeError != 0)
+    {
+        technical += L"，错误 " + std::to_wstring(archive.nativeError);
+    }
+    return L"保存到项目失败（" + technical + L"）";
+}
+
+// 把 JSONL 跟随来源的输入状态名换成短中文；未登记的状态名原样放进括号，保留排查价值。
+// 调用：SourceInputText(ReportString(*diagnosis, "input"))；入参 input：后端 ASCII 状态名；
+// 返回：中文短语，例如“已读到末尾，等待新内容”。
+std::wstring SourceInputText(std::string_view input)
+{
+    // 正常读取过程中的状态。
+    if (input == "unopened") return L"尚未打开";
+    if (input == "awaiting-first-read") return L"等待首次读取";
+    if (input == "reading") return L"正在读取";
+    if (input == "idle-at-tail" || input == "at-tail") return L"已读到末尾，等待新内容";
+    if (input == "waiting-for-line-end" || input == "partial-line") return L"等待当前行写完";
+    if (input == "stopped-before-cutoff") return L"已停止";
+    if (input == "cutoff" || input == "cutoff-partial-line") return L"已到截止位置";
+    if (input == "sealed") return L"文件已结束";
+    // 文件本身有问题的状态。
+    if (input == "unconfirmed-end") return L"无法确认文件是否写完";
+    if (input == "truncated-tail") return L"文件末尾被截断";
+    if (input == "writer-failed") return L"写入方报告失败";
+    if (input == "receipt-mismatch") return L"文件内容与记录不一致";
+    if (input == "source-changed") return L"文件已被替换或改写";
+    if (input == "identity-mismatch") return L"文件与所选进程或会话不符";
+    if (input == "invalid-record") return L"文件里有无法识别的记录";
+    // 读取失败的状态。
+    if (input == "read-failed") return L"读取文件失败";
+    if (input == "device-disconnected" || input == "source-device-disconnected") return L"文件所在设备已断开";
+    if (input == "source-missing") return L"找不到文件";
+    if (input == "source-access-denied") return L"没有权限读取文件";
+    if (input == "source-unavailable") return L"文件不可用";
+    return input.empty() ? std::wstring(L"未知") : L"未知（" + WideAscii(input) + L"）";
 }
 
 namespace Passive = ks::cli::behavior_analysis;
@@ -114,12 +180,12 @@ void ApplyTransferControlReceipt(NativeLiveApiReceipt& api, const JsonValue& han
     api.heldMembers = number("heldMembers");
 }
 
-// 输入text为原详情正文、match为JSONL后端命中值；追加原归档坐标和来源行身份，不重建历史。
+// 输入text为原详情正文、match为JSONL后端命中值；追加采样数据位置和文件行号，不重建历史。
 void AppendPassiveRuleMatch(std::wstring& text, const JsonValue& match)
 {
-    text += L"\r\n" + Utf8ToWide(ReportString(match, "ruleId")) + L" · raw/" +
-        ReportCount(match, "segmentOrdinal") + L" #" + ReportCount(match, "rawSequence") +
-        L"（源行 " + ReportCount(match, "sourceSequence") + L"）";
+    text += L"\r\n命中：" + Utf8ToWide(ReportString(match, "ruleId")) + L" · 采样数据第 " +
+        ReportCount(match, "segmentOrdinal") + L" 段第 " + ReportCount(match, "rawSequence") +
+        L" 条（文件第 " + ReportCount(match, "sourceSequence") + L" 行）";
     const auto api = ReportString(match, "api"); // 窗口元素提供的原API名称，旧latest缺少时不补造。
     if (!api.empty())
     {
@@ -140,24 +206,26 @@ std::wstring ApiReceiptText(const Passive::PassiveApiCapture& capture, std::uint
     const auto rules = capture.RulesReport();
     const auto* diagnosis = source.find("diagnosis");
     const auto input = diagnosis ? ReportString(*diagnosis, "input") : ReportString(source, "state");
-    std::wstring text = L"源 " + WideAscii(input) + L" · 已核验 " +
-        ReportCount(source, "validatedRows") + L" 行 · 已提交 " + ReportCount(archive, "recordedRows") +
-        L" 包 · raw/" + ReportCount(archive, "segmentOrdinal");
-    if (const auto error = ReportCount(source, "win32Error"); error != L"0" && error != L"—") text += L" · Win32 " + error;
+    // 第一行：文件读取状态、已确认行数与已保存条数；内部状态名由 SourceInputText 换成中文。
+    std::wstring text = L"文件：" + SourceInputText(input) + L" · 已确认 " +
+        ReportCount(source, "validatedRows") + L" 行 · 已保存 " + ReportCount(archive, "recordedRows") +
+        L" 条 · 采样数据第 " + ReportCount(archive, "segmentOrdinal") + L" 段";
+    if (const auto error = ReportCount(source, "win32Error"); error != L"0" && error != L"—") text += L" · 读取文件出错（错误 " + error + L"）";
     if (ReportString(archive, "status") == "failed") {
-        text += L" · 归档失败 " + WideAscii(ReportString(archive, "error")) + L" / Win32 " + ReportCount(archive, "win32Error");
+        text += L" · 保存到项目失败（" + WideAscii(ReportString(archive, "error")) + L"，错误 " + ReportCount(archive, "win32Error") + L"）";
     }
-    text += L"\r\n规则命中 " + ReportCount(rules, "matchedRows");
+    // 规则结果单独成行，措辞与 API 监控详情的规则部分一致。
+    text += L"\r\n规则命中：" + ReportCount(rules, "matchedRows") + L" 条";
     const auto configError = ReportString(rules, "configError"); // 与采集和归档故障分开。
     if (!configError.empty()) {
-        text += L" · 规则库加载失败：" + Utf8ToWide(configError);
+        text += L" · 规则库加载失败（" + Utf8ToWide(configError) + L"）";
     } else if (ReportString(rules, "state") == "evaluation-failed") {
-        text += L" · 求值中断，保留已有命中";
+        text += L" · 规则检查中断，已有命中保留";
     }
-    text += L"\r\n行为命中数：" + ReportCount(rules, "behaviorMatches");
+    text += L"\r\n行为命中：" + ReportCount(rules, "behaviorMatches") + L" 条";
     bool truncated = false; // 只展示后端真实截断回执，缺字段时保持未知。
     const auto* truncation = rules.find("behaviorWindowTruncated"); // 同一规则文档的窗口状态。
-    text += L"\r\n行为窗口截断：";
+    text += L"\r\n最近命中列表已截断：";
     text += truncation && truncation->tryGetBool(truncated) ? (truncated ? L"是" : L"否") : L"—";
     const auto* recent = rules.find("recentBehaviors"); // 本次RulesReport已拥有的真实有界窗口。
     const auto* behaviors = recent ? recent->asArray() : nullptr; // 只遍历已有值，不在Light累计或补历史。
@@ -185,12 +253,13 @@ std::wstring ApiReceiptText(const Passive::PassiveApiCapture& capture, std::uint
     // 保留命中计数和坐标的整行格式，规则集放在同一回执的独立行。
     if (const auto presetSet = ReportString(rules, "presetSet"); !presetSet.empty()) {
         text += L"\r\n规则集：" + Utf8ToWide(presetSet);
-        text += L"\r\nSHA-256：" + Utf8ToWide(ReportString(rules, "sourceSha256"));
+        text += L"\r\n规则文件 SHA-256：" + Utf8ToWide(ReportString(rules, "sourceSha256"));
     }
+    // 第一条已保存的 API 记录位置；还没有时说明文件里只有拦截安装记录。
     if (const auto* raw = entry.find("firstRaw"); raw && !raw->isNull()) {
-        text += L"\r\n第一条 API 记录：第 " + ReportCount(*raw, "segmentOrdinal") + L" 段第 " + ReportCount(*raw, "rawSequence") + L" 条";
+        text += L"\r\n第一条 API 记录：采样数据第 " + ReportCount(*raw, "segmentOrdinal") + L" 段第 " + ReportCount(*raw, "rawSequence") + L" 条";
     } else if (const auto notice = ReportCount(entry, "hooksInstalledSourceSequence"); notice != L"—") {
-        text += L"\r\n文件里有钩子安装记录（源行 " + notice + L"），还没有保存普通 API 调用";
+        text += L"\r\n文件里有 API 拦截安装记录（第 " + notice + L" 行），还没有保存 API 调用";
     }
     return text;
 }
@@ -212,17 +281,19 @@ void ApplyCooperativeReceipt(NativeLiveSnapshot& next, const Ksword::BehaviorAna
     api.cleanupInProgress = false; // 同步调用已返回；不把未清退终态伪装为仍有工作线程重试。
     if (api.failure.empty() && run.failureStage)
     {
-        api.failure = WideAscii(run.failureStage) + L" · Win32 " + std::to_wstring(run.failureError);
+        api.failure = StageFailureText(run.failureStage, run.failureError);
     }
     if (api.failure.empty() && !capture.errors.empty())
     {
-        api.failure = capture.errors.front(); // 提前失败也保留管道首错，不借归档错误代替。
+        // 提前失败也保留管道首错，不借归档错误代替；后端原文是英文诊断，放进末尾括号。
+        api.failure = L"监控过程中出错（" + capture.errors.front() + L"）";
     }
     const auto target = std::find_if(capture.processes.begin(), capture.processes.end(), [&](const auto& process) {
         return process.pid == last.pid && process.creation == last.creationFileTime;
     });
     const bool connected = target != capture.processes.end() && target->connected;
-    const auto observed = [connected](bool value) { return !connected ? L"未核实" : value ? L"已确认" : L"未确认"; };
+    // observed：把一项连接后才能观察到的事实写成短词；没有连上监控组件时无法确认。
+    const auto observed = [connected](bool value) { return !connected ? L"无法确认" : value ? L"已确认" : L"未确认"; };
     if (connected) api.sourceSessionId = target->session;
     api.readyCoverageRevision = capture.readyCoverageRevision;
     // 复制原控制器的独立回执，不由连接、归档或 DLL 存在代替启动屏障。
@@ -236,27 +307,29 @@ void ApplyCooperativeReceipt(NativeLiveSnapshot& next, const Ksword::BehaviorAna
         api.startup = capture.startup;
     }
 
-    api.details = std::wstring(L"连接 ") + (connected ? L"已核验" : L"未核实") +
-        L" · 握手 " + observed(connected && target->sessionReady) +
-        L" · 启动 " + (capture.started ? L"已确认" : L"未确认") +
-        L" · 安装 Hook " + observed(connected && target->installed);
-    api.details += std::wstring(L"\r\n正常 EOF ") + observed(connected && target->cleanPipeEof) +
-        L" · 停钩 " + observed(connected && target->removed) + L" · 清退 " +
-        (capture.configPublished ? (capture.cleanupComplete ? L"已确认" : L"未确认") : L"未发布配置") +
+    // 第一行：启动阶段的四项结果；第二行：结束阶段的三项结果。
+    api.details = std::wstring(L"连接监控组件：") + (connected ? L"已确认" : L"未连接") +
+        L" · 建立会话：" + observed(connected && target->sessionReady) +
+        L" · 开始监控：" + (capture.started ? L"已确认" : L"未确认") +
+        L" · 安装 API 拦截：" + observed(connected && target->installed);
+    api.details += std::wstring(L"\r\n正常断开：") + observed(connected && target->cleanPipeEof) +
+        L" · 移除 API 拦截：" + observed(connected && target->removed) + L" · 收尾：" +
+        (capture.configPublished ? (capture.cleanupComplete ? L"已确认" : L"未确认") : L"未下发配置") +
         (capture.cancelled ? L" · 已响应停止请求" : L"");
     if (target != capture.processes.end())
     {
         // 显示与CLI相同的原对象退出文档；259和0是可用码值，不以数值推断异常责任。
         if (target->exited)
         {
-            api.details += L" · 目标已退出";
+            api.details += L" · 目标进程已退出";
         }
-        api.details += L"\r\n目标退出回执：" + ks::r3::process::Utf8ToWide(
+        // 退出与结束记录是完整原文，放在技术信息里供复制和排查。
+        api.details += L"\r\n技术信息（目标退出记录）：" + ks::r3::process::Utf8ToWide(
             Ksword::Evidence::WriteJson(Project::ApiCaptureProcessExitJson(*target)));
-        api.details += L"\r\nAPI 终止回执：" + ks::r3::process::Utf8ToWide(
+        api.details += L"\r\n技术信息（API 监控结束记录）：" + ks::r3::process::Utf8ToWide(
             Ksword::Evidence::WriteJson(Project::ApiCaptureTerminationJson(*target)));
     }
-    if (!run.agentPathAvailable && run.sampleStatus) api.details += L"\r\n无法确定正式 Agent 路径";
+    if (!run.agentPathAvailable && run.sampleStatus) api.details += L"\r\n找不到监控组件文件";
 
     last.archive = run.sampleStatus ? run.archiveStatus : run.sampleStatus;
     // 已登记采样的身份独立于首段是否发布；初始化失败后仍可沿原历史入口读取真实未发布状态。
@@ -297,33 +370,36 @@ void ApplyCooperativeReceipt(NativeLiveSnapshot& next, const Ksword::BehaviorAna
     const bool incomplete = etwIncomplete || run.Incomplete() || !last.archive; // 后端失败或读回失败均不能显示完成。
     const bool partial = incomplete && (capture.started || prefixVerified); // 有真实启动或已核验前缀才称部分完成。
     last.state = incomplete && !partial ? LiveCaptureState::Failed : LiveCaptureState::Stopped;
-    api.details = std::wstring(partial ? L"部分完成" : incomplete ? L"采样未完成" : L"采样完成") + L" · " + api.details;
+    // 结论在前：采样是否完整保存。
+    api.details = std::wstring(partial ? L"采样部分完成" : incomplete ? L"采样未完成" : L"采样完成") + L" · " + api.details;
     if (run.transferHandoff.type() != Ksword::Evidence::JsonType::Null)
     {
         ApplyTransferControlReceipt(api, run.transferHandoff);
         api.details += ApiHandoffDetails(run.transferHandoff); // 两端共用分组字段，失败与执行观察独立呈现。
-        api.details += L"\r\n自动接管技术信息：" + Utf8ToWide(Ksword::Evidence::WriteJson(run.transferHandoff)); // 同一正文保留完整可复核原文。
+        api.details += L"\r\n技术信息（自动跟踪记录）：" + Utf8ToWide(Ksword::Evidence::WriteJson(run.transferHandoff)); // 同一正文保留完整可复核原文。
     }
-    api.details += L"\r\n普通调用 " + std::to_wstring(run.ordinaryPackets) + L" · 已提交 " +
-        std::to_wstring(run.archivedPackets) + L" 包 · 已保留线索 " + std::to_wstring(run.retainedClues) +
-        L" · 线索未归档 " + std::to_wstring(run.omittedClues);
+    // 调用计数与保存情况。
+    api.details += L"\r\nAPI 调用 " + std::to_wstring(run.ordinaryPackets) + L" 条 · 已保存 " +
+        std::to_wstring(run.archivedPackets) + L" 条 · 保留线索 " + std::to_wstring(run.retainedClues) +
+        L" 条 · 未保存线索 " + std::to_wstring(run.omittedClues) + L" 条";
     api.details += ApiTransferProgress(run.transfers);
     if (prefixVerified) {
-        api.details += L"\r\n已核验回读 " + std::to_wstring(run.retainedClues) + L" 条线索 · raw/" +
-            std::to_wstring(last.verifiedSegments);
+        api.details += L"\r\n已重新读取确认 " + std::to_wstring(run.retainedClues) + L" 条线索 · 采样数据共 " +
+            std::to_wstring(last.verifiedSegments) + L" 段";
     } else if (flushed) {
-        api.details += L"\r\n已刷盘，但未核验回读";
+        api.details += L"\r\n已写入磁盘，尚未重新读取确认";
     } else {
-        api.details += L"\r\n未归档";
+        api.details += L"\r\n未保存到项目";
     }
     // 终态替换正文时冻结原writer的完整窗口，失败仍保留此前已提交行为，不从归档重建。
     api.rules = std::make_shared<const Project::CooperativeApiRuleReceipt>(run.rules);
     api.details += ApiRuleProgress(*api.rules);
-    if (connected) api.details += L"\r\nAgent 报告丢失 " + std::to_wstring(target->agentDropped) +
-        (target->partialHooks ? L" · 部分 Hook" : L"");
-    if (capture.invalidPackets) api.details += L" · 无效包 " + std::to_wstring(capture.invalidPackets);
-    if (!capture.errors.empty()) api.details += L"\r\n" + capture.errors.front();
-    if (!readbackDiagnostic.empty()) api.details += L"\r\n" + WideAscii(readbackDiagnostic);
+    // 监控组件自报的丢失与异常数据，最后附上后端首个错误原文（英文诊断，作技术信息）。
+    if (connected) api.details += L"\r\n监控组件报告丢失 " + std::to_wstring(target->agentDropped) + L" 条" +
+        (target->partialHooks ? L" · 只安装了部分 API 拦截" : L"");
+    if (capture.invalidPackets) api.details += L" · 无效数据 " + std::to_wstring(capture.invalidPackets) + L" 条";
+    if (!capture.errors.empty()) api.details += L"\r\n技术信息（首个错误）：" + capture.errors.front();
+    if (!readbackDiagnostic.empty()) api.details += L"\r\n重新读取确认未通过（" + WideAscii(readbackDiagnostic) + L"）";
 }
 
 // 以实际的已知值呈现读取结果。
@@ -356,7 +432,7 @@ EvidenceRecord ProcessRow(const LiveProcessInterval& observation, const LiveCapt
         Ui::FormatDurationMilliseconds(static_cast<double>(observation.cpu100ns) / 10000.0) +
         L"\r\n读取 " + DisplayNumber(observation.readBytes) + L" 字节 · 写入 " + DisplayNumber(observation.writeBytes) + L" 字节";
     if (observation.ioError != ERROR_SUCCESS) {
-        row.preview += L"（读取 I/O 计数失败，Win32 " + std::to_wstring(observation.ioError) + L"）";
+        row.preview += L"（读取 I/O 计数失败，错误 " + std::to_wstring(observation.ioError) + L"）";
     }
     return row;
 }
@@ -383,13 +459,13 @@ EvidenceRecord EtwRow(const LiveEtwObservation& observation) {
         record.headerPid, record.headerTid, record.descriptor.id, record.descriptor.version, record.descriptor.opcode,
         record.originalPayloadBytes, record.malformedPayload};
 
-    // 详情显示有限前缀及实际长度，以对应归档可取得的字节。
-    row.preview = L"提供程序 " + WideAscii(row.etw->providerId) + L"\r\n来源代次 " + WideAscii(record.sourceEpoch) +
-        L" · 原始 FILETIME " + std::to_wstring(record.sourceFileTime100ns) +
-        L"\r\n报头 PID " + std::to_wstring(record.headerPid) + L" · TID " + std::to_wstring(record.headerTid) +
-        L"\r\n源载荷 " + std::to_wstring(record.originalPayloadBytes) + L" B · 采到 " + std::to_wstring(row.payloadBytes) + L" B";
+    // 详情显示有限前缀及实际长度，以对应归档可取得的字节；事件时间换成本地时间，原值放末尾技术信息。
+    row.preview = L"提供程序 " + WideAscii(row.etw->providerId) +
+        L"\r\n事件时间 " + Ui::FormatFileTimeLocalPrecise(record.sourceFileTime100ns) +
+        L"\r\n记录的 PID " + std::to_wstring(record.headerPid) + L" · TID " + std::to_wstring(record.headerTid) +
+        L"\r\n原始数据 " + std::to_wstring(record.originalPayloadBytes) + L" 字节 · 已记录 " + std::to_wstring(row.payloadBytes) + L" 字节";
     if (record.malformedPayload) {
-        row.preview += L" · 载荷异常";
+        row.preview += L" · 数据格式异常";
     }
     constexpr wchar_t hex[] = L"0123456789abcdef"; // 有界字节预览的十六进制表。
     constexpr std::size_t previewBytes = 24; // 预览窗口不保留整条原始字节副本。
@@ -405,6 +481,9 @@ EvidenceRecord EtwRow(const LiveEtwObservation& observation) {
     if (record.payloadPrefix.size() > previewBytes) {
         row.preview += L"…";
     }
+    // 来源代次与时间原值只用于排查，单独放在最后一行。
+    row.preview += L"\r\n技术信息：来源代次 " + WideAscii(record.sourceEpoch) +
+        L" · FILETIME " + Ui::FormatFileTimeRaw(record.sourceFileTime100ns);
     return row;
 }
 
@@ -417,7 +496,7 @@ Ui::VirtualListRow BuildRow(const EvidenceRecord& record, DWORD pid, std::size_t
     const auto name = record.etw ? L"ETW 事件 " + std::to_wstring(record.etw->eventId) + L" / v" +
         std::to_wstring(record.etw->version) : L"进程活动"; // 表与选中详情共享同一观察。
     row.cells = {EvidenceTimeText(record), record.etw ? DisplayNumber(record.headerPid) : std::to_wstring(pid),
-        DisplayNumber(record.headerTid), L"—", name, record.etw ? WideAscii(record.etw->providerId) : L"R3 进程计数",
+        DisplayNumber(record.headerTid), L"—", name, record.etw ? WideAscii(record.etw->providerId) : L"进程计数",
         sequence};
     return row;
 }
@@ -706,13 +785,15 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
         bool workerFailed = false; // 终态读回不能覆盖原worker的异常退出事实。
         Process::ProcessIdentityEvidence identity;
         last.state = LiveCaptureState::Failed;
-        api.details = L"尚未启动 · 未归档";
+        api.details = L"尚未开始监控 · 未保存到项目";
         try {
             const auto preFilter = ApiPreFilter(*request.api); // 同采样capture/attach/launch共用一个原规则快照。
             if (StopRequested()) {
                 last.state = LiveCaptureState::Stopped;
             } else if (!request.api->launched && !Process::QueryProcessCreationTimeR3(request.pid, last.creationFileTime, &identity)) {
-                api.details = identity.timeKnown ? L"目标 PID 与创建 FILETIME 不匹配 · 未归档" : L"无法读取目标身份 · 未归档";
+                // 启动时间对不上说明原进程已退出或 PID 被复用；读不到说明无法确认目标进程。
+                api.details = identity.timeKnown ? L"目标进程已退出或 PID 已被复用，请重新选择进程 · 未保存到项目" :
+                    L"无法确认目标进程（读取启动时间失败），请重新选择进程 · 未保存到项目";
                 last.processStage = "cooperativeTargetIdentity";
                 last.processError = identity.openError ? identity.openError : identity.timeError ? identity.timeError : ERROR_NOT_FOUND;
             } else if ((last.archive = project.Open(frozen.manifestPath, Project::ProjectAccess::ReadWrite))) {
@@ -748,9 +829,9 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
                             last.verifiedSegments = checkpoint.ordinal;
                             last.finalCheckpoint = checkpoint.finalSegment;
                             api.sampleDescriptionHash = sample.descriptionHash;
-                            api.details = L"已提交 " + std::to_wstring(checkpoint.lastSourceSequence) +
-                                L" 包 · raw/" + std::to_wstring(checkpoint.ordinal);
-                            if (checkpoint.finalSegment) api.details += L" · 终段已发布";
+                            api.details = L"已保存 " + std::to_wstring(checkpoint.lastSourceSequence) +
+                                L" 条 · 采样数据第 " + std::to_wstring(checkpoint.ordinal) + L" 段";
+                            if (checkpoint.finalSegment) api.details += L" · 最后一段已保存";
                             // 通知参数只在回调内借用；先复制完整有界回执再生成同版本详情。
                             api.rules = std::make_shared<const Project::CooperativeApiRuleReceipt>(rules);
                             api.details += ApiRuleProgress(*api.rules);
@@ -868,7 +949,7 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
                                     // stage后续会进入清退；首错只在第一次真实失败时冻结。
                                     last.processStage = progress.stage;
                                     last.processError = progress.error;
-                                    api.failure = WideAscii(progress.stage) + L" · Win32 " + std::to_wstring(progress.error);
+                                    api.failure = StageFailureText(progress.stage, progress.error);
                                 }
                                 std::lock_guard lock(mutex); // UI只读事实快照，不查询当前PID。
                                 status.capture.pid = last.pid;
@@ -891,7 +972,7 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
                         {
                             last.processStage = launched.stage;
                             last.processError = launched.error;
-                            api.failure = WideAscii(launched.stage) + L" · Win32 " + std::to_wstring(launched.error);
+                            api.failure = StageFailureText(launched.stage, launched.error);
                         }
                     }
                     else
@@ -934,8 +1015,9 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
             {
                 if (api.failure.empty())
                 {
-                    api.failure = last.processError ? L"目标进程操作失败（" + WideAscii(last.processStage) + L"，Win32 " + std::to_wstring(last.processError) + L"）"
-                        : L"API 采集后台出错（lightCooperativeApiWorker，Win32 " + std::to_wstring(ERROR_GEN_FAILURE) + L"）";
+                    // 已知目标进程错误时写明阶段；否则是监控后台意外中止，内部名与错误码放末尾括号。
+                    api.failure = last.processError ? L"目标进程操作失败（" + WideAscii(last.processStage) + L"，错误 " + std::to_wstring(last.processError) + L"）"
+                        : L"API 监控意外中止（lightCooperativeApiWorker，错误 " + std::to_wstring(ERROR_GEN_FAILURE) + L"）";
                 }
             }
             catch (...)
@@ -1006,7 +1088,7 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
                 ApplyCooperativeReceipt(next, run); // writer归还后沿既有读回路径；首次采集结果仍用原run。
                 api.cleanupUnconfirmed = !run.CleanupTerminal() || (api.launched && api.launchCleanupComplete != true);
                 api.captureRecovery = Utf8ToWide(Ksword::Evidence::WriteJson(run.CleanupJson())); // 当前恢复与首次终态并列。
-                api.details += L"\r\n当前清退恢复=" + api.captureRecovery;
+                api.details += L"\r\n技术信息（收尾记录）：" + api.captureRecovery;
             }
             catch (...)
             {
@@ -1262,8 +1344,8 @@ DWORD NativeLiveSession::Start(NativeLiveRequest request) {
                     next->status.api->cleanupInProgress = false; // worker已返回，不能显示自动清退仍在推进。
                     if (next->status.api->failure.empty())
                     {
-                        next->status.api->failure = WideAscii(next->status.capture.processStage) +
-                            L" · Win32 " + std::to_wstring(next->status.capture.processError);
+                        next->status.api->failure = StageFailureText(next->status.capture.processStage,
+                            next->status.capture.processError);
                     }
                 }
                 // 保留原控制对象及其未结清目标，不因工作线程异常丢弃恢复责任。
@@ -1583,189 +1665,243 @@ NativeLiveSnapshot NativeLiveSession::ReadStatus() const {
     return snapshot;
 }
 
+// 生成监控与事件页状态区、详情“技术信息”使用的监控状态全文。
+// 调用：FormatLiveStatus(page.liveStatus)；入参 status：后台会话的只读快照；
+// 返回：多行中文文本，第一行是结论（起点 + 状态），排查用的内部名、错误码和完整记录放在后面。
 std::wstring FormatLiveStatus(const NativeLiveSnapshot& status) {
     const auto& capture = status.capture; // 本次已确认的目标和可用来源。
     if (status.api) {
-        if (status.api->cooperative || status.api->explicitAttachment || status.api->launched) {
-            std::wstring text = status.api->launched ? L"启动程序并采集 · " : status.api->explicitAttachment ? L"附加到进程采集 · " : L"配合程序采集 · ";
-            if (!status.api->failure.empty() || capture.processError)
+        const NativeLiveApiReceipt& api = *status.api; // 本轮冻结的 API 监控回执，不读下一轮草稿。
+        if (api.cooperative || api.explicitAttachment || api.launched) {
+            // 第一行：监控起点 + 结论；失败优先，其次运行阶段，最后是结束后的结果。
+            const bool failed = !api.failure.empty() || capture.processError != ERROR_SUCCESS; // 本轮是否已有失败原因。
+            std::wstring text = api.launched ? (api.powerShellCommand.empty() ? L"启动程序" : L"PowerShell 命令") :
+                api.explicitAttachment ? L"附加已有进程" : L"已装载监控组件的进程";
+            std::wstring stateText; // 第一行的结论短语。
+            if (failed)
             {
-                text += L"API 采集没有完成";
+                stateText = L"监控未完成";
             }
             else if (status.active)
             {
-                if (!status.api->cleanupInProgress)
-                {
-                    text += status.api->agentReady ? L"采集中" : L"正在等待 Agent 就绪";
-                }
+                stateText = api.cleanupInProgress ? L"正在收尾" : api.agentReady ? L"正在监控" : L"正在等待监控组件就绪";
             }
-            if (status.api->cleanupInProgress)
+            else
             {
-                text += L"\r\n正在结束并恢复";
+                stateText = capture.state == LiveCaptureState::Failed ? L"监控未完成" : L"监控已结束";
             }
-            else if (!status.active && status.api->cleanupUnconfirmed)
+            text += L" · " + stateText;
+
+            // 收尾情况：正在收尾 / 收尾未确认 / 已结束并恢复，三者只显示一种。
+            if (api.cleanupInProgress)
             {
-                text += L"\r\n还没确认结束并恢复完成，暂时不能再次开始";
+                text += L"\r\n正在结束监控并恢复目标进程";
             }
-            else if (!status.active && (status.api->cleanupComplete || status.api->launchCleanupComplete == true))
+            else if (!status.active && api.cleanupUnconfirmed)
             {
-                text += L"\r\n已结束并恢复";
+                text += L"\r\n收尾未确认，暂时不能再次开始监控";
             }
-            if (!status.api->failure.empty()) text += L"\r\n" + status.api->failure;
-            if (status.api->launchCleanupError)
+            else if (!status.active && (api.cleanupComplete || api.launchCleanupComplete == true))
             {
-                text += L"\r\n入口断点结束时出错（Win32 " + std::to_wstring(status.api->launchCleanupError) + L"）";
+                text += L"\r\n已结束并恢复目标进程";
             }
+
+            // 失败原因：首个失败、保存失败、入口断点收尾错误；原始码已在各自末尾括号里。
+            if (!api.failure.empty()) text += L"\r\n" + api.failure;
+            if (!capture.archive) text += L"\r\n" + ArchiveFailureText(capture.archive);
+            if (api.launchCleanupError)
+            {
+                text += L"\r\n入口断点收尾时出错（错误 " + std::to_wstring(api.launchCleanupError) + L"）";
+            }
+
+            // 目标进程：PID + 本地启动时间；启动程序模式在进程创建前显示等待。
             if (capture.pid && capture.creationFileTime)
             {
-                text += L"\r\nPID " + std::to_wstring(capture.pid) + L" · " + Ui::FormatStartedAt(capture.creationFileTime);
+                text += L"\r\n目标进程：PID " + std::to_wstring(capture.pid) + L" · " + Ui::FormatStartedAt(capture.creationFileTime);
             }
             else
             {
                 // 已经失败时保留未创建事实，不继续显示仍在等待目标。
-                text += !status.api->failure.empty() || capture.processError ? L"\r\n没有创建目标进程" : L"\r\n正在等待目标进程创建";
+                text += failed ? L"\r\n目标进程未创建" : L"\r\n正在等待目标进程启动";
             }
-            if (const auto& startup = status.api->startup) // 当前运行或终态均沿用同一份最后已确认快照。
+            if (const auto& startup = api.startup) // 当前运行或终态均沿用同一份最后已确认快照。
             {
-                text += std::wstring(L"\r\n最后完成的启动步骤：") + StartupStageText(startup->stage);
-                text += L" · 用时 " + Ui::FormatDurationMilliseconds(static_cast<double>(startup->elapsedMs));
+                text += std::wstring(L"\r\n启动进度：") + StartupStageText(startup->stage) +
+                    L"（用时 " + Ui::FormatDurationMilliseconds(static_cast<double>(startup->elapsedMs)) + L"）";
             }
-            if (status.api->launched)
+
+            // 启动程序模式的本轮参数，选项名称与开始页的勾选框一致。
+            if (api.launched)
             {
-                text += status.api->powerShellCommand.empty() ? L"\r\n启动程序：" + status.api->executable : L"\r\n启动 PowerShell 命令";
-                if (!status.api->powerShellCommand.empty()) text += L"\r\nPowerShell 命令长度：" + std::to_wstring(status.api->powerShellCommand.size()) + L" 个字符";
-                else if (!status.api->launchArguments.empty()) text += L"\r\n命令行参数：" + status.api->launchArguments;
-                text += L"\r\n管理员权限：" + std::wstring(status.api->launchAdministrator ? L"是" : L"否") +
-                    L" · Explorer 父进程：" + (status.api->launchExplorerParent ? L"是" : L"否") +
-                    L" · 启动后保持挂起：" + (status.api->holdAtStart ? L"是" : L"否");
-                text += L"\r\n入口交接记录：" + status.api->launchProgress; // 两端同一规范文档，复制导出保留完整字段。
+                if (api.powerShellCommand.empty())
+                {
+                    text += L"\r\n启动程序：" + api.executable;
+                    if (!api.launchArguments.empty()) text += L"\r\n命令行参数：" + api.launchArguments;
+                }
+                else
+                {
+                    text += L"\r\nPowerShell 命令长度：" + std::to_wstring(api.powerShellCommand.size()) + L" 个字符";
+                }
+                text += L"\r\n以管理员权限启动：" + std::wstring(api.launchAdministrator ? L"是" : L"否") +
+                    L" · 使用 Explorer 作为父进程：" + (api.launchExplorerParent ? L"是" : L"否") +
+                    L" · 启动后先暂停主线程：" + (api.holdAtStart ? L"是" : L"否");
             }
-            if (status.api->explicitAttachment || status.api->launched) {
+            if (api.explicitAttachment || api.launched) {
                 // 运行回调确认的真值立即显示；未完成字段等待终态，不借旧结果补齐。
                 const auto fact = [&](bool value) {
-                    return !value && status.active ? L"等待最终结果" : value ? L"是" : L"否";
-                }; // 运行时默认false是尚未发布，不能显示成已核实的否。
-                text += std::wstring(L"\r\n目标进程已核对：") + fact(status.api->attachmentIdentityVerified) +
-                    L"\r\n已尝试装载 Agent：" + fact(status.api->agentLoadAttempted) +
-                    L"\r\nAgent 模块已核对：" + fact(status.api->agentModuleVerified);
+                    return !value && status.active ? L"等待结果" : value ? L"是" : L"否";
+                }; // 运行时默认false是尚未发布，不能显示成已确认的否。
+                text += std::wstring(L"\r\n已确认目标进程：") + fact(api.attachmentIdentityVerified) +
+                    L" · 已尝试装入监控组件：" + fact(api.agentLoadAttempted) +
+                    L" · 已确认监控组件：" + fact(api.agentModuleVerified);
             }
-            text += std::wstring(L"\r\nAgent 已就绪：") + (status.api->agentReady ? L"是" : L"否");
-            text += L"\r\n记录时长：" + (status.api->durationMs ? Ui::FormatDurationMilliseconds(static_cast<double>(status.api->durationMs)) : std::wstring(L"一直记录，直到手动停止"));
-            if (status.api->sourceSessionId) text += L"\r\n来源会话 " + std::to_wstring(status.api->sourceSessionId);
-            if (status.api->readyCoverageRevision) {
-                text += L" · 就绪覆盖修订 " + std::to_wstring(*status.api->readyCoverageRevision);
-            }
-            if (!capture.sampleId.empty()) text += L"\r\n采样 " + WideAscii(capture.sampleId);
-            if (status.api->transferControlAvailable)
+            text += std::wstring(L"\r\n监控组件已就绪：") + (api.agentReady ? L"是" : L"否");
+            text += L"\r\n监控时长：" + (api.durationMs ? Ui::FormatDurationMilliseconds(static_cast<double>(api.durationMs)) : std::wstring(L"持续到手动停止"));
+            // 与开始页“同时记录 ETW 事件”勾选框同名，显示本轮冻结的选择而非当前草稿。
+            text += std::wstring(L"\r\n同时记录 ETW 事件：") + (api.captureAgentEtw ? L"是" : L"否");
+
+            // 自动跟踪：本端最后请求、是否已生效、已停下的目标数；序号只作排查，放括号里。
+            if (api.transferControlAvailable)
             {
-                const auto& api = *status.api;
-                text += L"\r\n自动追踪：第 " + std::to_wstring(api.controlRevision) + L" 次请求 · ";
-                text += api.pauseRequested ? L"已请求暂停全部成员" : api.controlRevision ? L"已请求恢复自动追踪" : L"自动追踪";
+                text += L"\r\n自动跟踪：";
+                text += api.pauseRequested ? L"已请求暂停全部" : api.controlRevision ? L"已请求继续全部" : L"未暂停";
                 if (api.controlRevision && (!api.appliedControlRevision || *api.appliedControlRevision < api.controlRevision))
                 {
-                    text += L" · 等待生效";
+                    text += L"，等待生效";
                 }
                 else if (api.controlRevision && api.appliedControlRevision == api.controlRevision)
                 {
-                    text += L" · 已生效";
+                    text += L"，已生效";
                 }
-                text += L" · 已生效到第 " + DisplayNumber(api.appliedControlRevision) + L" 次";
-                text += L" · 已停下的成员 " + DisplayNumber(api.heldMembers) + L" 个";
+                text += L" · 已停下 " + DisplayNumber(api.heldMembers) + L" 个目标";
+                text += L"（请求序号 " + std::to_wstring(api.controlRevision) + L"，已生效序号 " +
+                    DisplayNumber(api.appliedControlRevision) + L"）";
             }
-            if (!status.api->details.empty()) text += L"\r\n" + status.api->details;
-            if (!status.api->networkTraffic.empty())
+            if (!api.details.empty()) text += L"\r\n" + api.details;
+
+            // 技术信息：来源会话、就绪覆盖修订与采样 ID，只用于排查。
+            std::wstring technical; // 一行内用“ · ”分隔的排查字段。
+            if (api.sourceSessionId) technical += L"来源会话 " + std::to_wstring(api.sourceSessionId);
+            if (api.readyCoverageRevision)
+            {
+                if (!technical.empty()) technical += L" · ";
+                technical += L"就绪覆盖修订 " + std::to_wstring(*api.readyCoverageRevision);
+            }
+            if (!capture.sampleId.empty())
+            {
+                if (!technical.empty()) technical += L" · ";
+                technical += L"采样 ID " + WideAscii(capture.sampleId);
+            }
+            if (!technical.empty()) text += L"\r\n技术信息：" + technical;
+            if (api.launched && !api.launchProgress.empty())
+            {
+                text += L"\r\n技术信息（启动过程记录）：" + api.launchProgress; // 两端同一规范文档，复制导出保留完整字段。
+            }
+            if (!api.networkTraffic.empty())
             {
                 // 原详情与搜索/复制共用规范全文，网络失败和空结果均按后端回执呈现。
-                text += L"\r\n网络流量记录：\r\n" + status.api->networkTraffic;
+                text += L"\r\n技术信息（网络流量记录）：\r\n" + api.networkTraffic;
             }
-            // 与Qt原开关使用相同范围名称，仍显示本轮冻结策略而非当前草稿。
-            text += std::wstring(L"\r\n同时采集 ETW（全部提供程序与 Agent）：") + (status.api->captureAgentEtw ? L"是" : L"否");
-            if (!status.api->agentEtw.empty())
+            if (!api.agentEtw.empty())
             {
-                text += L"\r\nETW 记录：\r\n" + status.api->agentEtw; // ETW独立结果沿现有全文详情展示。
+                text += L"\r\n技术信息（ETW 记录）：\r\n" + api.agentEtw; // ETW独立结果沿现有全文详情展示。
             }
-            // 结论在前，内部错误名与 Win32 错误码放在末尾括号里。
-            if (!capture.archive) text += L"\r\n保存到项目失败（" + WideAscii(Ksword::BehaviorAnalysis::ProjectErrorName(capture.archive.error)) +
-                L" / " + WideAscii(capture.archive.detail) + L"，Win32 " + std::to_wstring(capture.archive.nativeError) + L"）";
+            // 目标进程操作的阶段名与错误码；与上面的首个失败通常相同，放最后作排查用。
             if (capture.processError) text += L"\r\n目标进程操作失败（" + WideAscii(capture.processStage) +
-                L"，Win32 " + std::to_wstring(capture.processError) + L"）";
+                L"，错误 " + std::to_wstring(capture.processError) + L"）";
             return text;
         }
-        const wchar_t* state = L"正在打开文件";
+
+        // 跟随 JSONL 文件：只根据文件内容判断，第一行写读取状态。
+        const wchar_t* state = L"正在打开文件"; // 第一行的状态短语。
         switch (capture.state) {
         case LiveCaptureState::Running: state = L"正在跟随文件"; break;
         case LiveCaptureState::Stopping: state = L"正在停止并保存"; break;
         case LiveCaptureState::Stopped: state = L"已停止"; break;
-        case LiveCaptureState::Failed: state = L"失败或部分完成"; break;
+        case LiveCaptureState::Failed: state = L"未完成"; break;
         default: break;
         }
-        std::wstring text = std::wstring(L"API 记录文件 · ") + state + L"（无法确认实时连接和覆盖范围）";
-        if (!capture.sampleId.empty()) text += L" · 采样 " + WideAscii(capture.sampleId);
-        text += L"\r\n源会话 " + std::to_wstring(status.api->sourceSessionId) + L" · PID " + std::to_wstring(capture.pid) +
-            L" · 创建 FILETIME " + std::to_wstring(capture.creationFileTime);
-        if (!capture.archive) text += L"\r\n" + WideAscii(Ksword::BehaviorAnalysis::ProjectErrorName(capture.archive.error)) +
-            L" · " + WideAscii(capture.archive.detail) + L" · Win32 " + std::to_wstring(capture.archive.nativeError);
-        if (capture.processError) text += L"\r\n后台执行失败 · Win32 " + std::to_wstring(capture.processError);
-        if (!status.api->details.empty()) text += L"\r\n" + status.api->details;
+        std::wstring text = std::wstring(L"跟随 JSONL 文件 · ") + state;
+        text += L"\r\n只根据文件内容判断，无法确认监控组件的连接状态和覆盖范围";
+        if (!capture.archive) text += L"\r\n" + ArchiveFailureText(capture.archive);
+        if (capture.processError) text += L"\r\n" + StageFailureText(capture.processStage, capture.processError);
+        text += L"\r\n目标进程：PID " + std::to_wstring(capture.pid) + L" · " + Ui::FormatStartedAt(capture.creationFileTime);
+        if (!api.details.empty()) text += L"\r\n" + api.details;
+        // 技术信息：来源会话、启动时间原值与采样 ID。
+        text += L"\r\n技术信息：来源会话 " + std::to_wstring(api.sourceSessionId) +
+            L" · FILETIME " + Ui::FormatFileTimeRaw(capture.creationFileTime);
+        if (!capture.sampleId.empty()) text += L" · 采样 ID " + WideAscii(capture.sampleId);
         return text;
     }
     if (!capture.pid) {
         return {};
     }
-    std::wstring text = L"PID " + std::to_wstring(capture.pid) + L" · "; // 固定显示当前会话目标。
+
+    // ETW 监控：第一行是结论（监控状态），第二行是目标进程，第三行是计数与保存情况。
+    const wchar_t* state = L"未知"; // 第一行的状态短语。
     switch (capture.state) {
-    case LiveCaptureState::Idle: text += L"正在核验目标"; break;
-    case LiveCaptureState::Running: text += L"采集中"; break;
-    case LiveCaptureState::Stopping: text += L"正在清退"; break;
-    case LiveCaptureState::CleanupPending: text += L"ETW 清退失败，可重试"; break;
-    case LiveCaptureState::Stopped: text += L"已停止"; break;
-    case LiveCaptureState::Failed: text += L"采集失败"; break;
+    case LiveCaptureState::Idle: state = L"正在确认目标进程"; break;
+    case LiveCaptureState::Running: state = L"正在监控"; break;
+    case LiveCaptureState::Stopping: state = L"正在收尾"; break;
+    case LiveCaptureState::CleanupPending: state = L"ETW 收尾失败，可再点“停止监控”重试"; break;
+    case LiveCaptureState::Stopped: state = L"已停止"; break;
+    case LiveCaptureState::Failed: state = L"监控失败"; break;
     }
+    std::wstring text = state;
     if (capture.end == LiveCaptureEnd::TargetExited) {
-        text += L" · 目标已退出";
-    }
-    if (capture.creationFileTime) {
-        text += L" · 创建 " + std::to_wstring(capture.creationFileTime);
+        text += L" · 目标进程已退出";
     }
     if (capture.processError) {
-        text += L" · " + WideAscii(capture.processStage) + L" / Win32 " + std::to_wstring(capture.processError);
+        text += L" · " + StageFailureText(capture.processStage, capture.processError);
     }
-    text += L"\r\n进程区间 " + std::to_wstring(capture.processIntervals) + L" · ETW " + std::to_wstring(capture.etwObserved) +
-        L" · 预览移出 " + std::to_wstring(status.previewEvicted);
+    text += L"\r\n目标进程：PID " + std::to_wstring(capture.pid) + L" · " + Ui::FormatStartedAt(capture.creationFileTime);
+    text += L"\r\n进程活动 " + std::to_wstring(capture.processIntervals) + L" 次 · ETW 事件 " + std::to_wstring(capture.etwObserved) +
+        L" 条 · 已移出列表 " + std::to_wstring(status.previewEvicted) + L" 条";
     if (capture.etw) {
         namespace Etw = ks::r3::monitor;
         const auto& source = *capture.etw; // ETW 独立于进程采集报告覆盖。
         if (source.state == Etw::PassiveEtwState::Starting) {
-            text += L" · ETW 启动中";
+            text += L" · ETW 正在启动";
         } else if (source.state == Etw::PassiveEtwState::CleanupPending) {
+            // 停止会话与关闭跟踪的系统返回值，只在有值时放进括号。
             const auto& native = source.native;
-            if (!native.stopStatuses.empty()) text += L" · STOP " + std::to_wstring(native.stopStatuses.back());
-            if (native.closeAttempted) text += L" · CloseTrace " + std::to_wstring(native.closeStatus);
+            std::wstring codes; // “STOP 返回 N，CloseTrace 返回 N”。
+            if (!native.stopStatuses.empty()) codes += L"STOP 返回 " + std::to_wstring(native.stopStatuses.back());
+            if (native.closeAttempted)
+            {
+                if (!codes.empty()) codes += L"，";
+                codes += L"CloseTrace 返回 " + std::to_wstring(native.closeStatus);
+            }
+            if (!codes.empty()) text += L" · ETW 收尾未完成（" + codes + L"）";
         } else if (source.state == Etw::PassiveEtwState::AccessDenied || source.state == Etw::PassiveEtwState::Failed ||
             source.state == Etw::PassiveEtwState::ProviderUnavailable) {
             const auto code = source.inputError ? source.inputError : !source.native.providers.empty() &&
                 source.native.providers.front().status != ERROR_SUCCESS ? source.native.providers.front().status :
                 source.native.startStatus ? source.native.startStatus : source.native.openStatus ? source.native.openStatus :
                 source.native.processStatus; // 按实际失败阶段取原始回执。
-            text += L" · ETW 不可用（Win32 " + std::to_wstring(code) + L"）";
+            // 按失败类型写原因，原始错误码放末尾括号。
+            const wchar_t* reason = source.state == Etw::PassiveEtwState::AccessDenied ? L"ETW 不可用：权限不足" :
+                source.state == Etw::PassiveEtwState::ProviderUnavailable ? L"ETW 不可用：找不到该提供程序" : L"ETW 启动失败";
+            text += std::wstring(L" · ") + reason + L"（错误 " + std::to_wstring(code) + L"）";
         }
-        text += L" · 队列丢弃 " + std::to_wstring(source.queueDropped);
+        text += L" · 队列已满丢弃 " + std::to_wstring(source.queueDropped) + L" 条";
         if (source.native.statisticsKnown) {
-            text += L" · ETW 丢失 " + std::to_wstring(source.native.eventsLost);
+            text += L" · ETW 丢失 " + std::to_wstring(source.native.eventsLost) + L" 条";
         } else {
-            text += L" · ETW 丢失未知";
+            text += L" · ETW 丢失数量未知";
         }
     }
+    // 保存情况：已保存段数、是否全部保存、保存失败原因。
     if (capture.archiveRequested) {
-        text += L" · 已提交 " + std::to_wstring(capture.verifiedSegments) + L" 段";
+        text += L" · 已保存 " + std::to_wstring(capture.verifiedSegments) + L" 段采样数据";
         if (capture.finalCheckpoint) {
-            text += L" · 终段已发布";
+            text += L" · 已全部保存";
         } else if (!capture.archive) {
-            text += L" · 归档失败 " + WideAscii(capture.archive.detail) + L" / Win32 " + std::to_wstring(capture.archive.nativeError);
+            text += L" · " + ArchiveFailureText(capture.archive);
         }
     }
     if (status.projectionError) {
-        text += L" · 预览准备失败";
+        text += L" · 事件列表刷新失败";
     }
     return text;
 }

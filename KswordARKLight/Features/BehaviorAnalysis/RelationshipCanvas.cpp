@@ -695,10 +695,6 @@ void RelationshipCanvas::Key(WPARAM key)
         ::InvalidateRect(hwnd_, nullptr, FALSE);
         return; // 焦点内全选仅改变画布，不扩展为批量暂停或控制。
     }
-    const auto selected = TreeView_GetSelection(tree_);
-    const auto found = std::find_if(nodes_.begin(), nodes_.end(),
-        [selected](const Node& node) { return node.item == selected; });
-    auto index = found == nodes_.end() ? std::size_t{0} : static_cast<std::size_t>(found - nodes_.begin());
     if (key == VK_RETURN)
     {
         if (activate_)
@@ -711,15 +707,32 @@ void RelationshipCanvas::Key(WPARAM key)
     {
         return;
     }
+    // current：键盘导航的起点。原树选择优先；引用节点不在原树里，改用画布自己的单选。
+    // 没有任何选择时，第一次按方向键先选中第一个节点（不跳过它）。
+    std::optional<std::size_t> current;
+    if (const auto selected = TreeView_GetSelection(tree_))
+    {
+        const auto found = std::find_if(nodes_.begin(), nodes_.end(),
+            [selected](const Node& node) { return node.item == selected; });
+        if (found != nodes_.end())
+        {
+            current = static_cast<std::size_t>(found - nodes_.begin());
+        }
+    }
+    if (!current && selected_.size() == 1)
+    {
+        current = *selected_.begin();
+    }
+    auto index = current.value_or(0); // 本次按键之后要选中的节点。
     switch (key)
     {
     case VK_HOME: index = 0; break;
     case VK_END: index = nodes_.size() - 1; break;
-    case VK_UP: index = index ? index - 1 : 0; break;
-    case VK_DOWN: index = (std::min)(index + 1, nodes_.size() - 1); break;
-    case VK_LEFT: index = nodes_[index].parent.value_or(index); break;
+    case VK_UP: index = current && index ? index - 1 : 0; break;
+    case VK_DOWN: index = current ? (std::min)(index + 1, nodes_.size() - 1) : 0; break;
+    case VK_LEFT: index = current ? nodes_[index].parent.value_or(index) : 0; break;
     case VK_RIGHT:
-        if (index + 1 < nodes_.size() && nodes_[index + 1].parent == index)
+        if (current && index + 1 < nodes_.size() && nodes_[index + 1].parent == index)
         {
             ++index;
         }
@@ -960,7 +973,7 @@ LRESULT CALLBACK RelationshipCanvas::WindowProc(HWND hwnd, UINT message, WPARAM 
             reinterpret_cast<const NMHDR*>(lp)->code == TTN_GETDISPINFOW)
         {
             self->tip_ = self->hover_ ? self->nodes_[*self->hover_].label :
-                L"拖动空白处平移，滚轮缩放；Ctrl+点击可多选，点击图例可折叠。";
+                L"拖动平移，滚轮缩放；方向键选节点，回车定位事件，Ctrl+点击多选。";
             reinterpret_cast<NMTTDISPINFOW*>(lp)->lpszText = self->tip_.data();
             return 0;
         }

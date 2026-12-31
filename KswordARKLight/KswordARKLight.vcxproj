@@ -492,6 +492,12 @@
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPredicateLocator.cpp" />
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPage.cpp" />
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPageCommands.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisButtonTips.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisEventFilters.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisEventDetails.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPage.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPageFiles.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPageLayout.cpp" />
@@ -903,6 +909,13 @@
     <ClInclude Include="Features\BehaviorAnalysis\ProjectPageState.h" />
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorRulesCatalog.h" />
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorRulesPageState.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisPageCore.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisButtonTips.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisEventFilters.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisEventDetails.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.h" />
     <ClInclude Include="Features\Network\TrafficFilterPage.h" />
     <ClInclude Include="Features\Network\TrafficFilterPageState.h" />
     <ClInclude Include="Features\Network\TrafficFilterSettingsShared.h" />

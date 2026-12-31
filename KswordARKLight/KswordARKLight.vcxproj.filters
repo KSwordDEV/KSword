@@ -415,6 +415,12 @@
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPredicateLocator.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPage.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPageCommands.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisButtonTips.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisEventFilters.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisEventDetails.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
@@ -1068,6 +1074,13 @@
     <ClInclude Include="Features\BehaviorAnalysis\ProjectPageState.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorRulesCatalog.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorRulesPageState.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisPageCore.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisButtonTips.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisEventFilters.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisEventDetails.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>

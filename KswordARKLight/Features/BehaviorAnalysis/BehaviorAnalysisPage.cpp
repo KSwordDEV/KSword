@@ -1,3 +1,12 @@
+// 行为分析“监控与事件”页的主流程：读取与发布采样、实时监控、起点表单、节点菜单与窗口过程。
+// 页面状态与跨文件声明在 BehaviorAnalysisPageCore.h；筛选区、详情区、关系图入口、视图入口与灰显原因
+// 分别在 BehaviorAnalysisEventFilters / EventDetails / Relations / ViewSwitch / ActionReasons 中实现。
+#include "BehaviorAnalysisPageCore.h"
+#include "BehaviorAnalysisEventFilters.h"
+#include "BehaviorAnalysisEventDetails.h"
+#include "BehaviorAnalysisRelations.h"
+#include "BehaviorAnalysisViewSwitch.h"
+#include "BehaviorAnalysisActionReasons.h"
 #include "BehaviorAnalysisPage.h"
 #include "ExecutionGroupPage.h"
 #include "DataWatchPage.h"
@@ -67,83 +76,11 @@
 #include <utility>
 #include <variant>
 
-namespace Ksword::Features::BehaviorAnalysis {
-namespace {
+// 原匿名命名空间改为具名命名空间 AnalysisPage，拆分出的各文件共用同一套页面状态与函数。
+namespace Ksword::Features::BehaviorAnalysis::AnalysisPage {
 
-constexpr wchar_t kPageClass[] = L"KswordARKLight.BehaviorAnalysis";
-constexpr UINT kComplete = WM_APP + 936;
-constexpr UINT kFilterEditComplete = WM_APP + 1115; // 原规则文件事务独立于采样回读槽，不修改采集owner。
-constexpr UINT kEventRowsComplete = WM_APP + 1130; // 直接实时预览的显示投影完成，不新增采集。
-constexpr UINT kEventIconComplete = WM_APP + 1131; // 已采路径的异步外壳图标返回。
-constexpr UINT_PTR kLiveDisplayTimer = 1;
-constexpr UINT kLiveDisplayIntervalMs = 400;
-constexpr LPARAM kBehaviorGroup = -10; // 原关系树的前九个负值由候选、历史和网络根拥有。
-constexpr LPARAM kBehaviorLeaf = -1000000; // 独立编码空间，不能与文件-12和来源-13分类根重叠。
-enum ControlId {
-    kOpen = 58301, kRetry, kCategories, kFilter, kTimeline, kRecords, kDetails, kStatus, kEtwOnly,
-    kSampleChoice, kReplaySample, kCancelChoice, kApiOnly, kNetworkOnly,
-    kSwitchView, kLivePid, kLiveProvider, kReservedLiveArchive, kLiveStart, kLiveStop, kLiveFollow, kCreateProject,
-    kEvidenceFamily, kLocateEvidence, kEvidenceRecord, kLiveApi, kApiPid, kApiSession, kApiCreation, kApiBrowse, kApiPath, kApiSource,
-    kTransferCandidates, kApiDuration, kPrepareExecutionAddress, kPrepareExecutionRange, kAutoTransfer,
-    kApiExecutable, kApiExecutableBrowse, // 独立EXE草稿和选择动作，不复用JSONL路径。
-    kApiArguments, kApiArgumentText, kApiAdministrator, kApiExplorerParent, kApiHoldAtStart,
-    kApiPowerShellCommand,
-    kStartPe, kStartProcess, kStartPowerShell, kStartShellcode, kStartThread,
-    kProcessRefresh, kShellcode, kWholeProcess, kExistingTid,
-    kApiNetworkTraffic, // 同采样网络来源草稿，三种实时API来源共用。
-    kApiCaptureAgentEtw, // 原参数页的配套ETW草稿，不创建独立页面。
-    kLivePauseAll, kLiveResumeTransfer, // 活采原动作栏的控制意图，不直接操作原生owner。
-    kMonitorFilters, // 复用三路原配置入口，不创建采集。
-    kRelationshipCanvas, kRelationshipFit, kRelationshipActualSize, // 只读关系视口及文字视角入口。
-    kPreviousWindow, kNextWindow, kLatestWindow, // 同采样按各来源原序号翻页，不创建采集。
-    kMemoryPayload, // 原采样动作区的归档载荷工具，不持有采集owner。
-    kNetworkExportPcap, kNetworkExportJson, // 现有详情的精确网络原记录导出，不新增页面。
-    kMessageBar,          // 最近操作结果消息条。
-    kMessageRetryOpen,    // 消息条动作：按同一路径重试打开项目/读取采样。
-    kMessageReselect,     // 消息条动作：重新选择项目。
-    kShowControlBar,      // “显示控制条”：打开浮动控制条（L2 的 ShowLightNativeToolbar）。
-    kReadOverlay,         // 读取采样时覆盖结果区的遮罩（带取消）。
-    kCancelRead           // 遮罩上的“取消读取”。
-};
-static_assert(kCancelRead <= MAXWORD, "WM_COMMAND carries control IDs in its low word");
-using Ui::Scale;
-
-using ApiFamilyGroups = std::map<std::wstring, std::vector<std::size_t>>;
-using ks::r3::process::Utf8ToWide;
-namespace Rules = Ksword::BehaviorAnalysis::Rules;
+using ApiFamilyGroups = std::map<std::wstring, std::vector<std::size_t>>; // API 类别 → 该类别的原行下标。
 // 规则分析已取消固定行数上限；显示窗口大小不再约束规则输入的完整范围。
-
-using ApiRuleDetails = NativeLiveRuleDetails; // 回放与活预览共用已有行为结果语义，UI不执行规则。
-
-struct EvidenceGroup {
-    std::wstring key;
-    std::wstring label;
-    std::vector<std::size_t> rows; // 只在拥有这些分组的不可变快照中解释行索引。
-};
-
-struct RawCoordinate {
-    RawEvidenceLane lane;
-    std::uint64_t segment;
-    std::uint64_t sequence;
-    std::uint64_t block;
-    std::uint64_t offset;
-    bool operator==(const RawCoordinate&) const = default;
-};
-
-struct BehaviorTreeKey {
-    RawCoordinate coordinate;
-    std::string ruleId;
-    std::string sourceId;
-    std::string sourceRuleId;
-    bool operator==(const BehaviorTreeKey&) const = default;
-};
-
-struct ReplayPrefixWatermarks {
-    std::uint64_t api = 0;
-    std::uint64_t etw = 0;
-    std::uint64_t network = 0;
-    std::uint64_t files = 0; // 文件lane独立推进，不等待下一包API或ETW。
-};
 
 // 三路均来自原活动快照；页面不为探测更新而读取目录或重新解析JSON全文。
 ReplayPrefixWatermarks PublishedReplayPrefixes(const NativeLiveSnapshot& live)
@@ -169,250 +106,13 @@ std::wstring RawLocation(const EvidenceRecord& row) {
     return directory + std::to_wstring(row.segmentOrdinal) + L" #" + std::to_wstring(row.sequence);
 }
 
-struct Snapshot : NativeLiveRuleProjection {
-    std::wstring path; // 已打开的段或项目清单路径。
-    std::optional<ProjectReplayRequest> sample; // 项目回放选择；独立段保持为空。
-    SegmentEvidence evidence; // raw 段或独立证据段的本地值快照。
-    ReplayCheckpoint checkpoint; // 本次项目重读核对的段范围。
-    std::wstring mixedStatus; // 混采来源分别保留状态；表格合并不改变归档坐标。
-    std::wstring networkStatus; // 没有已发布网络段也保留真实未发布状态。
-    std::uint64_t etwVerifiedOrdinal = 0, networkVerifiedOrdinal = 0; // 各自读侧核验上界，不推进主流检查点。
-    bool canceled = false; // 被新请求替换或关闭的网络读取不发布窗口。
-    ReplayWindow window; // 本次成功读取使用的每来源排他上界。
-    ReplayWindowRows windowRows; // 原行计数，不随表格筛选减少。
-    bool windowReadFailed = false; // 翻页时坏尾保留旧结果和成功请求栈。
-    std::optional<CallbackReplayBatch> callback; // 非空代表完整核验的批次，可有零条观测。
-    std::vector<EvidenceGroup> evidenceGroups;
-    bool hasApi = false;
-    bool hasNetwork = false; // 窗口中存在已核验的网络流。
-    std::wstring classification; // 当前回放窗口的 API 分类与证据覆盖。
-    std::shared_ptr<const std::vector<Ui::VirtualListRow>> presentation; // 后台生成的虚拟表行。
-    std::shared_ptr<const std::vector<Ui::VirtualListRow>> presentationEnglish; // 切换语言只换已准备视图，不重读或重新求值。
-};
-
-using LoadResult = std::variant<Snapshot, ProjectReplayCatalog>; // 同一异步任务处理三种打开请求。
-
-struct LiveEventPresentation {
-    NativeLiveProjection projection; // 仍由原会话提供的证据和规则，默认保存中文显示行。
-    std::shared_ptr<const std::vector<Ui::VirtualListRow>> english; // 换语言仅换冻结投影，不再格式化原包。
-};
-
-struct WindowVisit {
-    ReplayWindow window; // 实际成功请求，下一窗口不以序号加减猜测。
-    std::optional<RawCoordinate> selection; // 返回该窗口时恢复真实原包坐标。
-};
-
-struct RawLocateRequest {
-    std::wstring path; // 定位发出时的已发布归档路径，不读取目录草稿。
-    ProjectReplayRequest sample; // 重试始终使用原sample及描述散列。
-    SegmentIdentity scope; // 主流归属；段ordinal不作为跨窗口的采样身份。
-    RawCoordinate coordinate; // lane、段、序号、块、偏移必须全部重新找到。
-};
-
-struct WindowNavigation {
-    std::vector<WindowVisit> visits; // 最近到较早的已成功路径，末项是本次待提交窗口。
-    bool resumeFollow = false; // 只有显式最近窗口成功才恢复跟随。
-    std::optional<RawLocateRequest> locate; // 显式原包定位，未找到时不发布窗口或导航栈。
-};
-
-struct EvidenceDropdown {
-    HWND control;
-    LRESULT originalSelection;
-    bool canceled = false;
-};
-
-struct ObjectDumpDraft {
-    HWND hwnd = nullptr, address = nullptr, length = nullptr, backend = nullptr;
-    HWND summary = nullptr, status = nullptr, submit = nullptr, close = nullptr;
-    std::array<HWND, 3> labels{};
-    Ui::ParameterWorkspace parameters;
-    Ksword::BehaviorAnalysis::ApiTargetIdentity target;
-    Ksword::BehaviorAnalysis::ApiTransferControl::MemberState member;
-    ProjectReplayRequest sample;
-    std::uint64_t generation = 0;
-};
-
-struct Page {
-    struct LaunchDraft {
-        bool administrator = false; // 各起点独立保留权限草稿，默认关闭。
-        bool explorerParent = false; // 各起点独立保留真实父进程选项。
-        bool hold = false; // 各起点独立保留用户挂起选项。
-    };
-    LaunchDraft peDraft, powerShellDraft; // 切换起点不覆盖另一个模式的选项。
-    bool showingPowerShell = false; // 选项控件当前承载哪一份草稿。
-    std::array<HWND, 5> startModes{}; // 五种互斥起点，圆形单选；索引按用户设计排列。
-    HWND processRefresh = nullptr, shellcode = nullptr, wholeProcess = nullptr, existingTid = nullptr;
-    HWND shellcodeLabel = nullptr, tidLabel = nullptr; // 原生表单的可见输入标签。
-    std::vector<ks::r3::process::ProcessSnapshotRow> processChoices; // 原进程枚举器后台生成的快照。
-    struct ProcessDraft {
-        std::wstring text; // 模式独立保留的筛选文字。
-        std::optional<Ksword::BehaviorAnalysis::ApiTargetIdentity> identity; // 真正选中的快照实例，不被刷新换绑。
-    };
-    ProcessDraft attachProcessDraft, shellcodeProcessDraft;
-    std::optional<Ksword::BehaviorAnalysis::ApiTargetIdentity> processIdentity; // 当前组合框选择对应的强实例。
-    int displayedStartMode = 3; // 既有隐藏source索引；初始PE，切换时保存对应草稿。
-    bool updatingProcessChoices = false; // 重建下拉筛选时不递归处理编辑通知。
-    bool preparingTarget = false; // 单个原异步槽正在解析冻结目标，不能重复提交。
-    HWND targetPopup = nullptr, targetSubmit = nullptr, targetClose = nullptr, targetStatus = nullptr;
-    std::uint64_t targetGeneration = 0; // 弹窗仅向打开时的活动采样提交。
-    std::string targetSample;
-    std::shared_ptr<LightNativeControlSource> targetSource;
-    std::optional<Ksword::BehaviorAnalysis::ApiTransferControl::ThreadTarget> selectedThreadControl; // 只在明确选择时冻结原owner与强线程。
-    std::uint64_t selectedThreadGeneration = 0; // 与Light原采样代次一起失效，不在刷新中自动绑定新owner。
-    std::unique_ptr<ObjectDumpDraft> dumpDraft; // 一份显式范围草稿，不创建第二采集/控制器。
-    std::uint64_t nextTargetRequest = 0; // 页面内非零单调目标流水，初始TID也占用一次。
-    std::shared_ptr<BehaviorAnalysisWorkspace> workspace;
-    HWND hwnd = nullptr;
-    HWND open = nullptr;
-    HWND createProject = nullptr;
-    HWND retry = nullptr;
-    HWND previousWindow = nullptr, nextWindow = nullptr, latestWindow = nullptr; // 事件表固定文字翻页动作。
-    HWND memoryPayload = nullptr;
-    HWND networkExportPcap = nullptr; // 当前历史详情对应的单记录PCAP入口。
-    HWND networkExportJson = nullptr; // 同条记录JSONL入口，保留全部已存字节与来源。
-    HWND switchView = nullptr;
-    HWND livePid = nullptr;
-    HWND liveProvider = nullptr;
-    HWND liveStart = nullptr;
-    HWND liveStop = nullptr;
-    HWND livePauseAll = nullptr, liveResumeTransfer = nullptr; // 暂停不停止采集，恢复继续本轮自动追踪。
-    HWND liveFollow = nullptr;
-    HWND liveApi = nullptr, apiPid = nullptr, apiSession = nullptr, apiCreation = nullptr, apiBrowse = nullptr, apiPath = nullptr;
-    HWND apiSource = nullptr;
-    HWND apiExecutable = nullptr, apiExecutableBrowse = nullptr; // 启动采集独立路径及选择器。
-    HWND apiExecutableLabel = nullptr; // 普通EXE可见标签，不要求手填实例身份。
-    HWND apiArguments = nullptr, apiArgumentText = nullptr; // PE可选参数及原始命令行草稿。
-    HWND apiAdministrator = nullptr, apiExplorerParent = nullptr, apiHoldAtStart = nullptr; // PE/PS独立可选启动语义。
-    HWND apiPowerShellLabel = nullptr, apiPowerShellCommand = nullptr; // PowerShell脚本原文，交共享后端编码。
-    HWND autoTransfer = nullptr; // 活API采样的调用前接管策略，开始时冻结。
-    Ui::ParameterWorkspace apiParameters; // API 参数独立滚动，固定动作和原有结果视口不参与滚动。
-    HWND apiSourceLabel = nullptr, apiPidLabel = nullptr, apiCreationLabel = nullptr; // 活采的可见身份标签。
-    HWND apiSessionLabel = nullptr, apiPathLabel = nullptr; // 文件来源专用字段，不进入活采请求。
-    HWND apiDurationLabel = nullptr; // 活采时限的可见单位与持续语义。
-    HWND apiDuration = nullptr; // 用现有下拉输入选择时长，item data保存毫秒值。
-    HWND apiNetworkTrafficLabel = nullptr; // 同采样网络来源的可见标签。
-    HWND apiNetworkTraffic = nullptr; // 默认关闭；JSONL禁用但保留草稿，不创建网络独立会话。
-    HWND apiCaptureAgentEtw = nullptr; // 普通checkbox；运行冻结，JSONL禁用但保留勾选草稿。
-    bool apiConfirming = false; // 本轮确认框阻断重入开始，确认不保留到下一轮。
-    HWND sampleChoice = nullptr; // 项目目录草稿的原生选择器。
-    HWND replaySample = nullptr; // 显式提交所选采样。
-    HWND cancelChoice = nullptr; // 只取消目录草稿。
-    HWND tooltip = nullptr; // 本页新增按钮的原生释义宿主。
-    HWND categories = nullptr;
-    HWND filterLabel = nullptr;
-    HWND filter = nullptr;
-    HWND monitorFilters = nullptr; // 共享筛选器窗口的文字入口。
-    std::uint64_t apiPostRevision = 0, trafficPostRevision = 0; // 显示规则只在原活动版本变化时重投影。
-    std::uint64_t etwPostRevision = 0; // 原ETW配置和Provider/ID屏蔽的显示修订。
-    HWND etwOnly = nullptr;
-    HWND apiOnly = nullptr; // 来源展示筛选；三者全空时只显示语义命中及对应原始行。
-    HWND networkOnly = nullptr; // 限定网络流，和其他已选来源取并集，不控制类别或采集。
-    HWND evidenceFamilyLabel = nullptr;
-    HWND evidenceFamily = nullptr;
-    HWND evidenceRecordLabel = nullptr;
-    HWND evidenceRecord = nullptr;
-    HWND locateEvidence = nullptr;
-    HWND actions = nullptr;
-    HWND capability = nullptr;
-    HWND projection = nullptr;
-    HWND details = nullptr;
-    HWND status = nullptr;
-    HWND messageBar = nullptr;     // 最近一次操作的结果（失败 > 进行中 > 完成），不再追加到详情末尾。
-    HWND showControlBar = nullptr; // “显示控制条”按钮：控制条不再自动弹出，由用户手动打开。
-    HWND readOverlay = nullptr;    // 读取采样时覆盖事件表的遮罩，带“取消读取”。
-    EvidenceTimeline timeline;
-    ApiTransferCandidateTree transferTree; // 当前回放的写入与创建来源声明候选。
-    RelationshipCanvas relationshipCanvas; // 原树节点的可拖动缩放投影，不拥有第二份对象身份。
-    HWND relationshipFit = nullptr, relationshipActualSize = nullptr; // 复用原生文字按钮，不新增图标。
-    HTREEITEM behaviorGroup = nullptr; // 行为组复用同一关系树，不创建额外控件。
-    std::vector<BehaviorTreeKey> behaviorCoordinates; // 原包坐标及命中来源共同恢复选择，不借用快照地址。
-    LANGID behaviorLanguage = ::GetThreadUILanguage(); // Light 无应用语言管理器，沿用当前线程 UI 语言。
-    HWND prepareExecutionAddress = nullptr, prepareExecutionRange = nullptr; // 当前树来源的两种显式草稿动作。
-    std::optional<EvidenceRecord> selectedCandidate; // 原包已滚出列表时仍供共享详情读取。
-    std::optional<Ksword::Evidence::ApiNativeExecutionCandidate<EvidenceRecord>> selectedExecution; // 只读原生来源，与 API 原行分别保存。
-    std::optional<Ksword::Evidence::NativeExecutionHistoryEntry> selectedNativeHistory; // 独立历史选择，不依赖API候选。
-    std::optional<Ksword::BehaviorAnalysis::FileArtifact> selectedFile; // 冻结文件证据元数据，详情不读取当前同名文件。
-    std::optional<SegmentIdentity> candidateScope; // 独立于目录草稿保留当前候选的采样身份。
-    std::optional<ProjectReplayRequest> candidateSample; // 同一路径切换采样时禁止复用旧候选选择。
-    std::wstring candidatePath; // 独立段与项目入口的真实读取路径。
-    Ui::VirtualListView list;
-    std::vector<std::size_t> visibleRecords; // 去重后的可见原记录，时间线和状态计数不把语义行算成新事件。
-    std::unique_ptr<Ui::AsyncSnapshotTask<LiveEventPresentation>> eventRowsTask; // 实时八列投影复用只读异步宿主。
-    HIMAGELIST eventImages = nullptr; // 图标只绘于进程名单元格，随页面销毁释放。
-    std::unique_ptr<Ui::AsyncShellIconLoader> eventIcons; // 路径来自已采资料，不查询现场PID。
-    std::unique_ptr<Ui::AsyncSnapshotTask<LoadResult>> task;
-    std::unique_ptr<Ui::AsyncSnapshotTask<std::wstring>> filterEdits; // 单个在途原配置写入。
-    std::shared_ptr<std::atomic_bool> readCanceled; // 原异步任务的本轮取消值，不引入额外工作线程。
-    std::shared_ptr<ProjectReplayReadSession> readSession; // 活动追读的native成功前缀；显式重读创建新会话。
-    std::optional<std::pair<WPARAM, LPARAM>> deferredRead; // 异步完成消息的任务身份及代次。
-    std::shared_ptr<const Snapshot> snapshot;
-    std::shared_ptr<const Snapshot> samplePreview;
-    std::optional<ProjectReplayRequest> previewRequest;
-    NativeLiveSession live;
-    NativeLiveSnapshot liveStatus;
-    std::optional<NativeLiveProjection> liveProjection;
-    std::shared_ptr<const std::vector<Ui::VirtualListRow>> livePresentationEnglish; // 与liveProjection同次发布的英文行。
-    std::optional<std::uint64_t> failedEventRowsGeneration; // 只提示本轮直接实时显示失败，不覆盖采集状态。
-    std::wstring requestPath;
-    std::optional<ProjectReplayRequest> requestedSample; // 重读保留上次提交的完整请求。
-    std::vector<WindowVisit> windowVisits; // 仅随成功发布推进；失败和取消不修改。
-    std::optional<WindowNavigation> requestedWindows; // 重试保留失败的冻结窗口请求。
-    bool replayWindowPaused = false; // 只暂停归档视图续读，不停止原采集owner。
-    bool windowReadError = false; // 翻页失败在固定状态栏提供原位重试提示。
-    std::wstring rawLocateStatus; // 显式定位无法提交时说明原因，不冒充读档失败。
-    std::optional<ReplayPrefixWatermarks> replayPrefixAttempt; // 当前已打开采样各路已尝试的上界，失败不逐轮重试。
-    std::optional<NativeLiveProject> project;
-    std::vector<ProjectReplayChoice> choices; // 只在确认前保存目录草稿。
-    std::wstring requestStatus = L"新建或打开项目后，可以查看已有采样或开始监控。";
-    std::wstring snapshotStatus;
-    std::wstring liveInputError;
-    std::wstring displayedStatus;
-    std::wstring diagnosticStatus; // 详细读档和开发诊断留在原详情，不占主状态栏。
-    std::wstring networkExportStatus; // 最近一次网络导出结果，显示在消息条，不属于事件详情。
-    std::wstring reportedInputError;   // 已报告到消息条的输入/启动错误，避免每次刷新状态重复弹出。
-    std::wstring reportedExportStatus; // 已报告到消息条的网络导出结果。
-    std::wstring reportedLocateStatus; // 已报告到消息条的定位失败原因。
-    std::wstring failedCatalogPath;    // 最近一次打开/新建失败的路径（新建时为目标文件夹），供“重试”使用。
-    bool failedCatalogCreate = false;  // 最近一次项目失败是否“新建项目”。
-    bool lastFailureIsCatalog = false; // 最近一次失败是项目打开/新建（true）还是采样读取（false）。
-    bool projectEmptyShown = false;    // 读取遮罩当前是否显示“还没有打开项目”空态。
-    std::wstring displayedEmpty;
-    std::wstring displayedDetails;
-    std::optional<std::size_t> selected;
-    std::optional<std::size_t> historySelection, previewSelection, liveSelection;
-    std::optional<SegmentIdentity> evidenceFamilyScope;
-    std::optional<ProjectReplayRequest> evidenceFamilySample;
-    std::wstring evidenceFamilyPath;
-    std::wstring evidenceFamilyChoice; // 分类草稿用稳定类别值保存，不用控件下标。
-    std::optional<RawCoordinate> evidenceRecordChoice;
-    std::optional<EvidenceDropdown> evidenceDropdown;
-    std::wstring historyFilter, liveFilter;
-    bool liveView = false;
-    bool followLive = true;
-    bool liveStopRequested = false;
-    bool catalogRefreshPending = false;
-    bool retiring = false;
-    bool catalogBusy = false;
-    bool showNewApiSample = false; // 显式开始后首次提交直接进入同一事件表，不重复创建采集。
-    std::optional<std::uint64_t> currentApiView; // 显式返回绑定原controller代次；首段未发布不能显示上轮归档。
-    std::uint64_t navigationRevision = 0; // 用户导航后，异步目标准备不能重新取得自动进入视图的意图。
-    bool applyingProjection = false;
-    int columnProfile = -1;
-    RECT graph{};
-};
-
-// 画布已经通过原树完成节点选择；菜单可直接使用该选择与真实鼠标位置。
-void FileContextMenu(Page& page, POINT point, bool selectedInCanvas = false);
-// 菜单与详情传入冻结的采样和原记录；选择目的地后交既有异步槽，失败保留旧详情。
-void ExportNetworkRecord(Page& page, ProjectReplayRequest sample, EvidenceRecord record, bool pcap);
-
 // 在页内消息条显示最近一次操作的结果（lg1-3），不再把结果追加到详情末尾。
 // 调用：ReportResult(page, Ui::MessageLevel::Error, L"打开项目失败：…", kMessageRetryOpen, L"重试")。
-// 入参 level：结果级别；text：一行结果文字（空串忽略）；actionId/actionText：可选动作按钮（0 表示不显示）。
+// 入参 level：结果级别；text：一行结果文字（空串忽略）；actionId/actionText：可选动作按钮（0 表示不显示，默认值写在头文件声明里）。
 // 规则：失败消息正在显示时，普通“进行中/提示”不覆盖它（失败 > 进行中 > 完成）；同一条文字重复报告不重复弹出。
 // 返回：无。
-void ReportResult(Page& page, Ui::MessageLevel level, const std::wstring& text, int actionId = 0,
-    const std::wstring& actionText = {})
+void ReportResult(Page& page, Ui::MessageLevel level, const std::wstring& text, int actionId,
+    const std::wstring& actionText)
 {
     if (!page.messageBar || text.empty()) return;
     Ui::MessageLevel shownLevel = Ui::MessageLevel::Info; // 当前正在显示的级别。
@@ -470,13 +170,6 @@ std::optional<ProjectReplayRequest> PayloadSample(const Page& page) {
         !live.api || live.api->sampleDescriptionHash.empty()) return std::nullopt;
     return ProjectReplayRequest{live.api->manifestPath, live.capture.projectId, live.capture.sampleId, live.api->sampleDescriptionHash};
 }
-
-const Snapshot* BrowsableArchive(const Page& page) {
-    const auto* archive = page.liveView ? nullptr : DisplayedArchive(page);
-    return archive && !archive->evidenceGroups.empty() ? archive : nullptr;
-}
-
-constexpr wchar_t kRelationshipCoverage[] = L"关系图只包含已记录的创建、写入和执行关系；没有记录的进程或线程关系不会显示。";
 
 bool ApiMode(const Page& page) { return ::SendMessageW(page.liveApi, BM_GETCHECK, 0, 0) == BST_CHECKED; }
 bool CooperativeMode(const Page& page) { return ::SendMessageW(page.apiSource, CB_GETCURSEL, 0, 0) == 1; }
@@ -588,9 +281,6 @@ std::wstring WideTitle(const std::string& text) {
     ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), length, result.data(), chars);
     return result;
 }
-
-template<typename T>
-std::wstring Number(std::optional<T> value) { return value ? std::to_wstring(*value) : L"—"; }
 
 std::wstring RecordName(const EvidenceRecord& row) {
     if (row.callback) return L"线程创建回调 · 源序号 " + std::to_wstring(row.callback->sourceSequence);
@@ -920,25 +610,11 @@ Snapshot Load(const std::wstring& path, const std::optional<ProjectReplayRequest
     // 保持单段与项目回放的行结构一致，现有筛选、时间线及详情共享它。
     auto rows = std::make_shared<std::vector<Ui::VirtualListRow>>(); // 表格的后台值数据。
     rows->reserve(snapshot.evidence.rows.size());
-    ApiFamilyGroups apiFamilies;
-    EvidenceGroup etw{L"source.etw", L"来源上下文 · ETW", {}};
-    EvidenceGroup network{L"source.network", L"来源上下文 · 网络", {}};
-    EvidenceGroup callback{L"source.kswordark.callback", L"来源上下文 · KSword 回调", {}};
-    using ks::cli::behavior_analysis::archive::StreamKind;
-    const bool isRaw = snapshot.evidence.identity &&
-        snapshot.evidence.identity->streamKind == static_cast<std::uint32_t>(StreamKind::Raw);
+    ApiFamilyGroups apiFamilies; // 各 API 类别的原行下标，只用于状态里的类别计数摘要。
     for (const auto& record : snapshot.evidence.rows) {
-        if (record.segmentOrdinal) {
-            // API 归档可来自 Records 流；不能用 Raw 流判断挡住合作 API 的规则回放。
-            if (!record.apiClue.empty() && !record.apiFamily.empty()) {
-                apiFamilies[record.apiFamily].push_back(rows->size());
-            } else if (isRaw && record.etw) {
-                etw.rows.push_back(rows->size());
-            } else if ((isRaw || record.lane == RawEvidenceLane::NetworkTraffic) && record.network) {
-                network.rows.push_back(rows->size());
-            } else if (isRaw && record.callback) {
-                callback.rows.push_back(rows->size());
-            }
+        // API 归档可来自 Records 流；不能用 Raw 流判断挡住合作 API 的规则回放。
+        if (record.segmentOrdinal && !record.apiClue.empty() && !record.apiFamily.empty()) {
+            apiFamilies[record.apiFamily].push_back(rows->size());
         }
         snapshot.hasNetwork |= record.network.has_value();
         snapshot.hasApi |= !record.apiName.empty(); // 来源开关不由是否命中分类器决定。
@@ -973,173 +649,7 @@ Snapshot Load(const std::wstring& path, const std::optional<ProjectReplayRequest
     // 后台准备两种语言的八列双行投影，原操作绝不被规则解释覆盖。
     snapshot.presentationEnglish = ProjectMonitorEventRows(snapshot.evidence, snapshot, *rows, false);
     snapshot.presentation = ProjectMonitorEventRows(snapshot.evidence, snapshot, *rows, true);
-    for (auto& [family, members] : apiFamilies)
-    {
-        // 定位入口按模块与API去重，只保留当前窗口中该API最近一条；主表原始记录不裁剪。
-        std::map<std::pair<std::wstring, std::wstring>, std::size_t> latest; // 每种实际API对应的原行下标。
-        for (const auto index : members)
-        {
-            const auto& record = snapshot.evidence.rows[index]; // 与本次已发布窗口保持同一原包身份。
-            latest.insert_or_assign({record.apiModule, record.apiName}, index);
-        }
-        members.clear();
-        for (const auto& entry : latest)
-        {
-            members.push_back(entry.second); // 仅改变定位菜单，不改变规则、计数或完整记录访问。
-        }
-        std::sort(members.begin(), members.end()); // 沿原记录顺序供既有倒序定位和选择恢复使用。
-        snapshot.evidenceGroups.push_back({family, L"按API定位 · " + ApiFamilyLabel(family), std::move(members)});
-    }
-    if (!etw.rows.empty()) snapshot.evidenceGroups.push_back(std::move(etw));
-    if (!network.rows.empty()) snapshot.evidenceGroups.push_back(std::move(network));
-    if (!callback.rows.empty()) snapshot.evidenceGroups.push_back(std::move(callback));
     return snapshot;
-}
-
-// 树标题优先使用规则的中文名称；没有中文时用原名称（lg1-32：行为分析界面只用中文）。
-// 调用：BehaviorSummary(behavior, language)；language 参数保留以兼容调用方，不再参与选择。
-const std::string& BehaviorSummary(const Rules::ApiPresetBehavior& behavior, LANGID /*language*/)
-{
-    if (!behavior.titleZh.empty())
-    {
-        return behavior.titleZh;
-    }
-    if (!behavior.summaryZh.empty())
-    {
-        return behavior.summaryZh;
-    }
-    return behavior.title.empty() ? behavior.summary : behavior.title;
-}
-
-// 树中只存稳定坐标；发布新快照前仍可读取旧行为选择，不依赖当前表格行号。
-std::optional<BehaviorTreeKey> SelectedBehaviorKey(const Page& page)
-{
-    TVITEMW item{};
-    item.mask = TVIF_PARAM;
-    item.hItem = TreeView_GetSelection(page.transferTree.hwnd());
-    if (!item.hItem || !TreeView_GetItem(page.transferTree.hwnd(), &item) || item.lParam > kBehaviorLeaf)
-    {
-        return std::nullopt;
-    }
-    const auto index = static_cast<std::size_t>(kBehaviorLeaf - item.lParam);
-    return index < page.behaviorCoordinates.size() ? std::optional(page.behaviorCoordinates[index]) : std::nullopt;
-}
-
-std::optional<RawCoordinate> SelectedBehaviorCoordinate(const Page& page)
-{
-    const auto selected = SelectedBehaviorKey(page);
-    return selected ? std::optional{selected->coordinate} : std::nullopt;
-}
-
-struct BehaviorTreeState
-{
-    bool expanded = true;
-    bool groupSelected = false;
-    std::optional<BehaviorTreeKey> selected;
-};
-
-// 与原 API、网络树一样，范围不变时恢复展开和选择；换采样不沿用旧节点身份。
-BehaviorTreeState CaptureBehaviorTreeState(const Page& page, bool sameScope)
-{
-    BehaviorTreeState state;
-    if (sameScope && page.behaviorGroup)
-    {
-        const auto tree = page.transferTree.hwnd();
-        state.expanded = (TreeView_GetItemState(tree, page.behaviorGroup, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
-        state.groupSelected = TreeView_GetSelection(tree) == page.behaviorGroup;
-        state.selected = SelectedBehaviorKey(page);
-    }
-    return state;
-}
-
-// 只追加当前不可变快照中真实带行为解释的原行，和原候选、网络根共用主题及滚动。
-void ProjectBehaviorTree(Page& page, const Snapshot* archive, const BehaviorTreeState& state)
-{
-    page.behaviorGroup = nullptr;
-    page.behaviorCoordinates.clear();
-    page.behaviorLanguage = ::GetThreadUILanguage();
-    const auto* evidence = page.liveView && page.liveProjection ? &page.liveProjection->evidence
-        : archive ? &archive->evidence : nullptr; // 活行沿自身快照，不冒用历史归档身份。
-    const NativeLiveRuleProjection* rules = page.liveView && page.liveProjection
-        ? static_cast<const NativeLiveRuleProjection*>(&*page.liveProjection) : archive;
-    if (!evidence || !rules || !rules->apiRules)
-    {
-        return;
-    }
-    const auto tree = page.transferTree.hwnd();
-    const auto insert = [&](HTREEITEM parent, const std::wstring& text, LPARAM value)
-    {
-        TVINSERTSTRUCTW item{};
-        item.hParent = parent;
-        item.hInsertAfter = TVI_LAST;
-        item.item.mask = TVIF_TEXT | TVIF_PARAM;
-        item.item.pszText = const_cast<wchar_t*>(text.c_str());
-        item.item.lParam = value;
-        return TreeView_InsertItem(tree, &item);
-    };
-    for (std::size_t index = 0; index < evidence->rows.size() && index < rules->apiRules->size(); ++index)
-    {
-        const auto& row = evidence->rows[index];
-        const auto& behaviors = (*rules->apiRules)[index].behaviors;
-        const auto& detail = (*rules->apiRules)[index]; // 当前索引仅在同一结果坐标下可用。
-        if (behaviors.empty() || detail.lane != row.lane || detail.segment != row.segmentOrdinal || detail.sequence != row.sequence)
-        {
-            continue;
-        }
-        if (!page.behaviorGroup)
-        {
-            page.behaviorGroup = insert(TVI_ROOT, L"命中的行为规则", kBehaviorGroup); // 只用中文（lg1-32）。
-        }
-        for (const auto& behavior : behaviors)
-        {
-            const auto& summary = BehaviorSummary(behavior, page.behaviorLanguage);
-            auto title = Utf8ToWide(summary.empty() ? behavior.ruleId : summary) + L" · " + Utf8ToWide(behavior.ruleId);
-            if (!behavior.sourceId.empty()) title += L" · " + Utf8ToWide(behavior.sourceId);
-            title += L" · " + (page.liveView ? L"live/" + std::to_wstring(row.sequence) : RawLocation(row)) + L" · " + RecordName(row);
-            const BehaviorTreeKey key{CoordinateOf(row), behavior.ruleId, behavior.sourceId, behavior.sourceRuleId};
-            const auto leaf = insert(page.behaviorGroup, title,
-                kBehaviorLeaf - static_cast<LPARAM>(page.behaviorCoordinates.size()));
-            page.behaviorCoordinates.push_back(key);
-            if (state.selected == key)
-            {
-                TreeView_SelectItem(tree, leaf);
-            }
-        }
-    }
-    if (page.behaviorGroup && state.expanded)
-    {
-        TreeView_Expand(tree, page.behaviorGroup, TVE_EXPAND);
-    }
-    if (page.behaviorGroup && state.groupSelected)
-    {
-        TreeView_SelectItem(tree, page.behaviorGroup);
-    }
-}
-
-// 激活时再次核对当前快照的同一坐标及行为回执，交给原有证据行定位路径。
-const EvidenceRecord* SelectedBehaviorRecord(const Page& page)
-{
-    const auto coordinate = SelectedBehaviorCoordinate(page);
-    const auto* archive = page.liveView ? nullptr : DisplayedArchive(page);
-    const auto* evidence = page.liveView && page.liveProjection ? &page.liveProjection->evidence
-        : archive ? &archive->evidence : nullptr; // 使用当前活/历史快照自身行坐标。
-    const NativeLiveRuleProjection* rules = page.liveView && page.liveProjection
-        ? static_cast<const NativeLiveRuleProjection*>(&*page.liveProjection) : archive;
-    if (!coordinate || !evidence || !rules || !rules->apiRules)
-    {
-        return nullptr;
-    }
-    for (std::size_t index = 0; index < evidence->rows.size() && index < rules->apiRules->size(); ++index)
-    {
-        const auto& row = evidence->rows[index];
-        const auto& detail = (*rules->apiRules)[index]; // 树定位同时复核冻结结果坐标。
-        if (CoordinateOf(row) == *coordinate && !detail.behaviors.empty() && detail.lane == row.lane &&
-            detail.segment == row.segmentOrdinal && detail.sequence == row.sequence)
-        {
-            return &row;
-        }
-    }
-    return nullptr;
 }
 
 HWND MakeEdit(HWND owner, int id, DWORD style) {
@@ -1147,7 +657,7 @@ HWND MakeEdit(HWND owner, int id, DWORD style) {
         0, 0, 0, 0, owner, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
 }
 
-// 页内自然高度工具栏先占位，列表、关系正文与详情只分配剩余空间。
+// 页内自然高度工具栏先占位；结果区再由共享详情宿主分出详情区，其余空间交给时间线、事件表与关系图。
 void Layout(Page& page) {
     RECT area{};
     ::GetClientRect(page.hwnd, &area);
@@ -1161,14 +671,15 @@ void Layout(Page& page) {
     const int mainX = inset + timelineWidth + gap;
     const int mainRight = side ? commandX - gap : right;
     const int controlStep = height + gap;
-    const int switchWidth = Scale(108);
+    const int switchWidth = Scale(96); // 单个视图入口（监控设置 / 查看采样）的宽度。
+    const int switchPairWidth = 2 * switchWidth + gap; // 两个视图入口合计占用的宽度。
     const bool api = page.liveView && ApiMode(page);
     const bool cooperative = api && LiveApiMode(page); // 活管道共享布局，来源模式不影响实例身份。
-    const int modeWidth = Scale(94), modeX = inset + switchWidth + gap;
+    const int modeWidth = Scale(94), modeX = inset + switchPairWidth + gap;
     const int identityX = modeX + modeWidth + gap;
     const int pidWidth = Scale(110), providerMin = Scale(152), actionWidth = Scale(110);
-    const bool liveSingleRow = width >= switchWidth + modeWidth + pidWidth + providerMin + 3 * actionWidth + 6 * gap;
-    const bool liveWrapInputs = width < switchWidth + modeWidth + pidWidth + providerMin + 3 * gap;
+    const bool liveSingleRow = width >= switchPairWidth + modeWidth + pidWidth + providerMin + 3 * actionWidth + 6 * gap;
+    const bool liveWrapInputs = width < switchPairWidth + modeWidth + pidWidth + providerMin + 3 * gap;
     const int apiBrowseWidth = Scale(138);
     const int liveToolbarRows = liveSingleRow ? 1 : liveWrapInputs ? 3 : 2; // ETW保留原有工具行换列。
     std::vector<HWND> apiActions{page.liveStart, page.liveStop, page.liveFollow}; // 复用共享动作换行度量。
@@ -1182,8 +693,13 @@ void Layout(Page& page) {
     const bool showControlBar = page.workspace && (!page.liveView || api);
     if (showControlBar && api) apiActions.push_back(page.showControlBar);
     ::ShowWindow(page.showControlBar, showControlBar ? SW_SHOWNA : SW_HIDE);
-    const int apiActionHeight = Ui::LayoutParameterActions(apiActions, inset, inset, width, actionWidth, height, gap, false);
-    std::vector<HWND> archiveActions{page.switchView, page.retry};
+    // 开始按钮旁的参数区状态行只在 API 监控设置里显示，写明开始按钮灰显的原因（lg1-25）。
+    const HWND startStatus = api ? page.startStatus : nullptr;
+    ::ShowWindow(page.startStatus, api ? SW_SHOWNA : SW_HIDE);
+    const int apiActionHeight = Ui::LayoutParameterActionsWithStatus(apiActions, startStatus, inset, inset, width,
+        actionWidth, height, gap, false);
+    // 两个固定文字的视图入口放在采样工具行最前面（lg1-16）。
+    std::vector<HWND> archiveActions{page.viewSettings, page.viewSamples, page.retry};
     if (page.workspace && HasCurrentApiSession(page)) archiveActions.push_back(page.liveFollow);
     if (showControlBar && !page.liveView) archiveActions.push_back(page.showControlBar);
     if (ActiveApiArchive(page))
@@ -1191,17 +707,24 @@ void Layout(Page& page) {
     const auto* archive = page.liveView ? nullptr : DisplayedArchive(page);
     const bool showWindows = archive && archive->sample && !page.samplePreview;
     const std::array windowActions{page.previousWindow, page.nextWindow, page.latestWindow, page.memoryPayload};
+    const std::array networkActions{page.networkExportPcap, page.networkExportJson}; // 作用于选中网络事件的导出动作。
     // 工作台的采样控制与窗口导航共用自然换行工具带，不为两组短动作各占一整行。
     const bool joinedArchiveActions = page.workspace && !page.liveView && showWindows;
     if (joinedArchiveActions) archiveActions.insert(archiveActions.end(), windowActions.begin(), windowActions.end());
+    if (page.workspace && !page.liveView) archiveActions.insert(archiveActions.end(), networkActions.begin(), networkActions.end());
     const int archiveActionHeight = Ui::LayoutParameterActions(archiveActions, inset, inset, width, Scale(120), height, gap, false);
     const int apiParameterHeight = std::clamp(static_cast<int>(area.bottom) / 3, Scale(80), Scale(210)); // 结果仍保留主体空间。
     const int archiveToolbarTop = inset + (api ? controlStep + (page.targetPopup ? 0 : apiParameterHeight + gap) + apiActionHeight + gap :
         page.liveView ? liveToolbarRows * controlStep :
         side ? 0 : page.workspace ? archiveActionHeight + gap : height + Scale(28));
-    const int windowHeight = showWindows && !joinedArchiveActions ? Ui::LayoutParameterActions(windowActions, inset, archiveToolbarTop,
+    // 非工作台布局：翻页与网络导出动作单独成行。
+    std::vector<HWND> windowRowActions; // 非工作台时单独成行的采样动作。
+    if (showWindows && !joinedArchiveActions) windowRowActions.insert(windowRowActions.end(), windowActions.begin(), windowActions.end());
+    if (!page.workspace && !page.liveView) windowRowActions.insert(windowRowActions.end(), networkActions.begin(), networkActions.end());
+    const int windowHeight = !windowRowActions.empty() ? Ui::LayoutParameterActions(windowRowActions, inset, archiveToolbarTop,
         mainRight - inset, Scale(120), height, gap) + gap : 0;
     for (const auto control : windowActions) ::ShowWindow(control, showWindows ? SW_SHOWNA : SW_HIDE);
+    for (const auto control : networkActions) ::ShowWindow(control, page.liveView ? SW_HIDE : SW_SHOWNA);
     if (page.liveView && api) ::ShowWindow(page.memoryPayload, SW_SHOWNA);
     const int toolbarTop = archiveToolbarTop + windowHeight; // 翻页动作自然换行，结果保留其余高度。
     const int choiceButtonWidth = Scale(98);
@@ -1209,52 +732,22 @@ void Layout(Page& page) {
     const bool stackedChoice = mainRight - mainX < Scale(300) + choiceButtonsWidth + gap;
     const int choiceHeight = page.workspace || page.liveView || page.choices.empty() ? 0 : (stackedChoice ? 2 : 1) * controlStep;
     const int top = toolbarTop + choiceHeight; // 样本草稿仅占用表格上方自然高度。
-    const int sourceWidth = Scale(88); // 三个来源开关保持同宽，对齐为一组。
-    const int sourcesWidth = sourceWidth * 4 + gap * 3;
-    const bool wrapSources = mainRight - mainX < sourcesWidth + gap + Scale(125);
-    const std::array sourceActions{page.apiOnly, page.etwOnly, page.networkOnly, page.monitorFilters};
-    const int sourceActionsHeight = wrapSources ? Ui::LayoutParameterActions(sourceActions, inset, 0,
-        mainRight - inset, sourceWidth, height, gap, false) : 0;
-    const bool showEvidenceNavigation = BrowsableArchive(page) != nullptr;
-    const int evidenceTop = top + 2 * controlStep + (wrapSources ? sourceActionsHeight + gap : 0);
-    const int evidenceMinimum = Scale(610);
-    const int evidenceX = mainRight - mainX >= evidenceMinimum ? mainX : inset;
-    const bool wrapEvidence = mainRight - evidenceX < evidenceMinimum;
-    const int resultTop = evidenceTop + (showEvidenceNavigation ? (wrapEvidence ? 2 : 1) * controlStep : 0);
+    // 筛选区（类别栏、筛选框、来源开关）按自然高度排在结果上方（lg1-28）。
+    const int resultTop = top + LayoutEventFilters(page, inset, top, mainRight);
     const int statusHeight = (std::min)(Scale(page.workspace ? 28 : api ? 94 : 62),
         (std::max)(0, static_cast<int>(area.bottom) - 2 * inset));
-    const auto* candidateArchive = page.liveView ? nullptr : DisplayedArchive(page); // 与下方详情共用发布快照。
-    const bool showRelations = candidateArchive != nullptr || (page.liveView && page.behaviorGroup != nullptr); // 原关系区域消费真实活行为，不另建布局。
-    const bool showCandidates = candidateArchive && TreeView_GetCount(page.transferTree.hwnd()) != 0;
-    const std::array relationActions{page.prepareExecutionAddress, page.prepareExecutionRange}; // 缩放动作由画布右上角持有。
-    const std::span<const HWND> visibleRelationActions(relationActions.data(), showCandidates ? 2 : 0);
-    // 事件表与时间瀑布始终同高；宽窗下方的关系和详情并排，避免三个正文纵向挤压。
-    const bool detailBesideRelations = showRelations && width >= Scale(820);
-    const int relationWidth = detailBesideRelations ? (width - gap) * 3 / 5 : width;
-    const int relationActionsHeight = showRelations && showCandidates ? Ui::LayoutParameterActions(visibleRelationActions,
-        inset, 0, relationWidth, Scale(128), height, gap, false) : 0;
     // messageHeight：最近操作结果消息条占用的高度（隐藏时为 0），放在状态行正上方。
     const int messageHeight = page.messageBar && Ui::IsMessageBarShown(page.messageBar) ? Ui::MessageBarPreferredHeight() + gap : 0;
     const int bottom = (std::max)(inset, static_cast<int>(area.bottom) - inset - statusHeight);
-    const int bodyHeight = (std::max)(0, bottom - messageHeight - resultTop);
-    const int bodyGap = (std::min)(gap, bodyHeight / (showRelations && !detailBesideRelations ? 4 : 3));
-    const int graphChromeHeight = showRelations && showCandidates ? relationActionsHeight + bodyGap : 0;
-    const int available = (std::max)(0, bodyHeight - graphChromeHeight -
-        bodyGap * (showRelations && !detailBesideRelations ? 3 : 2));
-    const int listHeight = detailBesideRelations ? available * 3 / 5 :
-        showRelations ? available / 2 : available * 2 / 3;
-    const int remaining = available - listHeight;
-    const int canvasHeight = showRelations ? (detailBesideRelations ? remaining : remaining / 2) : 0;
-    const int detailHeight = detailBesideRelations ? remaining + graphChromeHeight : remaining - canvasHeight;
-    const int graphTop = resultTop + listHeight + bodyGap;
-    const int graphHeight = showRelations ? graphChromeHeight + canvasHeight : 0;
+    const int resultBottom = (std::max)(resultTop, bottom - messageHeight); // 结果区底边，消息条与状态行在它下方。
     auto move = [](HWND hwnd, int x, int y, int w, int h) {
         ::MoveWindow(hwnd, x, y, (std::max)(1, w), (std::max)(1, h), TRUE);
     };
     ::ShowWindow(page.actions, side ? SW_SHOW : SW_HIDE);
     if (page.liveView || page.targetPopup) {
         if (page.liveView) {
-            move(page.switchView, inset, inset, switchWidth, height);
+            move(page.viewSettings, inset, inset, switchWidth, height);
+            move(page.viewSamples, inset + switchWidth + gap, inset, switchWidth, height);
             move(page.liveApi, modeX, inset, modeWidth, height);
         }
         if (api || page.targetPopup) {
@@ -1351,10 +844,11 @@ void Layout(Page& page) {
                 page.apiParameters.Layout(inset, inset, parameterWidth, (std::max)(1, footer - gap - inset), y + edge);
                 move(page.targetStatus, inset, footer, parameterWidth, Scale(64));
                 Ui::LayoutParameterActions(actions, inset, footer + Scale(68), parameterWidth, Scale(150), height, gap);
-                if (page.liveView) Ui::LayoutParameterActions(apiActions, inset, inset + controlStep, width, actionWidth, height, gap);
+                if (page.liveView) Ui::LayoutParameterActionsWithStatus(apiActions, startStatus, inset, inset + controlStep,
+                    width, actionWidth, height, gap);
             } else {
                 page.apiParameters.Layout(inset, inset + controlStep, width, apiParameterHeight, y + edge);
-                Ui::LayoutParameterActions(apiActions, inset, inset + controlStep + apiParameterHeight + gap,
+                Ui::LayoutParameterActionsWithStatus(apiActions, startStatus, inset, inset + controlStep + apiParameterHeight + gap,
                     width, actionWidth, height, gap);
             }
         } else {
@@ -1378,7 +872,10 @@ void Layout(Page& page) {
         move(page.actions, commandX, inset, commandsWidth, height);
         move(page.createProject, commandX, inset + controlStep, commandsWidth, height);
         move(page.open, commandX, inset + 2 * controlStep, commandsWidth, height);
-        move(page.switchView, commandX, inset + 3 * controlStep, commandsWidth, height);
+        // 两个视图入口在侧栏里并排分享一行。
+        const int sideSwitchWidth = (std::max)(1, (commandsWidth - gap) / 2);
+        move(page.viewSettings, commandX, inset + 3 * controlStep, sideSwitchWidth, height);
+        move(page.viewSamples, commandX + sideSwitchWidth + gap, inset + 3 * controlStep, sideSwitchWidth, height);
         move(page.retry, commandX, inset + 4 * controlStep, commandsWidth, height);
         move(page.capability, commandX, inset + 5 * controlStep, commandsWidth, Scale(105));
     } else if (!page.liveView && page.workspace) {
@@ -1386,8 +883,10 @@ void Layout(Page& page) {
     } else if (!page.liveView) {
         move(page.createProject, inset, inset, Scale(106), height);
         move(page.open, inset + Scale(106) + gap, inset, Scale(106), height);
-        move(page.switchView, inset + 2 * Scale(106) + 2 * gap, inset, switchWidth, height);
-        move(page.retry, inset + switchWidth + 2 * Scale(106) + 3 * gap, inset, Scale(116), height);
+        const int switchX = inset + 2 * Scale(106) + 2 * gap; // 视图入口左边界。
+        move(page.viewSettings, switchX, inset, switchWidth, height);
+        move(page.viewSamples, switchX + switchWidth + gap, inset, switchWidth, height);
+        move(page.retry, switchX + switchPairWidth + gap, inset, Scale(116), height);
         move(page.capability, inset, inset + height + Scale(3), width, Scale(25));
     }
     // 草稿和确认动作独立于现有列表，横向空间不足时按钮换行。
@@ -1398,46 +897,30 @@ void Layout(Page& page) {
     move(page.sampleChoice, choiceLeft, toolbarTop, choiceRight - choiceLeft, height * 9);
     move(page.replaySample, choiceButtonsX, choiceButtonsY, choiceButtonWidth, height);
     move(page.cancelChoice, choiceButtonsX + choiceButtonWidth + gap, choiceButtonsY, choiceButtonWidth, height);
-    move(page.categories, inset, top, mainRight - inset, height); // 类别图标同排多选，不再以弹出菜单占据瀑布列。
-    const int sourceX = wrapSources ? inset : mainRight - sourcesWidth; // 换行时可用整页宽度。
-    const int filterY = top + controlStep;
-    const int sourceY = wrapSources ? filterY + controlStep : filterY;
-    const int filterRight = wrapSources ? mainRight : sourceX - gap;
-    const bool showFilterLabel = filterRight - inset >= Scale(180);
-    const int filterLeft = inset + (showFilterLabel ? Scale(57) : 0);
-    ::ShowWindow(page.filterLabel, showFilterLabel ? SW_SHOW : SW_HIDE);
-    move(page.filterLabel, inset, filterY + Scale(4), Scale(56), height - Scale(4));
-    move(page.filter, filterLeft, filterY, filterRight - filterLeft, height);
-    Ui::LayoutParameterActions(sourceActions, sourceX, sourceY,
-        wrapSources ? mainRight - inset : sourcesWidth, sourceWidth, height, gap);
-    const int tableWidth = mainRight - mainX;
-    if (showEvidenceNavigation) {
-        const int labelWidth = Scale(74), locateWidth = Scale(125);
-        const int groupX = evidenceX + labelWidth;
-        const int locateX = mainRight - locateWidth;
-        const int groupWidth = wrapEvidence ? mainRight - groupX : (locateX - groupX - labelWidth - 2 * gap) / 2;
-        const int recordLabelX = wrapEvidence ? evidenceX : groupX + groupWidth + gap;
-        const int recordX = recordLabelX + labelWidth;
-        const int recordY = evidenceTop + (wrapEvidence ? controlStep : 0);
-        move(page.evidenceFamilyLabel, evidenceX, evidenceTop + Scale(4), labelWidth, height - Scale(4));
-        move(page.evidenceFamily, groupX, evidenceTop, groupWidth, height * 8);
-        ::SendMessageW(page.evidenceFamily, CB_SETDROPPEDWIDTH, (std::max)(1, (std::min)(Scale(300), mainRight - groupX)), 0);
-        move(page.evidenceRecordLabel, recordLabelX, recordY + Scale(4), labelWidth, height - Scale(4));
-        move(page.evidenceRecord, recordX, recordY, locateX - recordX - gap, height * 10);
-        ::SendMessageW(page.evidenceRecord, CB_SETDROPPEDWIDTH, (std::max)(1, (std::min)(Scale(440), mainRight - recordX)), 0);
-        move(page.locateEvidence, locateX, recordY, locateWidth, height);
-    }
-    // 正文不足时缩到客户区边界，不用人为最小高度把详情和状态推到窗外。
-    const auto moveBody = [&](HWND control, int x, int y, int w, int h) {
-        const int visibleY = (std::min)(y, bottom);
+    // 结果区：共享详情宿主先按全局方案分出详情区（右侧 / 下方折叠 / 独立窗口），返回其余的主区域（lg1-27）。
+    const RECT mainArea = LayoutEventDetails(page, RECT{inset, resultTop, mainRight, resultBottom});
+    const int mainLeft = static_cast<int>(mainArea.left);     // 主区域左边界。
+    const int mainTop = static_cast<int>(mainArea.top);       // 主区域顶部。
+    const int mainBottom = static_cast<int>(mainArea.bottom); // 主区域底边。
+    const int mainWidth = (std::max)(0, static_cast<int>(mainArea.right) - mainLeft); // 主区域宽度。
+    const int mainHeight = (std::max)(0, mainBottom - mainTop); // 主区域高度。
+    const bool showRelations = RelationAreaVisible(page); // 有采样或实时命中规则时，事件表下方显示关系图。
+    const int bodyGap = (std::min)(gap, mainHeight / 4); // 事件表与关系图之间的间距。
+    const int listHeight = showRelations ? (std::max)(0, (mainHeight - bodyGap) * 11 / 20) : mainHeight; // 事件表与时间线同高。
+    const int resultTimelineWidth = (std::min)(mainWidth / 3, mainWidth >= Scale(640) ? Scale(178) : Scale(123)); // 时间线宽度。
+    const int listX = mainLeft + resultTimelineWidth + gap; // 事件表左边界。
+    const int listWidth = (std::max)(0, static_cast<int>(mainArea.right) - listX); // 事件表宽度。
+    // 正文不足时缩到主区域底边，不用人为最小高度把关系图和状态推到窗外。
+    const auto moveBody = [mainBottom](HWND control, int x, int y, int w, int h) {
+        const int visibleY = (std::min)(y, mainBottom);
         ::MoveWindow(control, x, visibleY, (std::max)(0, w),
-            (std::max)(0, (std::min)(h, bottom - visibleY)), TRUE);
+            (std::max)(0, (std::min)(h, mainBottom - visibleY)), TRUE);
     };
-    moveBody(page.timeline.hwnd(), inset, resultTop, timelineWidth, listHeight);
-    moveBody(page.list.hwnd(), mainX, resultTop, mainRight - mainX, listHeight);
+    moveBody(page.timeline.hwnd(), mainLeft, mainTop, resultTimelineWidth, listHeight);
+    moveBody(page.list.hwnd(), listX, mainTop, listWidth, listHeight);
     // 读取遮罩与事件表同位置同大小，盖住正在被替换的结果。
-    moveBody(page.readOverlay, mainX, resultTop, mainRight - mainX, listHeight);
-    const int profile = tableWidth >= Scale(630) ? 2 : tableWidth >= Scale(390) ? 1 : 0;
+    moveBody(page.readOverlay, listX, mainTop, listWidth, listHeight);
+    const int profile = listWidth >= Scale(630) ? 2 : listWidth >= Scale(390) ? 1 : 0;
     if (page.columnProfile != profile && page.list.hwnd()) {
         page.columnProfile = profile;
         const auto widths = profile == 2 ? std::array{72, 152, 152, 100, 100, 200, 300, 170}
@@ -1452,49 +935,11 @@ void Layout(Page& page) {
             // PID/TID始终为完整uint32十进制预留实测文字宽度，窄窗保留表格水平滚动。
         }
     }
-    moveBody(page.projection, mainX + Scale(8), resultTop + Scale(28),
-        mainRight - mainX - Scale(16), (std::max)(0, listHeight - Scale(36)));
-    page.graph = { inset, graphTop, inset + relationWidth, (std::min)(bottom, graphTop + graphHeight) };
-    if (!showRelations && (::GetFocus() == page.relationshipCanvas.hwnd() ||
-        ::IsChild(page.relationshipCanvas.hwnd(), ::GetFocus()))) {
-        ::SetFocus(page.filter); // 切回实时或无候选范围时，键盘焦点回到可见筛选入口。
-    }
-    ::ShowWindow(page.transferTree.hwnd(), SW_HIDE); // 原树仅拥有身份与动作，真实关系显示由画布承担。
-    ::ShowWindow(page.relationshipCanvas.hwnd(), showRelations ? SW_SHOW : SW_HIDE);
-    ::ShowWindow(page.relationshipFit, showRelations ? SW_SHOW : SW_HIDE);
-    ::ShowWindow(page.relationshipActualSize, showRelations ? SW_SHOW : SW_HIDE);
-    ::ShowWindow(page.prepareExecutionAddress, showCandidates ? SW_SHOW : SW_HIDE);
-    ::ShowWindow(page.prepareExecutionRange, showCandidates ? SW_SHOW : SW_HIDE);
-    if (showRelations) {
-        Ui::LayoutParameterActions(visibleRelationActions, inset, graphTop,
-            relationWidth, Scale(128), height, gap, true);
-        for (const HWND action : visibleRelationActions) {
-            RECT bounds{}; // 仅裁切本次排好的固定动作，不改变共享换行结果或动作身份。
-            ::GetWindowRect(action, &bounds);
-            ::MapWindowPoints(nullptr, page.hwnd, reinterpret_cast<POINT*>(&bounds), 2);
-            moveBody(action, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
-        }
-        moveBody(page.relationshipCanvas.hwnd(), inset, graphTop + graphChromeHeight,
-            relationWidth, canvasHeight);
-    }
-    const int detailX = detailBesideRelations ? inset + relationWidth + gap : inset;
-    const int detailTop = detailBesideRelations || !showRelations ? graphTop : graphTop + graphHeight + bodyGap;
-    const std::array networkActions{page.networkExportPcap, page.networkExportJson}; // 详情动作使用共享换行，保持自然高度。
-    const int networkActionsHeight = page.liveView ? 0 : Ui::LayoutParameterActions(networkActions,
-        detailX, detailTop, right - detailX, Scale(150), height, gap); // 返回本次动作占位，不挤入正文视口。
-    for (const auto button : networkActions) // 动作与正文同属现有详情，不改变关系画布的布局责任。
-    {
-        ::ShowWindow(button, page.liveView ? SW_HIDE : SW_SHOWNA);
-        if (!page.liveView)
-        {
-            RECT bounds{}; // 按原moveBody统一裁切，窄高窗口中不覆盖固定状态区。
-            ::GetWindowRect(button, &bounds);
-            ::MapWindowPoints(nullptr, page.hwnd, reinterpret_cast<POINT*>(&bounds), 2);
-            moveBody(button, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
-        }
-    }
-    const int detailInset = networkActionsHeight ? networkActionsHeight + gap : 0; // 正文仍由原编辑器独立滚动。
-    moveBody(page.details, detailX, detailTop + detailInset, right - detailX, detailHeight - detailInset);
+    moveBody(page.projection, listX + Scale(8), mainTop + Scale(28),
+        listWidth - Scale(16), (std::max)(0, listHeight - Scale(36)));
+    // 关系图（关系的唯一入口）放在事件表下方，有执行记录时上方带两个断点草稿动作（lg1-29）。
+    LayoutRelationArea(page, RECT{mainLeft, mainTop + listHeight + bodyGap, static_cast<int>(mainArea.right), mainBottom},
+        showRelations);
     move(page.status, inset, bottom, width, statusHeight);
     if (messageHeight > 0) {
         // 消息条紧贴状态行上方，宽度与状态行一致。
@@ -1512,6 +957,7 @@ void Layout(Page& page) {
                 ::ShowWindow(control, ActiveApiArchive(page) ? SW_SHOWNA : SW_HIDE);
         }
     }
+    RefreshActionReasonPlacement(page); // 按钮移动或显隐后同步灰显原因提示的位置。
     ::InvalidateRect(page.hwnd, nullptr, FALSE);
 }
 
@@ -1523,411 +969,6 @@ const EvidenceRecord* SelectedRecord(const Page& page) {
     if (!evidence || !page.selected || *page.selected >= evidence->rows.size()) return nullptr;
     return &evidence->rows[*page.selected];
 }
-
-// 输入当前页面，返回已发布结果的原采样或空值；目录草稿和现场行不能提供归档导出身份。
-std::optional<ProjectReplayRequest> NetworkExportSample(const Page& page)
-{
-    const auto* archive = page.liveView ? nullptr : DisplayedArchive(page); // 与详情共用发布快照。
-    if (!archive || !archive->sample || !archive->evidence.identity ||
-        archive->sample->projectId != archive->evidence.identity->projectId ||
-        archive->sample->sampleId != archive->evidence.identity->sampleId)
-    {
-        return std::nullopt;
-    }
-    return archive->sample;
-}
-
-// 无I/O；按当前详情与单个在途事务更新按钮，零坐标不能降级成最新段或预览。
-void UpdateNetworkExportActions(Page& page)
-{
-    const auto* record = !page.selectedFile && !page.selectedExecution && !page.selectedNativeHistory ?
-        SelectedRecord(page) : nullptr; // 对象/原生历史详情不得沿用旧网络选择。
-    const bool available = NetworkExportSample(page).has_value() && record && record->network &&
-        record->lane == RawEvidenceLane::NetworkTraffic && record->segmentOrdinal && record->sequence &&
-        !page.retiring && page.filterEdits && !page.filterEdits->running(); // 忙时保留可读的释义。
-    ::EnableWindow(page.networkExportPcap, available);
-    ::EnableWindow(page.networkExportJson, available);
-}
-
-// UpdateDetails 传入当前快照与详情行；按稳定坐标返回规则结果，未匹配时返回空。
-template<typename RuleSnapshot>
-const ApiRuleDetails* RuleDetailsForRecord(const RuleSnapshot& snapshot, const EvidenceRecord& record)
-{
-    if (!snapshot.apiRules)
-    {
-        return nullptr; // 规则加载或求值失败时不伪造空命中。
-    }
-    const auto& rows = snapshot.evidence.rows; // 规则结果与未经筛选的原始行保持同一索引。
-    const auto& details = *snapshot.apiRules; // 当前回放拥有的规则结果快照。
-    const auto limit = (std::min)(rows.size(), details.size()); // 防止旧档或失败快照发生越界。
-    for (std::size_t index = 0; index < limit; ++index)
-    {
-        if (CoordinateOf(rows[index]) == CoordinateOf(record) && details[index].lane == record.lane &&
-            details[index].segment == record.segmentOrdinal && details[index].sequence == record.sequence)
-        {
-            return &details[index]; // 坐标匹配后返回同一行的汇总、细分和行为结果。
-        }
-    }
-    return nullptr; // 表外行不在当前规则结果范围时保持未知。
-}
-
-// 事件详情里“结论”之外的补充：目标进程、API 模块、原始参数/返回摘要、ETW 已解码字段。
-// 调用：EventDetailExtras(record, conclusion, technical)；入参 record：事件记录；
-//      conclusion：追加到详情首屏的结论字段（目标进程等）；technical：追加到“技术信息”段。
-// 原先独立的事件详情窗口已删除（lg1-27），这些内容并入本页详情区。
-void EventDetailExtras(const EvidenceRecord& record, std::wstring& conclusion, std::wstring& technical)
-{
-    // 同一条记录里的目标进程（如创建、注入的对象），与上方来源进程分开显示。
-    const auto targetInstance = RecordedTargetInstance(record); // 同包目标身份。
-    if (record.targetProcessImage && record.targetProcessImage->pid == targetInstance.first &&
-        record.targetProcessImage->creationFileTime == targetInstance.second)
-    {
-        conclusion += L"目标进程：" + Ui::FormatProcessIdentity(Utf8ToWide(record.targetProcessImage->name),
-            record.targetProcessImage->pid, record.targetProcessImage->creationFileTime) + L"\r\n";
-        if (!record.targetProcessImage->imagePath.empty())
-        {
-            conclusion += L"目标映像路径：" + Utf8ToWide(record.targetProcessImage->imagePath) + L"\r\n";
-        }
-    }
-    if (!record.apiName.empty() && !record.apiModule.empty()) conclusion += L"API 模块：" + record.apiModule + L"\r\n";
-    if (record.headerTid) conclusion += L"线程：TID " + std::to_wstring(*record.headerTid) + L"\r\n";
-
-    // 原始参数/返回摘要与 ETW 已解码字段只放技术信息。
-    if (!record.apiDetailText.empty()) technical += L"原始参数：" + record.apiDetailText + L"\r\n";
-    if (!record.apiResultText.empty()) technical += L"原始返回：" + record.apiResultText + L"\r\n";
-    if (record.etwFilterEvent)
-    {
-        const auto& event = *record.etwFilterEvent; // 同条已解码事件。
-        technical += L"ETW 提供程序：" + event.providerText + L"\r\n事件 ID：" + std::to_wstring(event.eventId) +
-            L"    版本：" + std::to_wstring(event.version) + L"    级别：" + std::to_wstring(event.level) +
-            L"    操作码：" + std::to_wstring(event.opcode) + L"    任务：" + std::to_wstring(event.task) +
-            L"    关键字：0x" + [&event] {
-                wchar_t buffer[24]{}; // 关键字的十六进制文字。
-                ::swprintf_s(buffer, L"%llX", static_cast<unsigned long long>(event.keyword));
-                return std::wstring(buffer);
-            }() + L"\r\n";
-        if (!event.summary.empty()) technical += event.summary + L"\r\n";
-        technical += L"ETW 已解码字段：\r\n";
-        for (const auto& [name, value] : event.dataFields)
-        {
-            technical += name + L"：" + value + L"\r\n";
-        }
-    }
-}
-
-// 从当前归档行生成底部证据标签，返回空串表示没有受支持的来源分类。
-std::wstring ArchivedRelationText(const EvidenceRecord& record) {
-    if (!record.segmentOrdinal) {
-        return {};
-    }
-    const wchar_t* kind = nullptr; // 标签只表达回放器识别出的来源或候选。
-    if (!record.apiFamily.empty()) {
-        kind = L"未解析候选";
-    } else if (record.callback) {
-        kind = L"来源上下文 · KSword 回调";
-    } else if (record.etw || record.network) {
-        kind = L"来源上下文";
-    }
-    if (!kind) {
-        return {};
-    }
-    // 使用当前选择实际所属的段号及记录序号，适用于跨段回放。
-    return std::wstring(kind) + L" · " + RawLocation(record);
-}
-
-// 由选择、回放发布和语言刷新路径调用；读取 Page 当前快照与选择，更新详情控件，不返回值。
-void UpdateDetails(Page& page) {
-    UpdateNetworkExportActions(page); // 全部详情分支共用资格更新，失败的新读取不改写来源。
-    if (!page.liveView && page.selectedFile)
-    {
-        const auto document = Ksword::Evidence::WriteJson(Ksword::BehaviorAnalysis::FileArtifactJson(*page.selectedFile));
-        const auto text = Utf8ToWide(document); // 共享元数据文档保留路径、原身份、字节数、摘要及缺口状态。
-        if (text != page.displayedDetails)
-        {
-            page.displayedDetails = text;
-            ::SetWindowTextW(page.details, text.c_str());
-        }
-        return;
-    }
-    if (!page.liveView && (page.selectedExecution || page.selectedNativeHistory))
-    {
-        const auto& source = page.selectedNativeHistory ? page.selectedNativeHistory->sourceDocument
-            : page.selectedExecution->sourceDocument; // 两端同一份规范源，独立历史不补API请求。
-        auto text = NativeExecutionDetails(source);
-        if (page.workspace && !page.diagnosticStatus.empty()) text += L"\r\n\r\n" + page.diagnosticStatus;
-        if (text != page.displayedDetails)
-        {
-            page.displayedDetails = text;
-            ::SetWindowTextW(page.details, text.c_str());
-        }
-        return;
-    }
-    const auto* record = SelectedRecord(page);
-    std::wstring text;       // 详情首屏：结论字段在前。
-    std::wstring technical;  // “技术信息”段：采样 ID、坐标、原始值和 JSON 原文，放在详情末尾。
-    if (page.liveView) {
-        // 实时视图：选中记录时先写事件本身，再写命中的规则；会话身份与序号进技术信息。
-        if (const auto* evidence = DisplayedEvidence(page); evidence && evidence->identity) {
-            const auto& identity = *evidence->identity;
-            technical += identity.projectId.empty() ? L"实时会话 " + WideAscii(identity.sampleId) + L"\r\n" :
-                L"项目 ID：" + WideAscii(identity.projectId) + L"\r\n采样 ID：" + WideAscii(identity.sampleId) + L"\r\n";
-        }
-        if (record) {
-            text += RecordName(*record) + L"\r\n" + EvidenceTimeDetails(*record) + L"\r\n";
-            EventDetailExtras(*record, text, technical); // 目标进程、线程、原始参数与 ETW 字段。
-            if (page.liveProjection)
-            {
-                const auto& projection = *page.liveProjection; // 只消费后台已冻结的规则身份、命中及诊断。
-                if (const auto* rules = RuleDetailsForRecord(projection, *record))
-                {
-                    text += ApiBehaviorDetails(rules->behaviors) + L"\r\n";
-                    if (!rules->diagnostics.isNull())
-                    {
-                        technical += L"规则求值诊断：\r\n" + Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2)) + L"\r\n";
-                    }
-                }
-            }
-            text += L"\r\n" + record->preview + L"\r\n";
-            technical += L"实时序号：" + std::to_wstring(record->sequence) + L"\r\n接收计时器刻度：" + Number(record->receiveQpc) + L"\r\n";
-            if (record->rawSequence) {
-                technical += L"已保存到采样数据第 " + std::to_wstring(record->segmentOrdinal) + L" 段，序号 " +
-                    Number(record->rawSequence) + L"\r\n";
-            }
-        } else if (ApiMode(page)) {
-            if (const auto& api = page.liveStatus.api; api) {
-                text = L"项目：" + api->manifestPath;
-                // JSONL 来源仍显示所跟随的文件；其它来源直接显示监控状态。
-                if (!api->explicitAttachment && !api->cooperative && !api->launched)
-                {
-                    text += L"\r\n跟随的文件：" + api->sourcePath;
-                }
-                text += L"\r\n\r\n" + FormatLiveStatus(page.liveStatus);
-            }
-        } else {
-            text += L"选择一条事件查看详情。";
-        }
-        if (page.liveProjection)
-        {
-            const auto& rules = *page.liveProjection; // 零记录及零命中也保留本次规则身份/加载失败。
-            if (!rules.rulePresetSet.empty())
-            {
-                text += L"\r\n规则集：" + rules.rulePresetSet;
-                technical += L"规则文件 SHA-256：" + rules.ruleSourceSha256 + L"\r\n";
-            }
-            if (!rules.ruleConfigError.empty())
-            {
-                text += L"\r\n规则库读取失败，本次不显示规则命中：" + rules.ruleConfigError;
-            }
-        }
-        if (page.workspace && !page.diagnosticStatus.empty()) technical += page.diagnosticStatus + L"\r\n";
-        if (!technical.empty()) text += L"\r\n\r\n技术信息\r\n" + technical;
-        if (text != page.displayedDetails) {
-            page.displayedDetails = std::move(text);
-            ::SetWindowTextW(page.details, page.displayedDetails.c_str());
-        }
-        return;
-    }
-    const auto* archive = DisplayedArchive(page); // 同时拥有当前选择的原始记录和规则回执。
-    std::wstring sampleText; // 采样概况（分类、规则版本、覆盖说明）。
-    if (archive && archive->evidence.identity) {
-        const auto& snapshot = *archive;
-        const auto& evidence = snapshot.evidence;
-        const auto& identity = *evidence.identity;
-        // 采样概况：选中记录时放在记录之后；没有选中记录时作为首屏。
-        sampleText = (page.samplePreview ? L"采样预览\r\n" : L"当前采样\r\n");
-        if (snapshot.callback) sampleText += CallbackReplayDetails(*snapshot.callback);
-        else sampleText += snapshot.classification + L"\r\n" + kRelationshipCoverage + L"\r\n";
-        if (snapshot.sample && (evidence.apiClues || snapshot.checkpoint.kind == ReplayCheckpointKind::PassiveApi)) {
-            sampleText += L"监控覆盖：未知。规则只使用已确认保存的 API 记录。\r\n";
-        }
-        const bool hasRuleReplay = snapshot.apiRules.has_value() || !snapshot.rulePresetSet.empty() ||
-            !snapshot.ruleConfigError.empty(); // 已加载、失败或配置诊断均需要在详情中留下状态。
-        if (hasRuleReplay) {
-            if (!snapshot.rulePresetSet.empty()) {
-                sampleText += L"规则集：" + snapshot.rulePresetSet + L"\r\n";
-                technical += L"当前规则文件 SHA-256：" + snapshot.ruleSourceSha256 + L"\r\n";
-            }
-            // 与监控时使用的规则比较：只比较两份都存在的摘要。
-            const auto& recordedSha = snapshot.checkpoint.recordedRuleSourceSha256; // 监控时实际记录的规则摘要。
-            std::wstring comparison = L"未知（监控时没有记录规则版本）"; // 当前规则与监控时规则的三态比较结果。
-            if (!recordedSha.empty()) {
-                technical += L"监控时规则文件 SHA-256：" + Utf8ToWide(recordedSha) + L"\r\n";
-                const bool currentShaKnown = !snapshot.ruleSourceSha256.empty(); // 规则读取失败时不比较。
-                const bool sameRuleContent = currentShaKnown && Utf8ToWide(recordedSha) == snapshot.ruleSourceSha256;
-                comparison = !currentShaKnown ? L"未知" : sameRuleContent ? L"一致" : L"已变化，命中结果按当前规则计算";
-            }
-            sampleText += L"与监控时的规则：" + comparison + L"\r\n";
-            if (!snapshot.ruleConfigError.empty()) {
-                sampleText += L"规则库读取失败，本次不显示规则命中：" + snapshot.ruleConfigError + L"\r\n";
-            } else if (!snapshot.apiRules) {
-                sampleText += L"规则计算失败，已保存的记录仍可查看。\r\n";
-            }
-        }
-        if (!snapshot.callback && snapshot.evidenceGroups.empty()) sampleText += L"当前显示的范围里没有可浏览的关系记录。\r\n";
-
-        // 监控记录的原始 JSON 只放技术信息，复制/导出详情时仍完整保留。
-        if (!snapshot.checkpoint.apiStartupJson.empty())
-        {
-            technical += L"监控启动记录：\r\n" + Utf8ToWide(snapshot.checkpoint.apiStartupJson) + L"\r\n";
-        }
-        if (!snapshot.checkpoint.apiProcessExitJson.empty())
-        {
-            technical += L"目标进程退出记录：\r\n" + Utf8ToWide(snapshot.checkpoint.apiProcessExitJson) + L"\r\n";
-        }
-        if (!snapshot.checkpoint.apiTerminationJson.empty())
-        {
-            technical += L"API 监控结束记录：\r\n" + Utf8ToWide(snapshot.checkpoint.apiTerminationJson) + L"\r\n";
-        }
-        if (!snapshot.checkpoint.apiCaptureIntegrityJson.empty())
-        {
-            technical += L"监控完整性：\r\n" + Utf8ToWide(snapshot.checkpoint.apiCaptureIntegrityJson) + L"\r\n";
-        }
-
-        // 采样身份、文件位置与段信息。
-        technical += L"采样 ID：" + WideAscii(identity.sampleId) + L"\r\n项目 ID：" + WideAscii(identity.projectId) + L"\r\n" +
-            (snapshot.sample ? L"项目文件：" : L"采样数据文件：") + snapshot.path + L"\r\n数据流类型：" +
-            std::to_wstring(identity.streamKind) + L"\r\n";
-        // 多段采样的文件标识属于最新段，不用它描述选中的历史行。
-        if (!snapshot.mixedStatus.empty()) technical += snapshot.mixedStatus + L"\r\n";
-        else if (snapshot.checkpoint.lastVerifiedOrdinal <= 1) {
-            technical += L"段号：" + std::to_wstring(identity.ordinal) + L"\r\n";
-            if (!snapshot.callback && snapshot.checkpoint.kind != ReplayCheckpointKind::PassiveApi) {
-                technical += L"段创建时间：" + Ui::FormatFileTimeLocal(evidence.createdUtc100ns) + L"（原值 " +
-                    Ui::FormatFileTimeRaw(evidence.createdUtc100ns) + L"）\r\n文件标识：" +
-                    (evidence.fileIdentity.empty() ? L"不可用" : evidence.fileIdentity) + L"\r\n";
-            }
-        }
-        if (!snapshot.networkStatus.empty()) sampleText += snapshot.networkStatus + L"\r\n";
-    }
-    if (record) {
-        // 结论字段：事件名、时间、进程、API 类别、参数摘要、命中的规则。
-        text += RecordName(*record) + L"\r\n";
-        text += EvidenceTimeDetails(*record); // 详情与事件列、时间线使用同一时间。
-        if (!record->apiName.empty() || record->etw)
-        {
-            const auto creation = RecordedSourceCreation(*record); // 事件里记录的进程启动时间；0 表示没有记录。
-            std::wstring processName; // 事件里记录的进程名；没有时显示“未知进程”。
-            const auto* image = MonitorRecordedImage(*record); // 事件里记录的进程映像信息。
-            if (image) processName = Utf8ToWide(image->name);
-            text += L"进程：" + Ui::FormatProcessIdentity(processName.empty() ? L"未知进程" : processName,
-                record->headerPid.value_or(0), creation) + L"\r\n";
-            if (image && !image->imagePath.empty())
-            {
-                text += L"映像路径：" + Utf8ToWide(image->imagePath) + L"\r\n";
-            }
-        }
-        if (page.selectedCandidate) text += L"该记录已不在当前显示范围内，详情仍来自同一份已保存的数据。\r\n";
-        if (!record->apiFamily.empty()) {
-            text += L"API 类别：" + ApiFamilyLabel(record->apiFamily) + L"\r\n";
-            technical += L"API 类别 ID：" + record->apiFamily + L"\r\n";
-        }
-        if (const auto summary = ApiTransferSummary(*record); !summary.empty()) text += summary + L"\r\n";
-        EventDetailExtras(*record, text, technical); // 目标进程、线程、原始参数与 ETW 字段。
-        // 窄窗隐藏关系图时，详情里仍能读到关系。
-        if (const auto relation = ArchivedRelationText(*record); !relation.empty()) {
-            text += relation + L"\r\n";
-        }
-        if (archive) {
-            const auto* rules = RuleDetailsForRecord(*archive, *record); // 表内和表外详情统一按原始坐标取结果。
-            if (rules) {
-                text += ApiBehaviorDetails(rules->behaviors) + L"\r\n";
-                if (!rules->grouped.empty()) {
-                    technical += L"规则 ID（汇总）：" + Utf8ToWide(rules->grouped) + L"\r\n" +
-                        L"规则 ID（细分）：" + Utf8ToWide(rules->byCategory) + L"\r\n";
-                }
-                if (!rules->diagnostics.isNull())
-                {
-                    technical += L"规则求值诊断：\r\n" + Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2)) + L"\r\n";
-                }
-            }
-            if (record->apiName.empty())
-            {
-                const auto input = OriginalRuleInput(*record); // 不因零命中或“未知”丢掉真实输入。
-                if (input)
-                {
-                    technical += L"规则使用的字段：\r\n" + OriginalRuleInputText(*input) + L"\r\n";
-                }
-            }
-            if (!record->apiName.empty())
-            {
-                technical += L"API 记录流水号：" + std::to_wstring(record->apiSourceSequence) + L"\r\n";
-            }
-        }
-        if (archive && !record->apiClue.empty())
-        {
-            const auto ruleEvidence = RuleEvidenceOf(*record); // 与后台规则计算使用同一份字段。
-            const auto api = NarrowApiText(record->apiClue); // 规则输入中的原始 API 名称。
-            const auto family = NarrowApiText(record->apiFamily); // 分类器产生的稳定类别 ID。
-            const auto fields = Rules::ProjectApiPresetFields(api, family,
-                record->memoryWriteReturn, ruleEvidence); // 规则条件匹配时使用的本行字段。
-            const auto inputText = Rules::FormatApiPresetFields(fields); // 与规则计算完全相同的已知字段。
-            technical += L"规则比对输入：\r\n" + Utf8ToWide(inputText) + L"\r\n";
-        }
-        text += L"\r\n" + (record->network ? NetworkReplayDetails(*record->network) : record->preview) + L"\r\n";
-
-        // 记录在采样数据中的位置与格式字段，只放技术信息。
-        if (const auto apiTechnical = ApiTransferTechnical(*record); !apiTechnical.empty()) technical += apiTechnical + L"\r\n";
-        if (archive && !archive->mixedStatus.empty()) technical += L"位置：" + RawLocation(*record) + L"\r\n";
-        technical += L"记录序号：" + std::to_wstring(record->sequence) + L"    段号：" + std::to_wstring(record->segmentOrdinal);
-        if (record->lane != RawEvidenceLane::NetworkTraffic)
-        {
-            technical += L"    块号：" + std::to_wstring(record->blockOrdinal);
-        }
-        technical += L"    文件偏移：" + std::to_wstring(record->offset) + L" 字节\r\n";
-        // 网络记录没有块号或负载大小，不把默认零显示成实际值。
-        if (record->lane != RawEvidenceLane::NetworkTraffic)
-        {
-            technical += L"类型：" + std::to_wstring(record->type) + L"    格式版本：" + std::to_wstring(record->schemaVersion) +
-                L"    标志：" + std::to_wstring(record->flags) + L"    负载：" + std::to_wstring(record->payloadBytes) + L" 字节\r\n";
-        }
-        if (record->eventOrdinal) {
-            technical += L"事件序号：" + Number(record->eventOrdinal) + L"    来源字典 ID：" + Number(record->sourceDictionaryId) +
-                L"    来源代次 ID：" + Number(record->epochDictionaryId) + L"\r\n记录的 PID：" + Number(record->headerPid) +
-                L"    记录的 TID：" + Number(record->headerTid) + L"\r\n";
-        }
-        if (!sampleText.empty()) text += L"\r\n" + sampleText;
-    } else {
-        // 没有选中记录：先给采样概况，再给下一步提示。
-        text += sampleText;
-        if (!sampleText.empty()) text += L"\r\n";
-        if (archive && archive->callback && archive->evidence.rows.empty()) text += L"该批次没有保存线程创建记录。";
-        else if (archive) text += L"选择一条事件查看详情。";
-        else if (page.project) text += L"项目：" + page.project->manifestPath + L"\r\n选择一个采样查看事件，或开始监控。";
-        else text += L"新建或打开项目后，可以查看采样里的事件。";
-    }
-    if (page.workspace && !page.diagnosticStatus.empty()) technical += page.diagnosticStatus + L"\r\n";
-    if (!technical.empty()) text += L"\r\n\r\n技术信息\r\n" + technical;
-    if (text != page.displayedDetails) {
-        page.displayedDetails = std::move(text);
-        ::SetWindowTextW(page.details, page.displayedDetails.c_str());
-    }
-    if (!TreeView_GetCount(page.transferTree.hwnd()))
-    {
-        // 关系树为空时，画布显示当前记录的引用（复用函数开头取到的 record，避免 C4456 遮蔽）。
-        std::vector<std::wstring> references;
-        if (record && record->eventOrdinal)
-        {
-            references.push_back(L"事件 #" + Number(record->eventOrdinal) + L" · 归档字段 / 未解析");
-            if (record->sourceDictionaryId) references.push_back(L"来源字典 #" + Number(record->sourceDictionaryId));
-            if (record->rawSequence) references.push_back(L"主原始记录 #" + Number(record->rawSequence));
-            else if (record->epochDictionaryId) references.push_back(L"来源代次 #" + Number(record->epochDictionaryId));
-        }
-        else if (record)
-        {
-            const auto relation = ArchivedRelationText(*record);
-            if (!relation.empty()) references.push_back(relation);
-        }
-        else if (archive)
-        {
-            references.push_back(kRelationshipCoverage);
-        }
-        page.relationshipCanvas.PublishReferences(references); // 原有引用回退也进入同一专业画布。
-    }
-    ::InvalidateRect(page.hwnd, &page.graph, FALSE);
-}
-
-void ApplyFilter(Page& page);
-void UpdateLiveControls(Page& page);
 
 // 事件表只显示中文行（lg1-32：行为分析界面统一中文，不再按系统语言切换英文行）。
 void PresentArchiveRows(Page& page, const Snapshot& archive) {
@@ -2322,6 +1363,7 @@ void UpdateStatus(Page& page) {
     if (static_cast<bool>(::GetWindowLongPtrW(page.projection, GWL_STYLE) & WS_VISIBLE) != showEmpty) {
         ::ShowWindow(page.projection, showEmpty ? SW_SHOW : SW_HIDE);
     }
+    RefreshActionReasons(page); // 翻页、内存载荷等按钮资格刚更新，同步灰显原因（lg1-25）。
 }
 
 void SetListSelection(Page& page, std::size_t record, bool reveal) {
@@ -2355,375 +1397,6 @@ void SelectRecord(Page& page, std::size_t index) {
     if (page.liveView && page.followLive && page.liveStatus.active) SetLiveFollow(page, false);
     page.timeline.select(index, true);
     UpdateDetails(page);
-    UpdateStatus(page);
-}
-
-const EvidenceGroup* SelectedEvidenceGroup(const Page& page, const Snapshot& archive) {
-    const auto index = ::SendMessageW(page.evidenceFamily, CB_GETCURSEL, 0, 0);
-    if (index <= 0 || static_cast<std::size_t>(index) > archive.evidenceGroups.size()) return nullptr;
-    return &archive.evidenceGroups[static_cast<std::size_t>(index - 1)];
-}
-
-std::optional<std::size_t> SelectedEvidenceRow(const Page& page, const Snapshot& archive) {
-    const auto* group = SelectedEvidenceGroup(page, archive); // 组和原始行来自同一次发布。
-    const auto item = ::SendMessageW(page.evidenceRecord, CB_GETCURSEL, 0, 0); // 第零项是选择提示。
-    if (!group || item <= 0 || static_cast<std::size_t>(item) > group->rows.size()) return std::nullopt;
-    return group->rows[group->rows.size() - static_cast<std::size_t>(item)];
-}
-
-void SetEvidenceRecordChoice(Page& page, const Snapshot& archive) {
-    const auto index = SelectedEvidenceRow(page, archive);
-    page.evidenceRecordChoice = index ? std::optional{CoordinateOf(archive.evidence.rows[*index])} : std::nullopt;
-    if (!index && ::GetFocus() == page.locateEvidence) {
-        ::SetFocus(::IsWindowEnabled(page.evidenceRecord) ? page.evidenceRecord : page.evidenceFamily);
-    }
-    ::EnableWindow(page.locateEvidence, index.has_value());
-}
-
-// 刷新选定组的倒序原始行。同源窗口重叠时仅更新前后变化的条目。
-void RefreshEvidenceRows(Page& page, const Snapshot& archive, const EvidenceGroup* group, bool selectNewest,
-    const Snapshot* previous = nullptr) {
-    const auto restore = page.evidenceRecordChoice; // 原包坐标在滚动时独立于控件下标。
-    const HWND combo = page.evidenceRecord; // 保留原生下拉框及键盘交互。
-    std::size_t retained = 0; // 新组前部仍在窗口中的旧行数。
-    bool incremental = false; // 控件与前一次发布均匹配时才复用旧行。
-    if (previous && group && !group->rows.empty() && ::IsWindowEnabled(combo)) {
-        const auto old = std::find_if(previous->evidenceGroups.begin(), previous->evidenceGroups.end(),
-            [&](const auto& candidate) { return candidate.key == group->key; }); // 同一稳定关系组。
-        if (old != previous->evidenceGroups.end() &&
-            ::SendMessageW(combo, CB_GETCOUNT, 0, 0) == static_cast<LRESULT>(old->rows.size() + 1)) {
-            const auto sameRecord = [&](std::size_t oldIndex, std::size_t newIndex) {
-                const auto& before = previous->evidence.rows[oldIndex]; // 旧组实际原包。
-                const auto& after = archive.evidence.rows[newIndex]; // 新组实际原包。
-                if (CoordinateOf(before) != CoordinateOf(after)) return false;
-                return before.apiClue.empty() ? RecordName(before) == RecordName(after) : before.apiClue == after.apiClue;
-            };
-            const auto first = std::find_if(old->rows.begin(), old->rows.end(),
-                [&](std::size_t index) { return sameRecord(index, group->rows.front()); }); // 旧组第一个保留的坐标。
-            retained = static_cast<std::size_t>(old->rows.end() - first);
-            incremental = retained <= group->rows.size() && std::equal(first, old->rows.end(), group->rows.begin(), sameRecord);
-            // 倒序投影中最旧原包在尾部，从尾端向前移除滚出窗口的行。
-            if (incremental) {
-                for (auto item = old->rows.size(); item > retained; --item) {
-                    ::SendMessageW(combo, CB_DELETESTRING, item, 0);
-                }
-            }
-        }
-    }
-    bool populated = true; // 插入失败时进入原有不可用状态。
-    if (!incremental) {
-        retained = 0;
-        ::SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        const bool apiGroup = group && !group->rows.empty() &&
-            !archive.evidence.rows[group->rows.front()].apiName.empty(); // API目录每项只保留最近原包。
-        const auto hint = !group ? L"先选择关系分组" : apiGroup ? L"选择API（定位最近一条）" : L"选择组内记录";
-        populated = ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(hint)) == 0;
-    }
-    LRESULT selected = 0; // 恢复坐标仍在窗口中的旧选择。
-    if (group && populated) {
-        const auto size = group->rows.size(); // 已发布窗口内该组的新节点总数。
-        if (!incremental) ::SendMessageW(combo, CB_INITSTORAGE, size, size * 112 * sizeof(wchar_t));
-        // 首次打开按倒序追加，增量则按升序将新后缀插入组首，保留旧项。
-        for (auto index = retained; index < size && populated; ++index) {
-            const auto offset = incremental ? index : size - 1 - index; // 由插入方向选取真实记录。
-            const auto& record = archive.evidence.rows[group->rows[offset]]; // 归档行和关系叶项一一对应。
-            const auto label = record.apiName.empty() ? RawLocation(record) + L" · " + RecordName(record) :
-                RecordName(record) + L" · " + RawLocation(record); // API名称优先，原坐标仍完整保留。
-            populated = ::SendMessageW(combo, incremental ? CB_INSERTSTRING : CB_ADDSTRING,
-                incremental ? 1 : 0, reinterpret_cast<LPARAM>(label.c_str())) > 0;
-        }
-        if (restore) {
-            const auto found = std::find_if(group->rows.rbegin(), group->rows.rend(), [&](std::size_t index) {
-                return *restore == CoordinateOf(archive.evidence.rows[index]);
-            }); // 在最终倒序视图中恢复原坐标。
-            if (found != group->rows.rend()) selected = found - group->rows.rbegin() + 1;
-        }
-        if (!selected && selectNewest && size) selected = 1;
-    }
-    if (!populated) {
-        ::SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"无法列出组内记录"));
-        selected = 0;
-    }
-    if (::SendMessageW(combo, CB_GETCURSEL, 0, 0) != selected) ::SendMessageW(combo, CB_SETCURSEL, selected, 0);
-    if ((!group || !populated) && ::GetFocus() == combo) ::SetFocus(page.evidenceFamily);
-    ::EnableWindow(combo, group && populated);
-    SetEvidenceRecordChoice(page, archive);
-}
-
-void SetEvidenceFamilyChoice(Page& page) {
-    const auto* archive = BrowsableArchive(page);
-    if (!archive) return;
-    const auto* group = SelectedEvidenceGroup(page, *archive);
-    const auto key = group ? std::wstring_view(group->key) : std::wstring_view{};
-    if (page.evidenceFamilyChoice == key) return;
-    page.evidenceFamilyChoice = key;
-    page.evidenceRecordChoice.reset();
-    RefreshEvidenceRows(page, *archive, group, true);
-}
-
-void ResumeArchiveRead(Page& page) {
-    if (!page.deferredRead) return;
-    const auto [taskIdentity, generation] = *page.deferredRead;
-    // 退出原生通知栈后再发布，让下拉框先提交或取消本次选择。
-    if (::PostMessageW(page.hwnd, kComplete, taskIdentity, generation)) page.deferredRead.reset();
-}
-
-void RestoreEvidenceDropdownSelection(Page& page) {
-    const auto dropdown = std::exchange(page.evidenceDropdown, std::nullopt);
-    if (dropdown) ::SendMessageW(dropdown->control, CB_SETCURSEL, static_cast<WPARAM>(dropdown->originalSelection), 0);
-}
-
-void CancelEvidenceDropdown(Page& page) {
-    if (!page.evidenceDropdown) return;
-    page.evidenceDropdown->canceled = true;
-    ::SendMessageW(page.evidenceDropdown->control, CB_SHOWDROPDOWN, FALSE, 0);
-    // A programmatic close may leave no CBN_CLOSEUP to restore the selection.
-    RestoreEvidenceDropdownSelection(page);
-    ResumeArchiveRead(page);
-}
-
-void RefreshEvidenceNavigation(Page& page, const Snapshot* previous) {
-    CancelEvidenceDropdown(page);
-    const auto* archive = BrowsableArchive(page);
-    const auto scope = archive ? archive->evidence.identity : std::nullopt;
-    const auto sample = archive ? archive->sample : std::nullopt;
-    const auto path = archive ? std::wstring_view(archive->path) : std::wstring_view{};
-    if (!page.liveView && (page.evidenceFamilyScope != scope || page.evidenceFamilySample != sample || page.evidenceFamilyPath != path)) {
-        page.evidenceFamilyScope = scope;
-        page.evidenceFamilySample = sample;
-        page.evidenceFamilyPath = path;
-        page.evidenceFamilyChoice.clear();
-        page.evidenceRecordChoice.reset();
-    }
-    const HWND focus = ::GetFocus();
-    if (!archive && (focus == page.evidenceFamily || focus == page.evidenceRecord || focus == page.locateEvidence)) {
-        ::SetFocus(page.filter);
-    }
-    const bool wasVisible = (::GetWindowLongPtrW(page.evidenceFamily, GWL_STYLE) & WS_VISIBLE) != 0;
-    if (wasVisible != (archive != nullptr)) {
-        Layout(page);
-        for (HWND control : {page.evidenceFamilyLabel, page.evidenceFamily, page.evidenceRecordLabel, page.evidenceRecord, page.locateEvidence}) {
-            ::ShowWindow(control, archive ? SW_SHOW : SW_HIDE);
-        }
-    }
-    if (!archive) {
-        if (!page.liveView) {
-            ::SendMessageW(page.evidenceFamily, CB_RESETCONTENT, 0, 0);
-            ::SendMessageW(page.evidenceRecord, CB_RESETCONTENT, 0, 0);
-        }
-        ::EnableWindow(page.locateEvidence, FALSE);
-        return;
-    }
-
-    // 只对同一已核验 API 采样应用滚动增量。其它归档仍按原入口提交。
-    const bool samePrefix = previous && previous->path == archive->path && previous->sample == sample &&
-        previous->evidence.identity == scope && previous->checkpoint.kind == ReplayCheckpointKind::PassiveApi &&
-        archive->checkpoint.kind == ReplayCheckpointKind::PassiveApi && previous->checkpoint.lastVerifiedOrdinal &&
-        previous->checkpoint.lastVerifiedOrdinal <= archive->checkpoint.lastVerifiedOrdinal;
-    if (samePrefix && ::IsWindowEnabled(page.evidenceFamily) && std::ranges::equal(previous->evidenceGroups,
-        archive->evidenceGroups, [](const EvidenceGroup& before, const EvidenceGroup& after) {
-            return before.key == after.key && before.rows.size() == after.rows.size();
-        })) {
-        if (const auto* group = SelectedEvidenceGroup(page, *archive)) RefreshEvidenceRows(page, *archive, group, false, previous);
-        return;
-    }
-
-    ::SendMessageW(page.evidenceFamily, CB_RESETCONTENT, 0, 0);
-    bool populated = ::SendMessageW(page.evidenceFamily, CB_ADDSTRING, 0,
-        reinterpret_cast<LPARAM>(L"选择关系组")) == 0;
-    LRESULT selected = 0;
-    for (const auto& group : archive->evidenceGroups) {
-        if (!populated) break;
-        const auto label = group.label + L"（" + std::to_wstring(group.rows.size()) + L"）";
-        const auto index = ::SendMessageW(page.evidenceFamily, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-        populated = index > 0;
-        if (populated && page.evidenceFamilyChoice == group.key) selected = index;
-    }
-    if (!populated) {
-        ::SendMessageW(page.evidenceFamily, CB_RESETCONTENT, 0, 0);
-        if (focus == page.evidenceFamily || focus == page.evidenceRecord || focus == page.locateEvidence) ::SetFocus(page.filter);
-        selected = 0;
-    }
-    if (!selected) page.evidenceFamilyChoice.clear();
-    ::EnableWindow(page.evidenceFamily, populated);
-    ::SendMessageW(page.evidenceFamily, CB_SETCURSEL, selected, 0);
-    RefreshEvidenceRows(page, *archive, SelectedEvidenceGroup(page, *archive), false, samePrefix ? previous : nullptr);
-}
-
-void LocateEvidence(Page& page) {
-    if (page.retiring) return;
-    const auto* archive = BrowsableArchive(page);
-    if (!archive) return;
-    const auto index = SelectedEvidenceRow(page, *archive);
-    if (!index || page.evidenceRecordChoice != CoordinateOf(archive->evidence.rows[*index])) return;
-    // 组内原始行与分类取自同一只读快照。筛选隐藏该行时沿用现有的详情和状态提示。
-    ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-    SelectRecord(page, *index);
-    SetListSelection(page, *index, true);
-}
-
-void LocateArchivedRecord(Page& page, const EvidenceRecord& row);
-
-// 选择只预览原详情；只有Enter、双击或画布明确激活允许跨窗口读取。
-void LocateTransferCandidate(Page& page, bool activate) {
-    if (page.retiring || page.liveView) {
-        return;
-    }
-    page.rawLocateStatus.clear();
-    const auto* file = page.transferTree.File(); // 文件节点只提供原归档详情，不获取现场控制资格。
-    page.selectedFile = file ? std::optional(*file) : std::nullopt;
-    if (file)
-    {
-        page.selectedExecution.reset();
-        page.selectedNativeHistory.reset();
-        page.selectedCandidate.reset();
-        page.selected.reset();
-        page.timeline.select(std::nullopt, false);
-        ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-        UpdateDetails(page);
-        UpdateStatus(page);
-        return;
-    }
-    const auto* execution = page.transferTree.Execution(); // API一致性候选中的原生叶。
-    const auto* history = page.transferTree.History(); // 无API依赖的独立历史叶。
-    if (execution || history)
-    {
-        page.selectedExecution = execution ? std::optional(*execution) : std::nullopt;
-        page.selectedNativeHistory = history ? std::optional(*history) : std::nullopt; // 均只读，不授实时控制权。
-        page.selectedCandidate.reset();
-        page.selected.reset();
-        page.timeline.select(std::nullopt, false);
-        ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED); // 避免旧 API 行仍显示为选中。
-        if (page.samplePreview)
-        {
-            page.previewSelection.reset();
-        }
-        else
-        {
-            page.historySelection.reset();
-        }
-        UpdateDetails(page);
-        UpdateStatus(page); // 原生选择清除了API选择，状态同步显示当前来源。
-        return;
-    }
-    const auto* row = SelectedBehaviorRecord(page); // 行为叶复用原列表定位及 ApiRuleDetails 详情。
-    if (row && page.liveView && page.liveProjection)
-    {
-        const auto& rows = page.liveProjection->evidence.rows; // 活行为定位只用同窗口live序号，不伪装归档选择。
-        const auto found = std::find_if(rows.begin(), rows.end(), [&](const EvidenceRecord& record) {
-            return CoordinateOf(record) == CoordinateOf(*row);
-        });
-        if (found != rows.end())
-        {
-            const auto index = static_cast<std::size_t>(found - rows.begin());
-            SelectRecord(page, index);
-            SetListSelection(page, index, true);
-        }
-        return;
-    }
-    if (!row)
-    {
-        row = page.transferTree.Activate(); // 当前候选双方中的真实 raw 原包。
-    }
-    const auto* archive = DisplayedArchive(page); // 当前已发布的同采样证据。
-    if (!row || !archive) {
-        return;
-    }
-    page.selectedExecution.reset(); // 同一树里的 API 叶仍走原定位路径。
-    page.selectedNativeHistory.reset();
-    const auto& rows = archive->evidence.rows; // 在有界近期表中按完整物理坐标查找。
-    const auto found = std::find_if(rows.begin(), rows.end(), [&](const EvidenceRecord& record) {
-        return CoordinateOf(record) == CoordinateOf(*row);
-    });
-    ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-    if (found != rows.end()) {
-        const auto index = static_cast<std::size_t>(found - rows.begin()); // 表和详情共享行下标。
-        SelectRecord(page, index);
-        SetListSelection(page, index, true);
-    } else {
-        page.selectedCandidate = *row; // 保存真实详情，不把候选原包追加进筛选后的事件表。
-        page.selected.reset();
-        if (page.samplePreview) {
-            page.previewSelection.reset();
-        } else {
-            page.historySelection.reset(); // 后续同采样发布不恢复无关旧表行。
-        }
-        page.timeline.select(std::nullopt, false);
-        UpdateDetails(page);
-        UpdateStatus(page);
-        if (activate) LocateArchivedRecord(page, *row);
-    }
-}
-
-void ApplyFilter(Page& page) {
-    wchar_t query[257]{};
-    ::GetWindowTextW(page.filter, query, static_cast<int>(std::size(query)));
-    const auto matches = Ui::VirtualListView::FilterRowIndexes(page.list.rows(), query);
-    std::vector<std::size_t> visible; // 最终显示行按原事件时间排序，每组保持原始＋语义相邻。
-    std::vector<std::size_t> visibleRecords; // 同一原记录只向时间线和状态提交一次。
-    const auto apiFilters = Monitor::ApiMonitorLightFilters()->Read(); // 原子回读，无文件访问。
-    const auto trafficFilters = Network::SharedTrafficFilterSettings(); // UI线程唯一共享活动状态。
-    const auto etwFilters = Monitor::SharedMonitorEtwFilters(); // 本次Post投影冻结原owner已应用值。
-    page.apiPostRevision = apiFilters->revision;
-    page.trafficPostRevision = trafficFilters->revision;
-    page.etwPostRevision = etwFilters ? etwFilters->revision : 0;
-    if (const auto* evidence = DisplayedEvidence(page)) {
-        const auto& records = evidence->rows;
-        const bool etwOnly = Checked(page.etwOnly);
-        const bool apiOnly = Checked(page.apiOnly);
-        const bool networkOnly = Checked(page.networkOnly);
-        const auto& rows = page.list.rows(); // 两行的搜索命中合并回同一原包，再展开为完整一组。
-        std::vector<bool> textMatch(records.size(), false);
-        // 每个原包最多一条紧随的语义行，用连续范围避免每次筛选逐包分配小数组。
-        struct RowSpan {
-            std::size_t first = 0; // 该包在未筛选投影中的普通行位置。
-            std::size_t count = 0; // 普通行及其紧随释义合计；未投影原包保持零。
-        };
-        std::vector<RowSpan> byRecord(records.size());
-        for (const auto displayIndex : matches)
-        {
-            if (const auto index = EventRecordIndex(page, displayIndex)) textMatch[*index] = true;
-        }
-        for (std::size_t displayIndex = 0; displayIndex < rows.size(); ++displayIndex)
-        {
-            if (const auto index = EventRecordIndex(page, displayIndex)) {
-                auto& span = byRecord[*index]; // 投影保证同包两行相邻、普通行在前。
-                if (!span.count) span.first = displayIndex;
-                ++span.count;
-            }
-        }
-        for (std::size_t index = 0; index < records.size(); ++index)
-        {
-            const auto& row = records[index]; // 来源开关不再承担类别；全不选表示语义视图。
-            const bool hasSemantic = byRecord[index].count > 1;
-            // 语义命中始终为基底；勾选来源只叠加对应普通事件，不放行无来源元数据。
-            const bool sourceMatch = hasSemantic || (apiOnly && !row.apiName.empty()) ||
-                (etwOnly && row.etw) || (networkOnly && row.network);
-            if (textMatch[index] && sourceMatch && page.timeline.includes(index) && page.timeline.includesTime(index) &&
-                MatchesMonitorPostFilters(row, apiFilters->rules.post, trafficFilters->active, etwFilters))
-            {
-                visibleRecords.push_back(index);
-            }
-        }
-        page.timeline.orderVisible(visibleRecords); // 只比较原事件时钟，语义行没有独立采样时间。
-        for (const auto index : visibleRecords)
-        {
-            const auto& span = byRecord[index]; // 先提交普通行，再提交同包语义行。
-            for (std::size_t offset = 0; offset < span.count; ++offset) {
-                visible.push_back(span.first + offset);
-            }
-        }
-    }
-    const bool reveal = !page.liveView && page.selected && !EventRecordVisible(page, *page.selected);
-    const bool wasProjecting = page.applyingProjection; // 重入筛选不能撤销外层快照提交通知屏障。
-    page.applyingProjection = true;
-    ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-    page.visibleRecords = std::move(visibleRecords);
-    page.timeline.setVisible(page.visibleRecords);
-    page.list.setVisibleIndexes(std::move(visible));
-    if (page.selected) SetListSelection(page, *page.selected, reveal);
-    page.applyingProjection = wasProjecting;
     UpdateStatus(page);
 }
 
@@ -2814,7 +1487,9 @@ bool DrawMonitorEventRow(Page& page, const NMHDR& notice, LRESULT& result)
     return true;
 }
 
-void PresentResults(Page& page, bool refreshLive = false, const Snapshot* previousArchive = nullptr) {
+// PresentResults 把当前显示的数据（采样或实时）发布到事件表、时间线、关系图与详情。
+// 入参 refreshLive：true 时只刷新实时预览，不重建采样的关系树与选择。
+void PresentResults(Page& page, bool refreshLive = false) {
     static const std::vector<EvidenceRecord> empty;
     const auto* evidence = DisplayedEvidence(page);
     const auto* archive = page.liveView ? nullptr : DisplayedArchive(page);
@@ -2949,16 +1624,8 @@ void PresentResults(Page& page, bool refreshLive = false, const Snapshot* previo
     }
     page.timeline.replace(evidence ? evidence->rows : empty);
     page.timeline.select(page.selected, page.liveView);
-    const bool categories = page.timeline.hasCategories();
-    const auto enableSource = [&](HWND control, bool enabled) {
-        if (!enabled && ::GetFocus() == control) ::SetFocus(page.filter);
-        ::EnableWindow(control, enabled);
-    };
-    enableSource(page.categories, categories);
-    // 来源勾选是显示偏好；空来源仍可预选，后续提交数据不会改变用户的选择或采集状态。
-    for (const auto source : {page.apiOnly, page.etwOnly, page.networkOnly}) enableSource(source, !page.retiring);
+    UpdateEventFilterAvailability(page); // 按新数据启用类别栏与来源开关，灰显时写明原因。
     page.applyingProjection = true;
-    if (!refreshLive) RefreshEvidenceNavigation(page, previousArchive);
     ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     if (page.liveView && evidence && page.liveProjection) {
         page.list.setSharedRows(page.liveProjection->presentation); // 只显示中文行。
@@ -3033,13 +1700,14 @@ void UpdateProjectControls(Page& page) {
     ::EnableWindow(page.retry, !page.catalogBusy && !page.requestPath.empty());
     ::EnableWindow(page.sampleChoice, !page.catalogBusy);
     ::EnableWindow(page.cancelChoice, !page.catalogBusy);
-    ::EnableWindow(page.switchView, !page.catalogBusy);
+    EnableViewSwitch(page, !page.catalogBusy); // 读取项目期间两个视图入口灰显，并写明原因。
     ::EnableWindow(page.replaySample, !page.catalogBusy && ::SendMessageW(page.sampleChoice, CB_GETCURSEL, 0, 0) >= 0);
     if (page.workspace)
     {
         page.workspace->catalogBusy = page.catalogBusy;
         RefreshBehaviorAnalysisProjectPage(page.workspace);
     }
+    RefreshActionReasons(page); // 项目与采样目录按钮的灰显原因（lg1-25）。
 }
 
 // 发布已提交的项目目录。不同项目的回放各自保有身份。
@@ -3261,7 +1929,6 @@ bool PublishSnapshot(Page& page, Snapshot loaded, const std::optional<WindowNavi
         page.replayWindowPaused = false;
     }
 
-    const auto* previousArchive = DisplayedArchive(page); // 旧快照由下面的共享引用保留到发布结束。
     auto previousPreview = commitsPreview ? std::exchange(page.samplePreview, {}) : std::shared_ptr<const Snapshot>{};
     if (previousPreview) page.previewSelection.reset();
     auto next = std::make_shared<const Snapshot>(std::move(loaded)); // 将发布的数据固化为共享值。
@@ -3295,7 +1962,7 @@ bool PublishSnapshot(Page& page, Snapshot loaded, const std::optional<WindowNavi
             page.selectedFile.reset();
         }
         page.selected = page.historySelection;
-        PresentResults(page, false, previousArchive);
+        PresentResults(page, false);
         if (selection) SetListSelection(page, *selection, true);
         else if (page.list.rowCount()) ListView_EnsureVisible(page.list.hwnd(), 0, FALSE);
     } else {
@@ -3851,7 +2518,7 @@ void UpdateLiveControls(Page& page) {
     const bool apiControl = page.live.ApiControlAvailable(); // 原状态源同步核对Agent、目标准入及停止意图。
     const auto enable = [&](HWND control, bool enabled) {
         if (enabled != static_cast<bool>(::IsWindowEnabled(control))) {
-            if (!enabled && ::GetFocus() == control) ::SetFocus(page.switchView);
+            if (!enabled && ::GetFocus() == control) ::SetFocus(CurrentViewButton(page)); // 焦点交给当前视图入口。
             ::EnableWindow(control, enabled);
         }
     };
@@ -3920,6 +2587,7 @@ void UpdateLiveControls(Page& page) {
         page.workspace->controlPort->Publish(page.targetSource, std::move(state));
         page.workspace->controlPort->NotifyExecutionChanged(); // 复用原采集状态刷新；隐藏断点页也能更新完整entry及原请求终态。
     }
+    RefreshActionReasons(page); // 开始、停止、暂停等按钮资格刚更新，同步灰显原因与开始按钮状态行（lg1-25）。
 }
 
 void SubmitStartDraft(Page& page);
@@ -4103,16 +2771,15 @@ void RefreshLive(Page& page) {
     }
 }
 
-void ToggleView(Page& page, bool refreshStatus = true, bool currentApi = false) {
+// ToggleView 在“监控设置”和“查看采样”两个视图之间切换（默认参数写在 BehaviorAnalysisPageCore.h 的声明里）。
+void ToggleView(Page& page, bool refreshStatus, bool currentApi) {
     if (!page.liveView && !page.project) {
         page.requestStatus = L"需要先新建或打开项目，才能开始监控。";
         ReportResult(page, Ui::MessageLevel::Warning, page.requestStatus, kCreateProject, L"新建项目");
         UpdateStatus(page);
         return;
     }
-    wchar_t query[257]{};
-    ::GetWindowTextW(page.filter, query, static_cast<int>(std::size(query)));
-    (page.liveView ? page.liveFilter : page.historyFilter) = query;
+    SaveEventFilterDraft(page); // 离开当前视图前保存它自己的筛选文字草稿。
     page.liveView = !page.liveView;
     ++page.navigationRevision;
     page.showNewApiSample = false; // 后续用户切换参数或历史，不被异步首段通知再次抢回。
@@ -4121,7 +2788,7 @@ void ToggleView(Page& page, bool refreshStatus = true, bool currentApi = false) 
         page.samplePreview ? page.previewSelection : page.historySelection;
     const int showLive = page.liveView ? SW_SHOW : SW_HIDE;
     const int showHistory = page.liveView ? SW_HIDE : SW_SHOW;
-    ::SetWindowTextW(page.switchView, page.liveView ? L"查看采样" : L"监控设置");
+    SyncViewSwitch(page); // 两个视图入口文字固定，只更新哪个处于按下状态（lg1-16）。
     for (const auto control : {page.createProject, page.open, page.retry, page.capability}) {
         ::ShowWindow(control, showHistory);
     }
@@ -4132,9 +2799,7 @@ void ToggleView(Page& page, bool refreshStatus = true, bool currentApi = false) 
     for (const auto control : {page.sampleChoice, page.replaySample, page.cancelChoice}) {
         ::ShowWindow(control, !page.liveView && !page.choices.empty() ? SW_SHOW : SW_HIDE);
     }
-    page.applyingProjection = true;
-    ::SetWindowTextW(page.filter, (page.liveView ? page.liveFilter : page.historyFilter).c_str());
-    page.applyingProjection = false;
+    LoadEventFilterDraft(page); // 换上新视图自己的筛选文字草稿，不触发重新筛选通知。
     Layout(page);
     PresentResults(page);
     if (refreshStatus) RefreshLive(page);
@@ -4146,7 +2811,7 @@ void ReplayLiveApi(Page& page) {
     if (!HasCurrentApiSession(page)) return;
     const auto session = page.liveStatus;
     page.replayPrefixAttempt.reset();
-    ::SetFocus(page.switchView);
+    ::SetFocus(page.viewSamples); // 回到采样视图，焦点交给“查看采样”入口。
     // 打开已冻结采样之后再继续查询状态，避免收尾刷新抢占后台读取槽。
     if (page.liveView) ToggleView(page, false, true);
     else ++page.navigationRevision;
@@ -4593,21 +3258,26 @@ void AddButtonTip(HWND tooltip, HWND page, HWND button, const wchar_t* title) {
 LRESULT CALLBACK NavigateControls(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto& page = *reinterpret_cast<Page*>(data);
     if (msg == WM_KEYDOWN && wp == VK_TAB) {
-        const std::array order{ page.createProject, page.open, page.switchView, page.retry,
-            page.previousWindow, page.nextWindow, page.latestWindow, page.memoryPayload, page.sampleChoice, page.replaySample, page.cancelChoice,
+        // order：页面固定的 Tab 顺序。筛选区、关系图与详情区的控件由各自文件给出（含筛选框和详情宿主内部的按钮）。
+        std::vector<HWND> order{ page.createProject, page.open, page.viewSettings, page.viewSamples, page.retry,
+            page.previousWindow, page.nextWindow, page.latestWindow, page.memoryPayload,
+            page.networkExportPcap, page.networkExportJson, page.sampleChoice, page.replaySample, page.cancelChoice,
             page.liveApi, page.livePid, page.liveProvider,
             page.startModes[0], page.startModes[1], page.startModes[2], page.startModes[3], page.startModes[4],
             page.apiSource, page.apiPid, page.processRefresh, page.shellcode, page.wholeProcess, page.existingTid,
             page.apiSession, page.apiCreation, page.apiDuration, page.apiBrowse, page.apiPath,
             page.apiArguments, page.apiArgumentText, page.apiAdministrator, page.apiExplorerParent, page.apiHoldAtStart, page.apiPowerShellCommand,
             page.apiExecutable, page.apiExecutableBrowse, page.apiNetworkTraffic, page.apiCaptureAgentEtw, page.autoTransfer, page.liveStart, page.liveStop, page.liveFollow,
-            page.livePauseAll, page.liveResumeTransfer,
-            page.categories, page.filter, page.apiOnly, page.etwOnly, page.networkOnly,
-            page.evidenceFamily, page.evidenceRecord, page.locateEvidence,
-            page.timeline.hwnd(), page.list.hwnd(), page.prepareExecutionAddress, page.prepareExecutionRange,
-            page.relationshipCanvas.zoomOutButton(), page.relationshipActualSize, page.relationshipCanvas.zoomInButton(),
-            page.relationshipFit, page.relationshipCanvas.hwnd(),
-            page.details, page.status, page.targetSubmit, page.targetClose }; // 同份表单在弹窗时只遍历借出的控件。
+            page.livePauseAll, page.liveResumeTransfer, page.showControlBar };
+        const auto append = [&order](const std::vector<HWND>& controls) {
+            order.insert(order.end(), controls.begin(), controls.end());
+        };
+        append(EventFilterTabStops(page));
+        order.push_back(page.timeline.hwnd());
+        order.push_back(page.list.hwnd());
+        append(RelationTabStops(page));
+        append(EventDetailTabStops(page));
+        for (const HWND control : {page.status, page.targetSubmit, page.targetClose}) order.push_back(control); // 同份表单在弹窗时只遍历借出的控件。
         const auto found = std::find(order.begin(), order.end(), hwnd);
         const auto size = static_cast<int>(order.size());
         auto index = static_cast<int>(found - order.begin());
@@ -4627,13 +3297,10 @@ LRESULT CALLBACK NavigateControls(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UIN
         }
         return 0;
     }
-    if ((hwnd == page.locateEvidence || hwnd == page.memoryPayload) && wp == VK_RETURN) {
+    if (hwnd == page.memoryPayload && wp == VK_RETURN) {
         // 页面不是对话框，为此原生按钮补齐 Enter。空格仍由按钮自身处理。
         if (msg == WM_KEYDOWN) {
-            if (!(lp & (1LL << 30)) && ::IsWindowEnabled(hwnd)) {
-                if (hwnd == page.locateEvidence) LocateEvidence(page);
-                else ::SendMessageW(hwnd, BM_CLICK, 0, 0);
-            }
+            if (!(lp & (1LL << 30)) && ::IsWindowEnabled(hwnd)) ::SendMessageW(hwnd, BM_CLICK, 0, 0);
             return 0;
         }
         if (msg == WM_CHAR) return 0;
@@ -4650,11 +3317,17 @@ LRESULT CALLBACK NavigateControls(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UIN
 }
 
 bool CreateControls(Page& page) {
+    // 悬停释义宿主与灰显原因提示最先创建，后面各区域创建控件时直接登记。
+    page.tooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, page.hwnd, nullptr,
+        ::GetModuleHandleW(nullptr), nullptr);
+    if (!CreateActionReasons(page)) return false;
     page.createProject = Ui::CreateButton(page.hwnd, kCreateProject, L"新建项目…", 0, 0, 0, 0, Ui::ButtonRole::Primary);
     page.open = Ui::CreateButton(page.hwnd, kOpen, L"打开项目…", 0, 0, 0, 0);
     page.retry = Ui::CreateButton(page.hwnd, kRetry, L"重新读取", 0, 0, 0, 0);
     page.memoryPayload = Ui::CreateButton(page.hwnd, kMemoryPayload, L"内存载荷…", 0, 0, 0, 0);
-    page.switchView = Ui::CreateButton(page.hwnd, kSwitchView, L"监控设置", 0, 0, 0, 0);
+    // “监控设置 / 查看采样”两个固定文字的视图入口（lg1-16）。
+    if (!CreateViewSwitch(page)) return false;
     // 最近操作结果消息条（初始隐藏）、读取遮罩、“显示控制条”按钮。
     page.messageBar = Ui::CreateMessageBar(page.hwnd, kMessageBar, 0, 0, 1, Ui::MessageBarPreferredHeight());
     page.readOverlay = Ui::CreateLoadingOverlay(page.hwnd, kReadOverlay, RECT{0, 0, 1, 1});
@@ -4774,28 +3447,9 @@ bool CreateControls(Page& page) {
     page.liveResumeTransfer = Ui::CreateButton(page.hwnd, kLiveResumeTransfer, L"继续全部", 0, 0, 0, 0);
     page.actions = Ui::CreateText(page.hwnd, 0, L"项目", 0, 0, 0, 0);
     page.capability = Ui::CreateText(page.hwnd, 0, L"一个项目可以保存多次监控的采样。", 0, 0, 0, 0);
-    page.categories = page.timeline.createCategoryBar(page.hwnd, kCategories);
-    page.filterLabel = Ui::CreateText(page.hwnd, 0, L"筛选事件", 0, 0, 0, 0);
-    page.filter = MakeEdit(page.hwnd, kFilter, ES_AUTOHSCROLL);
-    page.monitorFilters = Ui::CreateButton(page.hwnd, kMonitorFilters, L"监控筛选…", 0, 0, 0, 0);
-    page.etwOnly = ::CreateWindowExW(0, L"BUTTON", L"ETW", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEtwOnly)), ::GetModuleHandleW(nullptr), nullptr);
-    page.apiOnly = ::CreateWindowExW(0, L"BUTTON", L"API", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiOnly)), ::GetModuleHandleW(nullptr), nullptr);
-    page.networkOnly = ::CreateWindowExW(0, L"BUTTON", L"流量", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kNetworkOnly)), ::GetModuleHandleW(nullptr), nullptr);
-    page.evidenceFamilyLabel = Ui::CreateText(page.hwnd, 0, L"按类别浏览", 0, 0, 0, 0);
-    page.evidenceFamily = ::CreateWindowExW(0, WC_COMBOBOXW, L"",
-        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
-        0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEvidenceFamily)),
-        ::GetModuleHandleW(nullptr), nullptr);
-    page.evidenceRecordLabel = Ui::CreateText(page.hwnd, 0, L"类别中的事件", 0, 0, 0, 0);
-    page.evidenceRecord = ::CreateWindowExW(0, WC_COMBOBOXW, L"",
-        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
-        0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEvidenceRecord)),
-        ::GetModuleHandleW(nullptr), nullptr);
-    page.locateEvidence = Ui::CreateButton(page.hwnd, kLocateEvidence, L"定位事件", 0, 0, 0, 0);
-    if (!page.switchView || !page.livePid || !page.liveProvider || !page.liveStart || !page.liveStop || !page.liveFollow ||
+    // 筛选区：类别栏、共享筛选框、来源开关与“监控筛选…”（lg1-28）。
+    if (!CreateEventFilterControls(page)) return false;
+    if (!page.livePid || !page.liveProvider || !page.liveStart || !page.liveStop || !page.liveFollow ||
         !page.previousWindow || !page.nextWindow || !page.latestWindow || !page.memoryPayload ||
         !page.livePauseAll || !page.liveResumeTransfer ||
         !page.apiExecutable || !page.apiExecutableBrowse || !page.apiExecutableLabel || !page.apiCaptureAgentEtw ||
@@ -4803,14 +3457,7 @@ bool CreateControls(Page& page) {
         !page.apiHoldAtStart || !page.apiPowerShellLabel || !page.apiPowerShellCommand ||
         !page.liveApi || !page.apiPid || !page.apiSession || !page.apiCreation || !page.apiBrowse || !page.apiPath || !page.autoTransfer ||
         !page.apiSourceLabel || !page.apiPidLabel || !page.apiCreationLabel || !page.apiSessionLabel || !page.apiPathLabel || !page.apiDurationLabel ||
-        !page.createProject || !page.open || !page.retry || !page.actions || !page.capability || !page.categories || !page.filterLabel ||
-        !page.filter || !page.etwOnly || !page.apiOnly || !page.networkOnly || !page.evidenceFamilyLabel ||
-        !page.evidenceFamily || !page.evidenceRecordLabel || !page.evidenceRecord || !page.locateEvidence) return false;
-    ::ShowWindow(page.evidenceFamilyLabel, SW_HIDE);
-    ::ShowWindow(page.evidenceRecordLabel, SW_HIDE);
-    ::ShowWindow(page.locateEvidence, SW_HIDE);
-    ::EnableWindow(page.evidenceRecord, FALSE);
-    ::EnableWindow(page.locateEvidence, FALSE);
+        !page.createProject || !page.open || !page.retry || !page.actions || !page.capability) return false;
     for (const auto control : {page.liveStart, page.liveStop, page.liveFollow}) {
         ::ShowWindow(control, SW_HIDE);
     }
@@ -4829,11 +3476,6 @@ bool CreateControls(Page& page) {
     ::SendMessageW(page.apiPowerShellCommand, EM_SETLIMITTEXT, 20000, 0);
     UpdateLiveMode(page);
     ::EnableWindow(page.retry, FALSE);
-    ::EnableWindow(page.categories, FALSE);
-    // 来源筛选默认全勾：打开采样先看到全部事件，取消勾选后只看命中规则的事件（lg1-26）。
-    for (const auto source : {page.apiOnly, page.etwOnly, page.networkOnly}) ::SendMessageW(source, BM_SETCHECK, BST_CHECKED, 0);
-    ::SendMessageW(page.filter, EM_SETLIMITTEXT, 256, 0);
-    ::SendMessageW(page.filter, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"输入文字筛选事件"));
     if (!page.timeline.create(page.hwnd, kTimeline, [&page](std::size_t index) {
         SelectRecord(page, index); // 详情选择直接消费瀑布原行，不依赖 ListView 是否发送状态变化通知。
         SetListSelection(page, index, true);
@@ -4862,18 +3504,10 @@ bool CreateControls(Page& page) {
             (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) | SS_LEFT | SS_NOPREFIX);
     } // 空态在事件正文内折行，不把长诊断裁成单行或覆盖下方关系区。
     ::SetWindowPos(page.projection, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    page.details = MakeEdit(page.hwnd, kDetails, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL);
-    page.networkExportPcap = Ui::CreateButton(page.hwnd, kNetworkExportPcap, L"导出 PCAP…", 0, 0, 0, 0);
-    page.networkExportJson = Ui::CreateButton(page.hwnd, kNetworkExportJson, L"导出 JSONL…", 0, 0, 0, 0);
-    if (!page.networkExportPcap || !page.networkExportJson)
-    {
-        return false; // Light保留文字动作及现有主题外壳，不新建详情窗或替换原文本控件。
-    }
-    ::EnableWindow(page.networkExportPcap, FALSE);
-    ::EnableWindow(page.networkExportJson, FALSE);
+    // 详情区：详情正文交给共享详情宿主（查找、复制全部、导出由宿主提供），网络导出动作放在采样工具行（lg1-27）。
+    if (!CreateEventDetails(page)) return false;
     page.status = MakeEdit(page.hwnd, kStatus, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL);
-    if (!page.projection || !page.details || !page.status) return false;
-    Ui::AttachTextFindSupport(page.details);
+    if (!page.projection || !page.status) return false;
 
     // 采样选择器只在收到已提交目录后显示，原工作台仍可查看当前证据。
     page.sampleChoice = ::CreateWindowExW(0, WC_COMBOBOXW, L"采样",
@@ -4887,52 +3521,15 @@ bool CreateControls(Page& page) {
     ::ShowWindow(page.cancelChoice, SW_HIDE);
 
     // 保留原生按钮的文字，并提供清单、段与重读范围的悬停说明。
-    page.tooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
-        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, page.hwnd, nullptr,
-        ::GetModuleHandleW(nullptr), nullptr);
-    AddButtonTip(page.tooltip, page.hwnd, page.networkExportPcap, L"把选中的网络记录导出为 PCAP，可用 Wireshark 打开；需要记录里有完整 IP 报文。");
-    AddButtonTip(page.tooltip, page.hwnd, page.networkExportJson, L"把选中的网络记录连同来源和全部已保存字节导出为 JSONL。");
     AddButtonTip(page.tooltip, page.hwnd, page.showControlBar, L"显示浮动控制条，切换页面时也能继续、单步或暂停。");
-    page.transferTree.Create(page.hwnd, kTransferCandidates);
-    if (!page.transferTree.hwnd()) return false;
-    page.relationshipFit = Ui::CreateButton(page.hwnd, kRelationshipFit, L"适应窗口", 0, 0, 0, 0);
-    page.relationshipActualSize = Ui::CreateButton(page.hwnd, kRelationshipActualSize, L"100%", 0, 0, 0, 0);
-    if (!page.relationshipFit || !page.relationshipActualSize) return false;
-    if (!page.relationshipCanvas.Create(page.hwnd, kRelationshipCanvas, page.transferTree.hwnd(),
-        [&page] { LocateTransferCandidate(page, true); },
-        [&page](POINT point) { FileContextMenu(page, point, true); },
-        [&page](int percent)
-        {
-            const auto label = std::to_wstring(percent) + L"%";
-            ::SetWindowTextW(page.relationshipActualSize, label.c_str());
-        })) return false;
-    if (!page.relationshipCanvas.AttachViewControls(page.relationshipFit, page.relationshipActualSize)) return false;
-    page.prepareExecutionAddress = Ui::CreateButton(page.hwnd, kPrepareExecutionAddress, L"在此地址设断点…", 0, 0, 0, 0);
-    page.prepareExecutionRange = Ui::CreateButton(page.hwnd, kPrepareExecutionRange, L"在此范围设断点…", 0, 0, 0, 0);
-    if (!page.prepareExecutionAddress || !page.prepareExecutionRange) return false;
-    ::EnableWindow(page.prepareExecutionAddress, FALSE); // 没有执行记录时不可用。
-    ::EnableWindow(page.prepareExecutionRange, FALSE);
-    // 悬停提示：一句话说明“做什么 + 前提/后果”。
-    AddButtonTip(page.tooltip, page.hwnd, page.transferTree.hwnd(), L"选中节点查看详情；按 Enter 或双击定位到对应事件。");
-    AddButtonTip(page.tooltip, page.hwnd, page.prepareExecutionAddress, L"把这次执行的进程和指令地址填进断点页，在断点页确认后才生效。");
-    AddButtonTip(page.tooltip, page.hwnd, page.prepareExecutionRange, L"把包含这条指令的内存范围填进断点页，在断点页确认后才生效。");
-    AddButtonTip(page.tooltip, page.hwnd, page.relationshipFit, L"缩放关系图，让当前显示的全部节点放进窗口。");
-    AddButtonTip(page.tooltip, page.hwnd, page.relationshipActualSize, L"当前缩放比例；点击恢复 100%。拖动空白处平移，滚轮缩放。");
+    // 关系入口：关系图是唯一入口，隐藏的关系树只作数据模型（lg1-29）。
+    if (!CreateRelationControls(page)) return false;
     AddButtonTip(page.tooltip, page.hwnd, page.createProject, L"选择一个新文件夹，在里面新建行为分析项目。");
     AddButtonTip(page.tooltip, page.hwnd, page.open, L"打开已有的行为分析项目。");
     AddButtonTip(page.tooltip, page.hwnd, page.retry, L"按上次的项目和采样重新读取一次。");
     AddButtonTip(page.tooltip, page.hwnd, page.timeline.hwnd(), L"按时间排列事件；右键可以只看某段时间或清除时间范围。");
     AddButtonTip(page.tooltip, page.hwnd, page.replaySample, L"读取所选采样的全部事件。");
     AddButtonTip(page.tooltip, page.hwnd, page.cancelChoice, L"取消采样预览，回到当前项目。");
-    AddButtonTip(page.tooltip, page.hwnd, page.categories, L"按文件、注册表、内存、线程、进程、网络、服务等类别筛选事件。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiOnly, L"显示 API 记录；全部取消勾选时只显示命中规则的事件。只影响显示。");
-    AddButtonTip(page.tooltip, page.hwnd, page.etwOnly, L"显示 ETW 事件；全部取消勾选时只显示命中规则的事件。只影响显示。");
-    AddButtonTip(page.tooltip, page.hwnd, page.networkOnly, L"显示网络流量；全部取消勾选时只显示命中规则的事件。只影响显示。");
-    AddButtonTip(page.tooltip, page.hwnd, page.monitorFilters, L"打开 API、ETW、流量的筛选设置，与各监控页共用同一份设置。");
-    AddButtonTip(page.tooltip, page.hwnd, page.evidenceFamily, L"按类别浏览当前页的事件，与事件表的筛选互不影响。");
-    AddButtonTip(page.tooltip, page.hwnd, page.evidenceRecord, L"该类别中的事件，按时间从新到旧排列。");
-    AddButtonTip(page.tooltip, page.hwnd, page.locateEvidence, L"在事件表中选中所选事件；被筛选隐藏时仍显示详情。");
-    AddButtonTip(page.tooltip, page.hwnd, page.switchView, L"切换到监控设置，或回到采样的事件列表。");
     AddButtonTip(page.tooltip, page.hwnd, page.livePid, L"要监控的进程 PID（十进制）。");
     AddButtonTip(page.tooltip, page.hwnd, page.liveProvider, L"要记录的 ETW 提供程序 GUID。");
     AddButtonTip(page.tooltip, page.hwnd, page.liveStop, L"停止本次监控，恢复目标进程；会先确认。收尾失败时可以再点一次重试。");
@@ -4965,9 +3562,12 @@ bool CreateControls(Page& page) {
     AddButtonTip(page.tooltip, page.hwnd, page.previousWindow, L"往前读取一页更早的事件；翻页期间暂停跟随最新数据，监控不受影响。");
     AddButtonTip(page.tooltip, page.hwnd, page.nextWindow, L"回到上一次查看的那一页。");
     AddButtonTip(page.tooltip, page.hwnd, page.latestWindow, L"读取最新的事件，并恢复自动跟随。");
-    AddButtonTip(page.tooltip, page.hwnd, page.memoryPayload, L"查看并导出该采样里保存的内存内容；只读取已保存的数据。");
-    for (HWND child : {page.createProject, page.open, page.switchView, page.retry, page.sampleChoice, page.replaySample, page.cancelChoice,
+    AddButtonTip(page.tooltip, page.hwnd, page.memoryPayload, L"查看并导出该采样里保存的内存内容；选中的事件带地址时会预先填好。");
+    // 复用既有键盘遍历子类，不另加全局快捷键；筛选区、关系图与详情区的控件由各自文件给出。
+    std::vector<HWND> navigable{page.createProject, page.open, page.viewSettings, page.viewSamples, page.retry,
+        page.sampleChoice, page.replaySample, page.cancelChoice,
         page.previousWindow, page.nextWindow, page.latestWindow, page.memoryPayload,
+        page.networkExportPcap, page.networkExportJson, page.showControlBar,
         page.liveApi, page.livePid, page.liveProvider, page.apiSource, page.apiPid, page.apiSession, page.apiCreation, page.apiDuration, page.apiBrowse, page.apiPath,
         page.autoTransfer, page.apiExecutable, page.apiExecutableBrowse, page.apiNetworkTraffic, page.apiCaptureAgentEtw, page.liveStart, page.liveStop, page.liveFollow,
          page.livePauseAll, page.liveResumeTransfer,
@@ -4975,12 +3575,11 @@ bool CreateControls(Page& page) {
          page.apiHoldAtStart, page.apiPowerShellCommand,
          page.processRefresh, page.shellcode, page.wholeProcess, page.existingTid,
          page.startModes[0], page.startModes[1], page.startModes[2], page.startModes[3], page.startModes[4],
-        page.categories, page.filter, page.apiOnly, page.etwOnly, page.networkOnly, page.monitorFilters,
-        page.evidenceFamily, page.evidenceRecord, page.locateEvidence,
-        page.timeline.hwnd(), page.list.hwnd(), page.prepareExecutionAddress, page.prepareExecutionRange,
-        page.relationshipCanvas.zoomOutButton(), page.relationshipActualSize, page.relationshipCanvas.zoomInButton(),
-        page.relationshipFit, page.relationshipCanvas.hwnd(),
-        page.details, page.status}) { // 复用既有键盘遍历子类，不另加全局快捷键。
+        page.timeline.hwnd(), page.list.hwnd(), page.status};
+    for (const auto& region : {EventFilterTabStops(page), RelationTabStops(page), EventDetailTabStops(page)}) {
+        navigable.insert(navigable.end(), region.begin(), region.end());
+    }
+    for (const HWND child : navigable) {
         if (!::SetWindowSubclass(child, NavigateControls, 1, reinterpret_cast<DWORD_PTR>(&page))) return false;
     }
     Ui::SetWindowFontRecursive(page.hwnd);
@@ -5420,12 +4019,18 @@ LRESULT CALLBACK ObjectDumpProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         draft.address = MakeEdit(body, 61001, ES_AUTOHSCROLL);
         draft.length = MakeEdit(body, 61002, ES_AUTOHSCROLL);
         ::SetWindowTextW(draft.length, L"4096");
+        // 选中事件里有同一进程的已知地址时预填起始地址（lg1-19），用户仍可修改。
+        if (draft.initialAddress) ::SetWindowTextW(draft.address, Ui::FormatAddress(*draft.initialAddress).c_str());
         draft.backend = ::CreateWindowExW(0, WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
             0, 0, 1, 1, body, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(61003)), ::GetModuleHandleW(nullptr), nullptr);
         ::SendMessageW(draft.backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"用户态读取（ReadProcessMemory）"));
         ::SendMessageW(draft.backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"内核读取（KSword 驱动）"));
         ::SendMessageW(draft.backend, CB_SETCURSEL, 0, 0);
-        draft.status = Ui::CreateText(hwnd, 0, L"填写起始地址和长度后点“读取并导出”。", 0, 0, 1, 1);
+        // status：说明下一步；预填了地址时写明地址来自选中事件的哪个字段。
+        const std::wstring statusText = draft.initialAddress ?
+            L"起始地址取自选中事件的“" + draft.initialAddressLabel + L"”，确认长度后点“读取并导出”。" :
+            std::wstring(L"填写起始地址和长度后点“读取并导出”。");
+        draft.status = Ui::CreateText(hwnd, 0, statusText, 0, 0, 1, 1);
         draft.submit = Ui::CreateButton(hwnd, IDOK, L"读取并导出…", 0, 0, 1, 1, Ui::ButtonRole::Primary);
         draft.close = Ui::CreateButton(hwnd, IDCANCEL, L"关闭", 0, 0, 1, 1);
         for (const auto control : {draft.address, draft.length, draft.backend, draft.submit, draft.close})
@@ -5454,15 +4059,23 @@ LRESULT CALLBACK ObjectDumpProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return ::DefWindowProcW(hwnd, message, wp, lp);
 }
 
+// OpenObjectDump 打开“导出现场内存范围”窗口。入参 initialAddress：同一进程在选中事件里的已知地址（可空），
+// 有值时预填起始地址并在状态行写明来源（lg1-19）。
 void OpenObjectDump(Page& page, const ProjectReplayRequest& sample,
     const Ksword::BehaviorAnalysis::ApiTargetIdentity& target,
-    const Ksword::BehaviorAnalysis::ApiTransferControl::MemberState& member) {
+    const Ksword::BehaviorAnalysis::ApiTransferControl::MemberState& member,
+    const std::optional<EventAddress>& initialAddress) {
     const auto verify = page.live.ApiMemberReadVerifier(member);
     if (!verify || !verify() || (target.tid && !target.threadCreation)) return;
     CloseObjectDump(page);
     page.dumpDraft = std::make_unique<ObjectDumpDraft>();
     page.dumpDraft->target = target; page.dumpDraft->member = member; page.dumpDraft->sample = sample;
     page.dumpDraft->generation = page.live.Generation();
+    if (initialAddress)
+    {
+        page.dumpDraft->initialAddress = initialAddress->address;
+        page.dumpDraft->initialAddressLabel = initialAddress->label;
+    }
     WNDCLASSW wc{};
     wc.lpfnWndProc = ObjectDumpProc; wc.hInstance = ::GetModuleHandleW(nullptr);
     wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW); wc.lpszClassName = L"KswordLight.BehaviorAnalysisObjectDump";
@@ -5668,7 +4281,9 @@ void ObjectContextMenu(Page& page, POINT point)
     }
     else if (action == 4 && member && generation == page.live.Generation() && SameLiveReplaySample(sample, page.live.ReadStatus()))
     {
-        OpenObjectDump(page, sample, *object, *member);
+        // 节点对应的记录（或当前选中事件）里有同一进程的地址时，导出窗口预填起始地址（lg1-19）。
+        OpenObjectDump(page, sample, *object, *member,
+            EventAddressForProcess(page, row ? &*row : nullptr, object->pid, object->processCreation));
     }
     else if ((action == 10 || action == 11) && !processActions && threadTarget)
     {
@@ -5696,55 +4311,6 @@ void ObjectContextMenu(Page& page, POINT point)
             accepted ? L"已提交，正在应用到该进程。" : L"进程状态已经变化，请重新选择操作。");
     }
     UpdateLiveControls(page); // 菜单受理后立即撤销上一轮资格，等待原worker回投。
-    UpdateStatus(page);
-}
-
-// 输入冻结采样、原记录及格式；UI只选择目的地，后台沿既有保存槽核验并写完整字节。
-void ExportNetworkRecord(Page& page, ProjectReplayRequest sample, EvidenceRecord record, bool pcap)
-{
-    if (page.retiring || page.filterEdits->running() || !record.network ||
-        record.lane != RawEvidenceLane::NetworkTraffic || !record.segmentOrdinal || !record.sequence)
-    {
-        return;
-    }
-    const HWND hwnd = page.hwnd; // 原生保存框运行嵌套循环，返回后核对页面寿命。
-    const auto expected = reinterpret_cast<LONG_PTR>(&page); // 防止复用HWND被误认为原页面。
-    const auto name = L"network-" + std::to_wstring(record.segmentOrdinal) + L"-" + std::to_wstring(record.sequence) +
-        (pcap ? L".pcap" : L".jsonl"); // 文件名保留本次段号与序号。
-    Ui::TextExportDestination destination; // 共享选择器返回纯路径，不交后台任何控件句柄。
-    std::wstring error; // 取消不改旧状态，失败显示原原因。
-    const auto chosen = Ui::ChooseTextExportDestination(hwnd, name.c_str(), // 区分用户取消、选择失败与有效目的地。
-        pcap ? L"导出网络记录为 PCAP" : L"导出网络记录为 JSONL",
-        pcap ? L"PCAP (*.pcap)\0*.pcap\0所有文件\0*.*\0" : L"JSONL (*.jsonl)\0*.jsonl\0所有文件\0*.*\0",
-        pcap ? L"pcap" : L"jsonl", destination, &error); // 不隐式改格式。
-    if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected)
-    {
-        return;
-    }
-    if (chosen != Ui::SaveTextFileResult::Saved)
-    {
-        if (chosen == Ui::SaveTextFileResult::Failed)
-        {
-            page.networkExportStatus = error;
-            UpdateStatus(page);
-        }
-        return;
-    }
-    if (page.retiring || page.filterEdits->running())
-    {
-        return; // 保存框期间另一事务已受理，不能替换原在途写入。
-    }
-    // 后台仅携带原采样、非零坐标、格式和目的地；关闭页面只撤回回投，不借用详情内存。
-    page.filterEdits->request([sample = std::move(sample), ordinal = record.segmentOrdinal,
-        sequence = record.sequence, pcap, destination]
-    {
-        return ExportNetworkReplayRecord(sample, ordinal, sequence, pcap, destination); // 只读重开并导出原记录全部字节。
-    }, [&page](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr exception)
-    {
-        page.networkExportStatus = exception || !result ? L"导出网络记录失败，请重试。" : *result;
-        UpdateStatus(page); // 结果进消息条，不改写详情、选区及草稿。
-    });
-    page.networkExportStatus = page.filterEdits->running() ? L"正在导出网络记录…" : L"上一次导出还在进行，请稍后重试。";
     UpdateStatus(page);
 }
 
@@ -5939,8 +4505,14 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_SIZE:
         Layout(*page);
-        if (page->evidenceDropdown &&
-            !::SendMessageW(page->evidenceDropdown->control, CB_GETDROPPEDSTATE, 0, 0)) CancelEvidenceDropdown(*page);
+        return 0;
+    case kDetailAreaChanged:
+        // 详情宿主展开/收起详情或切换了详情位置：按新的主区域重新摆放事件表、时间线与关系图。
+        page->detailRelayoutQueued = false;
+        Layout(*page);
+        return 0;
+    case kRefreshReasonTips:
+        RefreshActionReasonPlacement(*page); // 页面已可见：按当前可用性与位置登记灰显原因提示。
         return 0;
     case WM_SETFOCUS:
         if (page->status && !page->applyingProjection) ApplyFilter(*page); // 返回已保留页面时应用其它入口的新活动规则。
@@ -5982,7 +4554,8 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         const auto child = reinterpret_cast<HWND>(lp);
         auto& theme = Ui::AppTheme();
         const auto dc = reinterpret_cast<HDC>(wp);
-        if (child == page->details || child == page->status || child == page->apiPath || child == page->apiExecutable) {
+        // 详情正文已交给共享详情宿主，它的颜色由宿主面板处理；这里只处理留在页面上的只读编辑框。
+        if (child == page->status || child == page->apiPath || child == page->apiExecutable) {
             ::SetTextColor(dc, theme.textColor);
             ::SetBkColor(dc, theme.panelColor);
             return reinterpret_cast<LRESULT>(theme.panelBrush());
@@ -6041,9 +4614,9 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         if (action == MonitorEventAction::Details)
         {
-            // 详情统一显示在本页详情区（不再另开窗口）：选中该行并把焦点交给详情。
+            // 详情统一显示在本页详情区（不再另开窗口）：选中该行，展开共享详情区并把焦点交给详情。
             SelectRecord(*page, *index);
-            ::SetFocus(page->details);
+            ShowEventDetails(*page);
             return 0;
         }
         if (action == MonitorEventAction::ShowRule)
@@ -6145,16 +4718,11 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             CancelRead(*page);
             return 0;
         }
-        if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == kRelationshipFit)
-        {
-            page->relationshipCanvas.Fit();
-            return 0;
-        }
-        if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == kRelationshipActualSize)
-        {
-            page->relationshipCanvas.ActualSize();
-            return 0;
-        }
+        // 筛选区、视图入口、关系图与详情区的命令由各自文件处理。
+        if (HandleEventFilterCommand(*page, wp)) return 0;
+        if (HandleViewSwitchCommand(*page, wp)) return 0;
+        if (HandleRelationCommand(*page, wp)) return 0;
+        if (HandleEventDetailCommand(*page, wp)) return 0;
         if (LOWORD(wp) >= kStartPe && LOWORD(wp) <= kStartThread && HIWORD(wp) == BN_CLICKED && !page->preparingTarget)
         {
             constexpr std::array<int, 5> sources{3, 2, 4, 5, 6}; // 五个单选映射原来源，不复用隐藏JSONL/合作入口。
@@ -6191,57 +4759,17 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        if ((LOWORD(wp) == kPrepareExecutionAddress || LOWORD(wp) == kPrepareExecutionRange) &&
-            HIWORD(wp) == BN_CLICKED && !page->retiring && !page->liveView)
-        {
-            const auto* history = page->transferTree.History(); // 点击时冻结当前树来源，不使用残留旧详情。
-            const auto* candidate = page->transferTree.Execution(); // 一致性候选和独立历史共用同一转换。
-            const auto* source = history ? &history->sourceDocument : candidate ? &candidate->sourceDocument : nullptr;
-            const auto draft = source ? Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source,
-                LOWORD(wp) == kPrepareExecutionRange) : std::nullopt;
-            bool prepared = false;
-            if (draft && page->workspace)
-            {
-                // 断点页签（ID 3）含义不变，通过导航常量取页面。
-                const HWND pane = BehaviorAnalysisTabPage(page->hwnd, kBehaviorAnalysisTabBreakpoints, true);
-                prepared = PrepareDataWatchEvidenceDraft(ProjectBreakpointEditor(pane), *draft);
-                if (prepared) ActivateBehaviorAnalysisTab(page->hwnd, kBehaviorAnalysisTabBreakpoints);
-            }
-            if (draft && !prepared)
-            {
-                ReportResult(*page, Ui::MessageLevel::Warning,
-                    L"断点页没有接收这条断点：断点页可能正在编辑另一条断点，请先保存或取消后重试。");
-            }
-            return 0;
-        }
         if (HIWORD(wp) == BN_CLICKED && !page->retiring) {
             switch (LOWORD(wp)) {
-            case kNetworkExportPcap:
-            case kNetworkExportJson:
-            {
-                const auto sample = NetworkExportSample(*page); // 点击时冻结实际详情对应的原采样。
-                const auto* record = !page->selectedFile && !page->selectedExecution && !page->selectedNativeHistory ?
-                    SelectedRecord(*page) : nullptr; // 保留窗口外原行的精确坐标。
-                if (sample && record)
-                {
-                    ExportNetworkRecord(*page, *sample, *record, LOWORD(wp) == kNetworkExportPcap);
-                }
-                return 0;
-            }
             case kMemoryPayload:
                 if (const auto sample = PayloadSample(*page)) {
-                    if (!ShowArchivedMemoryPayloadWindow(hwnd, *sample)) {
+                    // 选中事件带已知地址时预填地址（和能确定的长度）；没有时沿用不预填的入口（lg1-19）。
+                    const auto prefill = SelectedEventPayloadPrefill(*page);
+                    const bool opened = prefill ? ShowArchivedMemoryPayloadWindow(hwnd, *sample, *prefill) :
+                        ShowArchivedMemoryPayloadWindow(hwnd, *sample);
+                    if (!opened) {
                         ReportResult(*page, Ui::MessageLevel::Error, L"无法打开内存载荷窗口，请重试。");
                     }
-                }
-                return 0;
-            case kMonitorFilters:
-                Monitor::ShowMonitorFilterWindow(hwnd);
-                return 0;
-            case kSwitchView:
-                if (!page->catalogBusy) {
-                    if (page->liveView && ApiMode(*page) && HasCurrentApiSession(*page)) ReplayLiveApi(*page);
-                    else ToggleView(*page);
                 }
                 return 0;
             case kLiveApi:
@@ -6318,28 +4846,6 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) == kSampleChoice && (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_CLOSEUP)) {
             PreviewSelectedSample(*page);
         }
-        if (LOWORD(wp) == kEvidenceFamily || LOWORD(wp) == kEvidenceRecord) {
-            const auto combo = reinterpret_cast<HWND>(lp);
-            const auto notice = HIWORD(wp);
-            const bool tracking = page->evidenceDropdown && page->evidenceDropdown->control == combo;
-            if (notice == CBN_DROPDOWN && !page->applyingProjection && !page->retiring) {
-                page->evidenceDropdown = EvidenceDropdown{combo, ::SendMessageW(combo, CB_GETCURSEL, 0, 0)};
-            }
-            if (notice == CBN_SELENDCANCEL && tracking) page->evidenceDropdown->canceled = true;
-            const bool closing = notice == CBN_CLOSEUP && tracking;
-            const bool canCommit = !page->applyingProjection && !page->retiring;
-            if (closing && (page->evidenceDropdown->canceled || !canCommit)) {
-                RestoreEvidenceDropdownSelection(*page);
-            } else if (canCommit && (closing || (notice == CBN_SELCHANGE && !tracking &&
-                !::SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)))) {
-                if (closing) page->evidenceDropdown.reset();
-                if (LOWORD(wp) == kEvidenceFamily) SetEvidenceFamilyChoice(*page);
-                else if (const auto* archive = BrowsableArchive(*page)) SetEvidenceRecordChoice(*page, *archive);
-            }
-            if (notice == CBN_CLOSEUP) ResumeArchiveRead(*page);
-            return 0;
-        }
-        if (LOWORD(wp) == kLocateEvidence && HIWORD(wp) == BN_CLICKED) LocateEvidence(*page);
         if (LOWORD(wp) == kReplaySample && HIWORD(wp) == BN_CLICKED) ReplaySelectedSample(*page);
         if (LOWORD(wp) == kCancelChoice && HIWORD(wp) == BN_CLICKED && !page->catalogBusy) {
             ::SendMessageW(page->sampleChoice, CB_SETCURSEL, static_cast<WPARAM>(-1), 0);
@@ -6348,48 +4854,11 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             page->requestStatus = L"已取消选择采样。";
             UpdateStatus(*page);
         }
-        if ((LOWORD(wp) == kEtwOnly || LOWORD(wp) == kApiOnly || LOWORD(wp) == kNetworkOnly) && HIWORD(wp) == BN_CLICKED) {
-            ApplyFilter(*page);
-        }
-        if (LOWORD(wp) == kFilter && HIWORD(wp) == EN_CHANGE && page->status && !page->applyingProjection) ApplyFilter(*page);
         return 0;
     case WM_NOTIFY: {
         const auto& notice = *reinterpret_cast<const NMHDR*>(lp);
-        if (notice.idFrom == kTransferCandidates) {
-            if (notice.code == TVN_SELCHANGEDW)
-            {
-                page->relationshipCanvas.SelectionChanged(); // 选择由原树拥有，画布只更新同一节点强调。
-                if (!page->applyingProjection)
-                {
-                    QuerySelectedThread(*page); // 仅明确选择请求核验，程序恢复原树选择不查询或重新绑定owner。
-                    UpdateLiveControls(*page);
-                }
-                const auto* history = page->transferTree.History(); // 新旧树切换也立即清除原草稿动作资格。
-                const auto* candidate = page->transferTree.Execution();
-                const auto* source = history ? &history->sourceDocument : candidate ? &candidate->sourceDocument : nullptr;
-                ::EnableWindow(page->prepareExecutionAddress, !page->retiring && source &&
-                    Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, false).has_value());
-                ::EnableWindow(page->prepareExecutionRange, !page->retiring && source &&
-                    Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, true).has_value());
-            }
-            if (notice.code == TVN_SELCHANGEDW && !page->applyingProjection &&
-                (SelectedBehaviorRecord(*page) || page->transferTree.Activate() || page->transferTree.File() ||
-                    page->transferTree.Execution() || page->transferTree.History()))
-            {
-                LocateTransferCandidate(*page, false); // 行为和原生叶随选择更新只读详情，不发起 I/O。
-            }
-            if (notice.code == NM_DBLCLK || (notice.code == TVN_KEYDOWN &&
-                reinterpret_cast<const NMTVKEYDOWN*>(lp)->wVKey == VK_RETURN)) {
-                if (SelectedBehaviorRecord(*page) || page->transferTree.Activate() || page->transferTree.File() ||
-                    page->transferTree.Execution() || page->transferTree.History()) {
-                    LocateTransferCandidate(*page, true);
-                } else if (notice.code == TVN_KEYDOWN) {
-                    const auto node = TreeView_GetSelection(page->transferTree.hwnd()); // Enter 只切换分组展开。
-                    TreeView_Expand(page->transferTree.hwnd(), node, TVE_TOGGLE);
-                }
-                return 0;
-            }
-        }
+        // 关系树（关系图的数据模型）的选择、双击与回车通知。
+        if (HandleRelationNotify(*page, notice, lp)) return 0;
         LRESULT result = 0;
         if (DrawMonitorEventRow(*page, notice, result)) return result;
         if (page->list.handleNotify(notice, result)) return result;
@@ -6403,9 +4872,9 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 const auto index = EventRecordIndex(*page, page->list.visibleIndexes()[static_cast<std::size_t>(position)]);
                 if (index)
                 {
-                    // 详情统一显示在本页详情区：双击/回车选中该行并把焦点交给详情（lg1-27）。
+                    // 详情统一显示在本页详情区：双击/回车选中该行，展开共享详情区并把焦点交给详情（lg1-27）。
                     SelectRecord(*page, *index);
-                    ::SetFocus(page->details);
+                    ShowEventDetails(*page);
                 }
             }
             return 0;
@@ -6431,8 +4900,9 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         break;
     case WM_SHOWWINDOW:
         NotifyLightNativeToolbarPage(hwnd, wp != 0); // 只同步浮栏显隐，不改变采集与归档生命周期。
-        if (!wp && page->evidenceDropdown) CancelEvidenceDropdown(*page);
-        else ResumeArchiveRead(*page);
+        SetEventDetailsPageVisible(*page, wp != 0); // 详情放在独立窗口时随页面显示或隐藏。
+        // WM_SHOWWINDOW 在真正变为可见之前到达，灰显原因提示要等显示完成后再按控件位置登记。
+        if (wp) ::PostMessageW(hwnd, kRefreshReasonTips, 0, 0);
         if (wp && page->status)
         {
             ApplyFilter(*page);
@@ -6451,7 +4921,7 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         CloseTargetPopup(*page);
         CloseObjectDump(*page);
         if (page->readCanceled) page->readCanceled->store(true, std::memory_order_release);
-        CancelEvidenceDropdown(*page);
+        SetEventDetailsPageVisible(*page, false); // 退出期间收起详情的独立窗口。
         page->liveStopRequested = true;
         page->live.BeginRetirement();
         if (page->liveStatus.active) RefreshLive(*page);
@@ -6462,16 +4932,10 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         page->retiring = false;
         Monitor::NotifyMonitorFilterWindow(hwnd, message);
         page->live.CancelRetirement();
+        SetEventDetailsPageVisible(*page, ::IsWindowVisible(hwnd) != FALSE);
         if (page->status) RefreshLive(*page);
         return 0;
     case kComplete:
-        if (::IsWindowVisible(page->evidenceFamily) &&
-            (::SendMessageW(page->evidenceFamily, CB_GETDROPPEDSTATE, 0, 0) ||
-                ::SendMessageW(page->evidenceRecord, CB_GETDROPPEDSTATE, 0, 0))) {
-            // 完成值仍由单个异步槽持有，旧归档与展开的关系行保持一致。
-            if (!page->deferredRead || page->deferredRead->first <= wp) page->deferredRead.emplace(wp, lp);
-            return 0;
-        }
         page->task->consume(hwnd, wp, lp);
         UpdateStatus(*page); // 完成槽已释放后立即恢复翻页资格。
         RefreshCommittedApiPrefix(*page);
@@ -6480,6 +4944,8 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         CloseTargetPopup(*page);
         CloseObjectDump(*page);
+        DestroyEventDetails(*page); // 先退共享详情宿主（归还正文、关闭独立窗口），再让页面销毁子控件。
+        DestroyActionReasons(*page); // 灰显原因提示窗口按顶层窗口归属，不随页面自动销毁。
         if (page->targetSource) {
             page->targetSource->submit = {};
             page->targetSource->readExecution = {};
@@ -6510,7 +4976,12 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return ::DefWindowProcW(hwnd, message, wp, lp);
 }
 
-} // namespace
+} // namespace Ksword::Features::BehaviorAnalysis::AnalysisPage
+
+namespace Ksword::Features::BehaviorAnalysis {
+
+// 对外入口（BehaviorAnalysisPage.h）使用 AnalysisPage 里的页面状态与流程函数。
+using namespace AnalysisPage;
 
 HWND CreateBehaviorAnalysisExecutionWorkspace(HWND parent, const RECT& bounds) {
     return CreateBehaviorAnalysisControlWorkspace(parent, bounds);
