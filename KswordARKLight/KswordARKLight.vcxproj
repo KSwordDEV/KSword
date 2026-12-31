@@ -228,6 +228,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionSite.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeExplicitMemorySite.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPage.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageContent.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageCow.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeMappingAdmissionLedger.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteInstruction.cpp" />
@@ -340,6 +341,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartCorrelationReplay.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartDriver.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSource.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadGate.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSourceArchive.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadObservationRead.cpp" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadObservation.h" />
@@ -747,6 +749,7 @@
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ApiTransferAgentCapture.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ApiExplicitTargets.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSource.h" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadGate.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ThreadControl.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ApiTargetAdmission.h" />
     <ClInclude Include="..\shared\ApiTransferHandoffProtocol.h" />

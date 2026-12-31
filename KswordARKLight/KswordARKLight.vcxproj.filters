@@ -335,6 +335,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionSite.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeExplicitMemorySite.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPage.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageContent.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageCow.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeMappingAdmissionLedger.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteInstruction.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
@@ -431,6 +432,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartCorrelationReplay.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartDriver.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSource.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadGate.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSourceArchive.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadObservationRead.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadObservation.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
@@ -1005,6 +1007,7 @@
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ApiTransferAgentCapture.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ApiExplicitTargets.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSource.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\KernelThreadGate.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ThreadControl.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ApiTargetAdmission.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\shared\ApiTransferHandoffProtocol.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>

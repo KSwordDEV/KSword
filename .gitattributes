@@ -63,6 +63,7 @@ docs/next/paper-data/20260916-followup/** -text -whitespace
 *.svg -text
 third_party/** -text
 third_party/x64dbg_abi/** whitespace=cr-at-eol
+third_party/zlib/** whitespace=cr-at-eol
 Ksword5.1/Ksword5.1/include/ads/** -text whitespace=cr-at-eol,-blank-at-eol
 KswordSetup/fltk/** -text
 
