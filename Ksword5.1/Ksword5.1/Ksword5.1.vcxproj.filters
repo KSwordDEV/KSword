@@ -5605,6 +5605,7 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="NetworkDock\HttpsRootTrustRow.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NetworkDock\NetworkQosProgramTarget.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\VerdictTableSupport.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5638,6 +5639,7 @@
     <ClInclude Include="ProcessDock\ProcessDockVerdictPages.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ProcessDock\ProcessScannerEntry.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\DetailCardPane.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5902,6 +5904,7 @@
     <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="StartupDock\StartupDock.SelectionActions.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\FeatureNavigatorPersistence.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6025,6 +6028,8 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="NetworkDock\HttpsRootTrustRow.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NetworkDock\NetworkQosProgramTarget.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NetworkDock\NetworkQosPage.Prefill.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\VerdictTableSupport.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6079,6 +6084,7 @@
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessScannerEntry.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\DetailCardPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

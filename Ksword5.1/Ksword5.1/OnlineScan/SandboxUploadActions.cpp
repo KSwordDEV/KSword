@@ -202,13 +202,13 @@ namespace
 
     // defaultSourceText 作用：
     // - 生成统一的兜底来源文本；
-    // - 避免结果窗口出现空来源。
+    // - 避免结果窗口出现空来源；兜底文字只写“右键菜单”，不写“上传”（多数 VT 查询只发送哈希）。
     // 入参 sourceText：调用方来源文本。
     // 返回：非空来源文本。
     QString defaultSourceText(const QString& sourceText)
     {
         const QString trimmedText = sourceText.trimmed();
-        return trimmedText.isEmpty() ? QStringLiteral("右键上传到沙箱") : trimmedText;
+        return trimmedText.isEmpty() ? QStringLiteral("右键菜单") : trimmedText;
     }
 }
 
@@ -222,8 +222,10 @@ QAction* ks::online_scan::addVirusTotalSandboxMenu(
         return nullptr;
     }
 
-    // 菜单结构固定为“上传到沙箱 -> VT-*”，ThreatBook 本轮不显示。
-    QMenu* sandboxMenu = menu->addMenu(sandboxUploadIcon(), QStringLiteral("上传到沙箱"));
+    // 菜单结构固定为“VirusTotal -> VT-*”，ThreatBook 本轮不显示。
+    // 子菜单标题只写服务名：五项里有三项只发送文件哈希，标题写“上传”会让不想外传样本的用户不敢点。
+    // 调用方通过返回动作的 parent() 找到这个子菜单，没有按标题字符串查找，改名不影响调用方。
+    QMenu* sandboxMenu = menu->addMenu(sandboxUploadIcon(), QStringLiteral("VirusTotal"));
     const auto addVirusTotalAction =
         [sandboxMenu, menu, parentWidget, &resolver](
             const QString& actionText,
@@ -237,9 +239,10 @@ QAction* ks::online_scan::addVirusTotalSandboxMenu(
                     // 返回：无。
                     if (!resolver)
                     {
+                        // 弹窗标题与子菜单标题一致，写服务名而不写“上传”。
                         showErrorDialog(
                             parentWidget,
-                            QStringLiteral("上传到沙箱"),
+                            QStringLiteral("VirusTotal"),
                             QStringLiteral("当前入口没有提供文件路径解析器。"));
                         return;
                     }
@@ -249,7 +252,7 @@ QAction* ks::online_scan::addVirusTotalSandboxMenu(
                     {
                         showErrorDialog(
                             parentWidget,
-                            QStringLiteral("上传到沙箱 - %1").arg(actionText),
+                            QStringLiteral("VirusTotal - %1").arg(actionText),
                             target.errorText.trimmed().isEmpty()
                                 ? QStringLiteral("未解析到可上传文件路径。若来源是 PID，进程可能已退出，或当前权限不足。")
                                 : target.errorText.trimmed());
@@ -260,12 +263,18 @@ QAction* ks::online_scan::addVirusTotalSandboxMenu(
             return action;
         };
 
-    // 只有浅分析（以及包含它的全部 API）会上传完整文件，菜单名直接标出来；其余三项只发送哈希。
+    // 第一组：只发送文件哈希的三项排在最前，文字直接写明“只发送哈希”，
+    // 不想外传样本的用户可以放心使用；实际行为由 VirusTotalOnlineScan 决定，这里只改文字和顺序。
+    addVirusTotalAction(QStringLiteral("VT-文件画像（只发送哈希）"), VirusTotalOnlineScan::VtApiKind::FileProfile);
+    addVirusTotalAction(QStringLiteral("VT-IOC（只发送哈希）"), VirusTotalOnlineScan::VtApiKind::Ioc);
+    addVirusTotalAction(QStringLiteral("VT-沙箱（只发送哈希）"), VirusTotalOnlineScan::VtApiKind::Sandbox);
+
+    // 第二组：会上传完整文件的两项放在分隔线后面，文字写明“上传文件”；
+    // 上传前的同意确认仍在 VirusTotalOnlineScan 内部弹出，确认框原文提到的“VT-浅分析”与菜单名保持一致。
+    sandboxMenu->addSeparator();
+    // shallowAction：浅分析动作，仍作为返回值交给调用方（调用方按它启用/禁用或比对点中的动作），与改序前同一个动作。
     QAction* shallowAction = addVirusTotalAction(QStringLiteral("VT-浅分析（上传文件）"), VirusTotalOnlineScan::VtApiKind::ShallowAnalysis);
-    addVirusTotalAction(QStringLiteral("VT-文件画像"), VirusTotalOnlineScan::VtApiKind::FileProfile);
-    addVirusTotalAction(QStringLiteral("VT-IOC"), VirusTotalOnlineScan::VtApiKind::Ioc);
-    addVirusTotalAction(QStringLiteral("VT-沙箱"), VirusTotalOnlineScan::VtApiKind::Sandbox);
-    addVirusTotalAction(QStringLiteral("VT-全部API（含上传）"), VirusTotalOnlineScan::VtApiKind::AllApis);
+    addVirusTotalAction(QStringLiteral("VT-全部API（含上传文件）"), VirusTotalOnlineScan::VtApiKind::AllApis);
     return shallowAction;
 }
 
@@ -289,7 +298,7 @@ void ks::online_scan::uploadFileToVirusTotal(
     {
         showErrorDialog(
             parentWidget,
-            QStringLiteral("上传到沙箱 - VT"),
+            QStringLiteral("VirusTotal"),
             fileErrorText);
         return;
     }
@@ -310,7 +319,7 @@ void ks::online_scan::uploadProcessImageByPid(
     {
         showErrorDialog(
             parentWidget,
-            QStringLiteral("上传到沙箱 - VT"),
+            QStringLiteral("VirusTotal"),
             QStringLiteral("PID 无效，无法解析进程镜像路径。"));
         return;
     }
@@ -320,14 +329,14 @@ void ks::online_scan::uploadProcessImageByPid(
     {
         showErrorDialog(
             parentWidget,
-            QStringLiteral("上传到沙箱 - VT"),
+            QStringLiteral("VirusTotal"),
             QStringLiteral("无法解析 PID=%1 的进程镜像路径。进程可能已退出，或当前权限不足。").arg(pid));
         return;
     }
 
     // resolvedSourceText 作用：
     // - 调用方传入来源说明时原样使用；
-    // - 来源为空时明确写入 PID，避免结果窗口只显示通用“右键上传到沙箱”。
+    // - 来源为空时明确写入 PID，避免结果窗口只显示通用“右键菜单”。
     const QString resolvedSourceText = sourceText.trimmed().isEmpty()
         ? QStringLiteral("PID=%1").arg(pid)
         : sourceText.trimmed();

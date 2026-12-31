@@ -840,6 +840,13 @@ void NetworkDock::initializeNetworkAuditTab()
                 << localPort
                 << eol;
         });
+
+        // “为此程序限速”同样只在完整网络 Dock 中提供：切到 QoS 管理页并把程序路径填进新建草稿，
+        // 用户填好上限并点击“保存策略”后才写入系统；进程详情里嵌入的网络页不注入，菜单随之隐藏该项。
+        m_networkAuditPage->setProgramQosHandler([this](const QString& imagePath)
+        {
+            openQosDraftForProgram(imagePath);
+        });
     }
 }
 

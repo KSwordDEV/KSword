@@ -1,5 +1,6 @@
 #include "NetworkDock.NavigationData.h"
 #include "NetworkAuditPage.h"
+#include "NetworkQosProgramTarget.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/TableInteractionSupport.h"
@@ -1094,6 +1095,12 @@ void NetworkAuditPage::setPortDiagnosisHandler(PortDiagnosisHandler handler)
 {
     // 只保存回调；菜单每次弹出时按是否为空决定显示“诊断此端口”。
     m_portDiagnosisHandler = std::move(handler);
+}
+
+void NetworkAuditPage::setProgramQosHandler(ProgramQosHandler handler)
+{
+    // 只保存回调；菜单每次弹出时按是否为空决定显示“为此程序限速”。
+    m_programQosHandler = std::move(handler);
 }
 
 void NetworkAuditPage::initializeUi()
@@ -3747,6 +3754,22 @@ void NetworkAuditPage::showCrossViewContextMenu(
         : ks::i18n::sourceText(QStringLiteral("此行没有可用的本地端口")));
     menu.setToolTipsVisible(true);
 
+    // ---- 为此程序限速：按本行 PID 冻结程序路径，只切到 QoS 管理页预填，用户确认保存后才写入系统 ----
+    // programQosTarget：弹菜单前冻结的目标；没有注入回调（进程详情宿主）时不读取进程，菜单项也隐藏。
+    ks::network_ui::NetworkQosProgramTarget programQosTarget;
+    if (m_programQosHandler)
+    {
+        // selectedProcessName：本行记录的进程名（第 1 列），用来发现 PID 已被其他程序复用。
+        const QString selectedProcessName = validRow
+            ? tableWidget->model()->index(selectedRow, 1).data().toString()
+            : QString();
+        programQosTarget = ks::network_ui::ResolveNetworkQosProgramTarget(
+            hasProcess ? static_cast<std::uint32_t>(selectedProcessId) : 0U,
+            selectedProcessName);
+    }
+    QAction* const programQosAction = ks::network_ui::AddNetworkQosProgramAction(&menu, programQosTarget);
+    programQosAction->setVisible(static_cast<bool>(m_programQosHandler));
+
     QAction* uploadVirusTotalAction = ks::online_scan::addVirusTotalSandboxMenu(
         &menu,
         this,
@@ -3814,6 +3837,11 @@ void NetworkAuditPage::showCrossViewContextMenu(
     {
         // 使用弹菜单前冻结的端口与表类型；回调只切页预填，不启动诊断。
         m_portDiagnosisHandler(diagnosisLocalPort, isTcpTable);
+    }
+    else if (selectedAction == programQosAction && programQosTarget.available() && m_programQosHandler)
+    {
+        // 使用弹菜单前冻结的程序路径；回调只切页预填新建草稿，不保存策略。
+        m_programQosHandler(programQosTarget.imagePath);
     }
     else if (selectedAction == uploadVirusTotalAction)
     {

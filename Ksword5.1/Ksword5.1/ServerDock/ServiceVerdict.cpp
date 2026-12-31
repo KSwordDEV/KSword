@@ -132,7 +132,7 @@ namespace ks::service_ui
                     "正常服务很少在失败时运行脚本或命令行。到右侧“恢复”页核对这条命令；不认识时可以在那里改掉。"));
             case ServiceVerdictKind::SignatureUntrusted:
                 return ks::i18n::sourceText(QStringLiteral(
-                    "核对文件来源和发布者；不认识时右键“上传到沙箱”或“在文件页定位 BinaryPath”查看。"));
+                    "核对文件来源和发布者；不认识时右键“VirusTotal”查询哈希，或“在文件页定位 BinaryPath”查看。"));
             default:
                 return QString();
             }
@@ -345,7 +345,7 @@ namespace ks::service_ui
             guidance.why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1"))
                 .arg(imagePathText);
             guidance.advice = ks::i18n::sourceText(QStringLiteral(
-                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“上传到沙箱”或“在文件页定位 BinaryPath”查看。"));
+                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“VirusTotal”查询哈希，或“在文件页定位 BinaryPath”查看。"));
             break;
         case ServiceVerdictKind::Trusted:
         default:

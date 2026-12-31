@@ -47,7 +47,8 @@ namespace ks::ui
             {FeatureGroup::KernelDriver, "driver", "integrity", "驱动完整性", "检查已加载驱动的签名和文件是否被改动", "", kDrv},
             {FeatureGroup::KernelDriver, "driver", "unloaded", "已卸载驱动", "查看系统记录的近期卸载驱动", "", kDrv},
             {FeatureGroup::KernelDriver, "kernel", "audit.callbacks", "回调遍历", "列出驱动登记的系统回调和文件过滤驱动", "callback", kDrv},
-            {FeatureGroup::KernelDriver, "kernel", "audit.intercept", "驱动回调", "管理驱动回调拦截规则，处理询问事件", "", kDrv},
+            // 驱动回调页里还有“文件监控：Oplock / FSCTL”区域和“进程保护”子页，说明与别名都写出来，便于按这些词搜到。
+            {FeatureGroup::KernelDriver, "kernel", "audit.intercept", "驱动回调", "管理拦截规则、处理询问，含 Oplock/FSCTL 文件监控与进程保护", "文件监控|Oplock|FSCTL|进程保护|拦截|回调拦截", kDrv},
             {FeatureGroup::KernelDriver, "kernel", "audit.inline", "Inline Hook", "扫描内核函数开头被改写的跳转", "", kDrv},
             {FeatureGroup::KernelDriver, "kernel", "audit.iat", "IAT/EAT", "检查内核模块导入、导出表的可疑指向", "", kDrv},
             {FeatureGroup::KernelDriver, "kernel", "io.ssdt", "SSDT", "查看系统服务表，找出被改写的条目", "", kDrv},
@@ -61,6 +62,8 @@ namespace ks::ui
             {FeatureGroup::KernelDriver, "kernel", "audit.shadow", "Shadow 比较", "逐条对比服务表当前值与应属模块", "", kDrv},
             // ---- 网络 ----
             {FeatureGroup::Network, "network", "traffic", "流量监控", "实时查看各进程的网络收发与数据包", "", kNone},
+            // QoS 管理页用 Windows QoS 策略按程序限制上行带宽、加优先级标记；用户多半搜“限速”找它。
+            {FeatureGroup::Network, "network", "qos", "QoS 管理", "按程序限制上行带宽，或给流量加优先级标记", "限速|带宽|限流|网速|DSCP|流量优先级", kNone},
             // 页面名是 NIDS，目录里用“入侵检测”这个普通说法，NIDS 留作搜索词。
             {FeatureGroup::Network, "network", "nids", "入侵检测", "按规则检查流量里的可疑攻击行为", "NIDS|IDS|网络攻击", kNone},
             {FeatureGroup::Network, "network", "firewall", "防火墙", "查看防火墙事件，管理放行和拦截规则", "", kNone},
@@ -83,6 +86,8 @@ namespace ks::ui
             {FeatureGroup::FileSystem, "file", "file.tab.recovery", "文件恢复", "扫描并找回 NTFS 磁盘上误删的文件", "", kNone},
             {FeatureGroup::FileSystem, "registry", "registry.editor", "注册表编辑", "浏览和修改注册表键值", "", kNone},
             {FeatureGroup::FileSystem, "registry", "registry.optimization", "系统优化", "按条目调整常用的系统注册表设置", "", kNone},
+            // 杂项里的 Shell 关联管理：实际用途是清理右键菜单、打开方式与网址协议关联，按用户说法给别名。
+            {FeatureGroup::FileSystem, "misc", "misc.shell", "Shell 关联管理", "查看和清理右键菜单、文件打开方式与网址关联", "右键菜单|清理右键|上下文菜单|打开方式|文件关联|协议关联", kNone},
             {FeatureGroup::FileSystem, "privilege", "privilege.tab.accounts", "账号", "查看本机用户账号和所属组", "", kNone},
             // 用户组与指定身份启动：权限 Dock 里的一级页，id 带 workbench 前缀。
             {FeatureGroup::FileSystem, "privilege", "privilege.workbench.tab.groups", "用户组", "查看本地组的成员，添加或移除成员", "本地组|Administrators|组成员", kNone},
@@ -92,6 +97,10 @@ namespace ks::ui
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.device_manager", "设备管理", "查看和管理系统中的硬件设备", "", kNone},
             {FeatureGroup::FileSystem, "misc", "misc.app", "应用控制", "查看 AppLocker、WDAC 等应用控制策略", "", kNone},
             {FeatureGroup::FileSystem, "misc", "misc.clipboard", "剪贴板保护", "按规则拦截程序读取或写入剪贴板", "剪切板|剪贴板拦截", kDrv},
+            // 杂项里的虚拟定位、桌面绘制与插件页：页 id 与 MiscDock.cpp 的 kMiscNavigation 一致。
+            {FeatureGroup::FileSystem, "misc", "misc.location", "虚拟定位", "把指定坐标设为 Windows 的默认位置，可随时清除", "定位|位置|经纬度|坐标|GPS|模拟定位|虚拟位置", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.drawing", "桌面绘制", "在屏幕上叠加准星、圆环等标记图案", "准星|十字准星|屏幕标记|屏幕叠加|桌面标记", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.plugin", "插件", "显示已安装的页签插件，没有时可打开插件管理", "页签插件|扩展|plugin", kNone},
             {FeatureGroup::FileSystem, "kernel", "misc.vbs", "VBS/HVCI", "查看内存完整性等保护是否真正在运行", "", kDrv},
             {FeatureGroup::FileSystem, "kernel", "misc.integrity", "代码完整性", "比对模块代码与磁盘文件，找出被改写处", "", kDrv},
             {FeatureGroup::FileSystem, "misc", "misc.boot", "引导", "查看和修改系统启动配置（BCD）", "BCD", kRisk},
@@ -108,6 +117,8 @@ namespace ks::ui
             // 性能监控在硬件 Dock，按用途归到监控组。
             {FeatureGroup::Monitor, "hardware", "hardware.tab.utilization", "性能监控", "实时查看处理器、内存、磁盘和网络占用", "任务管理器|CPU|GPU|占用率", kNone},
             {FeatureGroup::Monitor, "monitor", "process-trace", "进程定向", "盯住指定进程，记录它的关键行为", "", kNone},
+            // 声音来源在杂项 Dock，按用途归到监控组；用户多半问“哪个程序在响”。
+            {FeatureGroup::Monitor, "misc", "misc.sound", "声音来源", "查看哪个程序正在发出声音，保留最近发声记录", "声音|音频|哪个程序在响|谁在发声|发声程序", kNone},
             {FeatureGroup::Monitor, "monitor", "kernel-callback", "内核回调", "借助驱动实时记录进程、线程等事件", "", kDrv},
             // 直接内核调用页用 ETW 采集系统调用，不依赖驱动。
             {FeatureGroup::Monitor, "monitor", "direct-kernel-call", "直接内核调用", "找出不经系统接口直接发起的系统调用", "syscall|系统调用", kNone},
@@ -122,7 +133,8 @@ namespace ks::ui
             {FeatureGroup::Monitor, "monitor", "monitor.behavior_analysis.execution_group", "执行组", "在多个进程的指定位置同时下断点并统一控制", "行为分析|多进程断点", kNone},
             {FeatureGroup::Monitor, "monitor", "monitor.behavior_analysis.network_traffic", "网络流量", "抓取或回放行为分析目标的网络报文", "行为分析|抓包|报文", kNone},
             {FeatureGroup::Monitor, "monitor", "monitor.behavior_analysis.rules", "行为规则", "管理判定规则，并用规则重新检查已保存的采样", "行为分析|规则回放|规则命中|规则试验|Sigma|YARA|来源规则|恢复默认规则", kNone},
-            {FeatureGroup::Monitor, "misc", "misc.scanner", "扫描器", "按规则扫描文件或进程中的特征", "", kNone},
+            // 扫描器实际是 PE/ELF/Mach-O/ISO 结构解析、攻击痕迹检查与等长字节编辑三页，不扫进程、没有用户规则。
+            {FeatureGroup::Monitor, "misc", "misc.scanner", "扫描器", "解析 PE、ELF 等文件的结构，检查攻击痕迹，按原长度改写字节", "PE|导入表|导出表|节表|区段|ELF|Mach-O|ISO|文件结构|改字节|十六进制|二进制补丁", kNone},
             {FeatureGroup::Monitor, "misc", "misc.minidump", "转储分析", "打开内存转储文件，查看崩溃现场", "dump", kNone},
             {FeatureGroup::Monitor, "memory", "search", "内存搜索", "在进程内存中搜索数值或文本", "", kNone},
             {FeatureGroup::Monitor, "memory", "workbench", "内存工作台", "以十六进制和反汇编方式查看、修改内存", "", kNone},

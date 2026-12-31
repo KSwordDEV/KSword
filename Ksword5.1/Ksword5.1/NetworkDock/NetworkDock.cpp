@@ -440,6 +440,19 @@ ks::ui::PageNavigationCatalog NetworkDock::navigationCatalog(const NetworkDock* 
         page.parentId = QString::fromLatin1(definition.parent);
         page.title = network_navigation_detail::Title(definition);
         page.searchTexts = {QString::fromWCharArray(definition.sourceTitle), page.id};
+        // 旧的“进程限速”页已隐藏，限速统一在 QoS 页：搜“限速 / 带宽”等常用说法也要能找到它。
+        // 中文别名始终参与匹配，英文界面再追加翻译后的别名。
+        if (page.id == QLatin1StringView("qos"))
+        {
+            // qosAliasSource：中文别名原文，用“|”分隔；qosAliasDisplay：按当前语言翻译后的别名。
+            const QString qosAliasSource = QStringLiteral("限速|带宽|限流|网速");
+            const QString qosAliasDisplay = ks::i18n::sourceText(qosAliasSource);
+            page.searchTexts += qosAliasSource.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+            if (qosAliasDisplay != qosAliasSource)
+            {
+                page.searchTexts += qosAliasDisplay.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+            }
+        }
         page.visible = definition.exposed;
         if (existing != nullptr)
         {

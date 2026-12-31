@@ -434,6 +434,8 @@ void StartupDock::initializeConnections()
         {
             copySelectedRow(currentCategory(), currentCategoryTable());
         });
+    // 启用 / 禁用 / 删除所选：点击走右键菜单同一套处理函数，选中变化时刷新灰显与说明。
+    connectSelectionActionButtons();
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&)
         {
             scheduleFilterRefresh();
@@ -1241,6 +1243,8 @@ void StartupDock::scheduleFilterRefresh()
     if (m_copyButton) m_copyButton->setEnabled(false);
     if (auto* table = currentCategoryTable()) table->setEnabled(false);
     else if (m_registryTree) m_registryTree->setEnabled(false);
+    // 筛选重投影期间所选条目会变：启用 / 禁用 / 删除所选同步灰显。
+    refreshSelectionActionButtons();
 }
 
 void StartupDock::applyFilterAndRefresh()
@@ -1260,6 +1264,8 @@ void StartupDock::reportUnknownStartupAction()
     m_startupActionInProgress.store(false);
     m_actionReceiptTitle.clear();
     m_actionReceiptTargets.clear();
+    // 操作已结束（回执缺失）：工具栏所选动作恢复可用判断。
+    refreshSelectionActionButtons();
     const QPointer<StartupDock> guarded(this);
     refreshAllStartupEntries();
     if (!guarded) return;
@@ -1280,6 +1286,7 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
     if (m_actionOperation->isInFlight())
     {
         m_startupActionInProgress.store(false);
+        refreshSelectionActionButtons();
         QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("本次启动项操作未提交，请稍后重试。")));
         return;
     }
@@ -1306,6 +1313,8 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
         static_cast<qint64>(request.entries.size()));
     request.progressStrip = progressStrip;
     request.progressRun = progressRun;
+    // 操作已开始（调用方已占用忙碌标记）：工具栏所选动作灰显，悬停说明写明正在执行。
+    refreshSelectionActionButtons();
     const QPointer<ks::ui::InlineProgressStrip> progressGuard(progressStrip);
     const auto ticket = m_actionOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& input) {
@@ -1370,6 +1379,8 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
             m_startupActionInProgress.store(false);
             m_actionReceiptTitle.clear();
             m_actionReceiptTargets.clear();
+            // 操作已结束：工具栏所选动作恢复可用判断（刷新开始后会随列表更新再次灰显）。
+            refreshSelectionActionButtons();
             refreshAllStartupEntries();
             if (!guarded) return true;
             completion(result.known);
@@ -1397,6 +1408,7 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
         // 控制器拒绝提交：结束刚开始的进度行，再提示未提交。
         ks::ui::FinishInlineProgressRun(progressGuard.data(), progressRun);
         m_startupActionInProgress.store(false);
+        refreshSelectionActionButtons();
         QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("本次启动项操作未提交，请稍后重试。")));
     }
 }

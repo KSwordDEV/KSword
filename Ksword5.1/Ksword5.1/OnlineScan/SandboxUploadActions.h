@@ -3,7 +3,7 @@
 // ============================================================
 // SandboxUploadActions.h
 // 作用：
-// - 为各 Dock 右键菜单提供统一的“上传到沙箱 -> VT-*”入口；
+// - 为各 Dock 右键菜单提供统一的“VirusTotal -> VT-*”入口（只发哈希的查询在前，上传文件的在后）；
 // - 调用方只负责把当前行解析成本地文件路径或 PID；
 // - 本文件不保存 API Key，VirusTotalOnlineScan 会继续读取设置中的 virustotal_api_key。
 // ============================================================
@@ -37,13 +37,14 @@ namespace ks::online_scan
     using QFilePathResolver = std::function<SandboxUploadTarget()>;
 
     // addVirusTotalSandboxMenu 作用：
-    // - 在指定菜单中添加“上传到沙箱”子菜单和 5 个 VT 分析子项；
-    // - 子项触发后调用 resolver 解析路径并启动 VirusTotal 上传；
+    // - 在指定菜单中添加“VirusTotal”子菜单和 5 个 VT 分析子项：
+    //   先放只发送哈希的文件画像、IOC、沙箱，分隔线后放会上传文件的浅分析和全部 API；
+    // - 子项触发后调用 resolver 解析路径并启动对应 VT 分析（只有浅分析和全部 API 会上传文件）；
     // - ThreatBook 本轮不添加、不显示灰色项。
     // 入参 menu：目标右键菜单。
     // 入参 parentWidget：错误提示和结果窗口父控件。
     // 入参 resolver：点击 VT 时解析文件路径和来源文本的回调。
-    // 返回：VT QAction 指针；menu 为空时返回 nullptr。
+    // 返回：“VT-浅分析（上传文件）”动作指针，其 parent() 为 VirusTotal 子菜单；menu 为空时返回 nullptr。
     QAction* addVirusTotalSandboxMenu(QMenu* menu, QWidget* parentWidget, QFilePathResolver resolver);
 
     // uploadFileToVirusTotal 作用：

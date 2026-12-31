@@ -43,7 +43,7 @@
 #include "../MainWindow.h"
 #include "../MiscDock/DiskEditor/StorageControllerResearchDialog.h"
 #include "../UI/MainWindowNavigation.h" // ks::ui::RequestOpenFileInScanner：右键“用扫描器分析”的跳转入口
-#include "../OnlineScan/SandboxUploadActions.h" // ks::online_scan::addVirusTotalSandboxMenu：右键“上传到沙箱”
+#include "../OnlineScan/SandboxUploadActions.h" // ks::online_scan::addVirusTotalSandboxMenu：右键“VirusTotal”子菜单
 
 // ============================================================
 // FileDock.cpp
@@ -57,6 +57,7 @@
 #include "../UI/MemoryWorkbench/HexView.h"
 #include "../UI/MemoryWorkbench/SnapshotWorkbenchWidget.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/ThemeAccentIcon.h" // ks::ui::MakeThemeAccentIcon：右键“R0 删除”高风险项按共享 Danger 语义色绘制图标
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -20397,27 +20398,38 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
         QIcon(":/Icon/process_resume.svg"), QStringLiteral("重启后删除（R3·启动时执行）"));
     pendingRebootDeleteAction->setToolTip(
         QStringLiteral("登记 PendingFileRenameOperations，由系统在下次重启早期删除；适合正被占用的目标，需要管理员权限。"));
-    // R0 作为顶层快捷入口，避免强制用户再穿过“删除方式”子菜单；三个动作仍共用
-    // 统一的不可逆确认、后台递归和统计链路。
+    // “R0 删除”子菜单紧跟在“删除方式”（R3 删除）之后，两组删除入口相邻：
+    // - 入口标题写明“删除”，子项统一以“用驱动删除”开头，一眼能看出四项都是删除；
+    // - 四个动作仍共用统一的不可逆确认、后台递归和统计流程，这里只调整文字；
+    // - 悬停释义只写做什么和前提，不写内核接口名。
     QMenu* r0DeleteMenu = menu.addMenu(
-        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("R0"));
+        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("R0 删除"));
     r0DeleteMenu->setToolTipsVisible(true);
+    // r0DeleteMenu->menuAction()：一级菜单里的“R0 删除”入口，悬停时说明这组删除的用途与后果。
+    r0DeleteMenu->menuAction()->setToolTip(QStringLiteral(
+        "用驱动在内核层删除，适合普通方式删不掉的文件或文件夹；删除后无法撤销。"));
     QAction* driverNativeDeleteAction = r0DeleteMenu->addAction(
-        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("驱动（底层方案）"));
+        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("用驱动删除（底层方案）"));
     driverNativeDeleteAction->setToolTip(QStringLiteral(
-        "由 R0 用 ZwCreateFile/ZwSetInformationFile 删除；失败时保留现有的 DispositionEx 兼容重试。"));
+        "由驱动在内核中删除；失败时自动换兼容方式重试。"));
     QAction* driverIrpDeleteAction = r0DeleteMenu->addAction(
-        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("驱动(IRP)"));
+        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("用驱动删除（IRP）"));
     driverIrpDeleteAction->setToolTip(QStringLiteral(
-        "由 R0 构造 IRP_MJ_SET_INFORMATION/FileDispositionInformation 并投递完整文件系统栈；不回退到底层方案。"));
+        "由驱动直接向文件系统发出删除请求；失败时不换其他方式。"));
     QAction* driverPosixDeleteAction = r0DeleteMenu->addAction(
-        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("驱动(POSIX)"));
+        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("用驱动删除（POSIX）"));
     driverPosixDeleteAction->setToolTip(QStringLiteral(
-        "由 R0 使用 FileDispositionInformationEx 的 POSIX unlink 语义；是否可用取决于系统与文件系统，不回退到其它后端。"));
+        "由驱动按 POSIX 方式删除；系统或文件系统不支持时直接失败，不换其他方式。"));
+    // 高风险项单独用分隔线隔开，图标使用共享 Danger 语义色（ErrorColor）的警告图标，
+    // 与进程页“R0 高风险操作”入口同一写法，不手写颜色。
+    r0DeleteMenu->addSeparator();
     QAction* driverIgnoreShareDeleteAction = r0DeleteMenu->addAction(
-        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("驱动(POSIX·忽略共享检查，高风险)"));
+        ks::ui::MakeThemeAccentIcon(
+            QIcon(QStringLiteral(":/Icon/rxpf_keep_modified.svg")),
+            KswordTheme::ErrorColor()),
+        QStringLiteral("用驱动删除（POSIX·忽略共享检查，高风险）"));
     driverIgnoreShareDeleteAction->setToolTip(QStringLiteral(
-        "仅单文件；尝试跳过 I/O 管理器共享检查，文件系统仍可能拒绝。"));
+        "仅限单个文件。跳过其他程序设置的共享限制强行删除，文件系统仍可能拒绝。"));
     QMenu* addOplockMenu = menu.addMenu(QIcon(":/Icon/plus.svg"), QStringLiteral("添加 Oplock（访问计数）"));
     QAction* addOplockLevel1Action = addOplockMenu->addAction(QStringLiteral("Level 1 - 独占读写缓存，别人访问会计数"));
     QAction* addOplockLevel2Action = addOplockMenu->addAction(QStringLiteral("Level 2 - 共享只读缓存，别人写入会计数"));
@@ -20463,7 +20475,7 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     QAction* hexAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("十六进制查看"));
     QAction* peAction = menu.addAction(QIcon(":/Icon/process_list.svg"), QStringLiteral("在PE查看器中打开"));
 
-    // analysisTargetPath：弹菜单前冻结的单个普通文件路径，供“用扫描器分析”和“上传到沙箱”使用；
+    // analysisTargetPath：弹菜单前冻结的单个普通文件路径，供“用扫描器分析”和“VirusTotal”子菜单使用；
     // 目录或多选时为空，这两个入口都不可用（本菜单把不可用项统一隐藏）。
     // 点击后只读这个冻结值，不再读取当前选中行。
     const QString analysisTargetPath = (isSingleSelection && hasAnyFile)
@@ -20475,7 +20487,7 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     QAction* scannerAction = menu.addAction(QIcon(":/Icon/disk_analyze.svg"), QStringLiteral("用扫描器分析"));
     scannerAction->setToolTip(QStringLiteral("在扫描器中填入此文件，点“扫描”开始分析"));
 
-    // 上传到沙箱：复用各页共用的 VirusTotal 入口（上传前的同意确认在入口内部）。
+    // VirusTotal 子菜单：复用各页共用的入口（只发哈希的查询在前，上传文件的在后；上传前的同意确认在入口内部）。
     // 只在单个普通文件时添加；resolver 只返回冻结的路径。
     if (!analysisTargetPath.isEmpty())
     {

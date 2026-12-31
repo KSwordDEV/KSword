@@ -478,7 +478,6 @@ jargon	"流程已完成；请查看驱动回读状态。内层系统运行仍需
 jargon	"状态：CPU 电源设置已写入并回读验证，已更新逻辑处理器 %1 个。"
 jargon	"状态：正在通过 KswordARK 应用并回读校验 CPU 电源设置..."
 jargon	"用户拒绝了后端要求的显式批准"
-jargon	"由 R0 使用 FileDispositionInformationEx 的 POSIX unlink 语义；是否可用取决于系统与文件系统，不回退到其它后端。"
 jargon	"目标地址必须位于已加载内核模块的可执行节。R0 仍无法验证函数原型、调用约定或运行时语义；"
 jargon	"目标地址必须位于已加载内核模块的可执行节。R0 仍无法验证函数原型、调用约定或运行时语义；不兼容的地址可能在该槽下一次被调用时立即使系统崩溃。"
 jargon	"目标模块：%1\nDriverObject：%2\n对象地址：%3\n模块基址：%4\n\n将把以下 5 个通信入口替换为系统拒绝入口：\nCREATE / READ / WRITE / DEVICE_CONTROL / INTERNAL_DEVICE_CONTROL\n\n不会卸载驱动，也不会停止线程、回调、DPC、共享内存通信或已在途 IRP；Cleanup、Close、PnP、Power、SystemControl、Shutdown 和 FastIo 保持不变。该操作仍可能导致应用访问失败、设备异常、系统卡死或蓝屏。\n\n未被第三方改写且仍由本功能持有的入口可通过“恢复 IRP 通信”撤销；冲突槽只报告、不覆盖。是否继续？"

@@ -49,6 +49,7 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../ksword/process/injection_trace_collector.h"
 #include "../OnlineScan/SandboxUploadActions.h"
+#include "ProcessScannerEntry.h" // 右键“用扫描器分析映像”：冻结映像路径、灰显原因与跳转扫描器页。
 #include "../UI/FlatTableModel.h"
 #include "../UI/TableColumnAutoFit.h"
 #include "../Internationalization/LanguageManager.h"
@@ -5703,6 +5704,86 @@ void ProcessDock::initializeTopControls()
     ks::ui::ApplyFlatButtonTheme(m_columnChooserButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
 
+    // 矩形面积视图入口：
+    // - 原先只能在指标列的表头右键里打开，这里在工具栏补一个纯图标按钮，表头右键入口保留；
+    // - 点击后在按钮下方弹出当前显示的指标列，选中哪一列就按那一列的数值占比画矩形面积；
+    // - 只列出正在显示的列：GDI/用户对象、GPU 内存、CPU 核心等指标只在列显示时采集，
+    //   隐藏列打开后面积会全是“不可用”；菜单末尾给出“选择列...”方便先把列加上。
+    QPushButton* const metricAreaButton = new QPushButton(
+        QIcon(QStringLiteral(":/Icon/codeeditor_structured.svg")),
+        QString(),
+        this); // metricAreaButton：工具栏上的矩形面积视图入口（网格图标），父对象为本页。
+    KswordTheme::ApplyCompactIconButtonMetrics(metricAreaButton);
+    metricAreaButton->setToolTip(ks::i18n::sourceText(
+        QStringLiteral("按 CPU、内存等指标的占比，用矩形面积查看进程；点击后选择指标列。")));
+    connect(metricAreaButton, &QPushButton::clicked, this, [this, metricAreaButton]() {
+        if (m_processTable == nullptr)
+        {
+            return;
+        }
+
+        // metricMenu：按钮下方弹出的指标列菜单；显式设置不透明菜单样式，避免浅色模式黑底黑字。
+        QMenu metricMenu(this);
+        metricMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+        metricMenu.setToolTipsVisible(true);
+
+        // 按表头当前的视觉顺序列出正在显示的指标列，菜单顺序与用户看到的列顺序一致。
+        // metricActions：菜单项与对应列逻辑索引的对照，exec 返回后据此找回列。
+        std::vector<std::pair<QAction*, int>> metricActions;
+        const QHeaderView* const headerView = m_processTable->horizontalHeader();
+        for (int visualIndex = 0; headerView != nullptr && visualIndex < headerView->count(); ++visualIndex)
+        {
+            const int logicalColumn = headerView->logicalIndex(visualIndex); // logicalColumn：该视觉位置上的列逻辑索引。
+            if (logicalColumn < 0 || headerView->isSectionHidden(logicalColumn) || !isMetricAreaColumn(logicalColumn))
+            {
+                continue;
+            }
+            const QString columnName = processColumnDisplayName(logicalColumn); // columnName：当前语言下的列名。
+            QAction* const metricAction = metricMenu.addAction(columnName);
+            metricAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("按“%1”的数值占比，用矩形面积查看进程。")).arg(columnName));
+            metricActions.emplace_back(metricAction, logicalColumn);
+        }
+
+        // 没有可用的指标列时保留一条灰显说明，避免弹出一个只有“选择列”的空菜单让人困惑。
+        if (metricActions.empty())
+        {
+            QAction* const emptyHintAction = metricMenu.addAction(ks::i18n::sourceText(
+                QStringLiteral("当前没有显示可按面积查看的指标列")));
+            emptyHintAction->setEnabled(false);
+            emptyHintAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("在“选择列”里显示 CPU、内存等指标列后再打开。")));
+        }
+
+        // “选择列...”复用表头右键同名入口的文字，打开完整的选择列对话框。
+        metricMenu.addSeparator();
+        QAction* const chooserAction = metricMenu.addAction(
+            processContextText("process.columns.menu.open_chooser", QStringLiteral("选择列...")));
+        chooserAction->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("这里只列出正在显示的指标列；要看其它指标，先把它加到列表中。")));
+
+        // 在按钮左下角弹出，选中后按动作找回列并打开（已打开的同列窗口会被置前）。
+        QAction* const selectedAction = metricMenu.exec(
+            metricAreaButton->mapToGlobal(QPoint(0, metricAreaButton->height())));
+        if (selectedAction == nullptr)
+        {
+            return;
+        }
+        if (selectedAction == chooserAction)
+        {
+            showColumnChooserDialog();
+            return;
+        }
+        for (const auto& [metricAction, logicalColumn] : metricActions)
+        {
+            if (selectedAction == metricAction)
+            {
+                openMetricAreaWindow(logicalColumn);
+                return;
+            }
+        }
+    });
+
     // 进程列表设置入口：仅显示齿轮图标，具体选项在独立窗口中即时生效。
     m_processSettingsButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), this);
     KswordTheme::ApplyCompactIconButtonMetrics(m_processSettingsButton);
@@ -5722,7 +5803,7 @@ void ProcessDock::initializeTopControls()
     });
 
     // 显式独立图标动作共用实底和状态前景，避免悬停与主题切换后退回局部旧色。
-    for (QPushButton* action : { m_startButton, m_pauseButton, m_processSettingsButton, m_listDetectionRefreshButton })
+    for (QPushButton* action : { m_startButton, m_pauseButton, m_processSettingsButton, m_listDetectionRefreshButton, metricAreaButton })
     {
         ks::ui::ApplyFlatButtonTheme(action,
             ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
@@ -5730,7 +5811,7 @@ void ProcessDock::initializeTopControls()
 
     // 第一行按功能顺序排列，所有相邻控件统一使用布局的 8px 间距：
     // ① 枚举与视图：决定“列出哪些进程、怎么组织”；
-    // ② 运行控制：开始/暂停/选择列/回调保护；
+    // ② 运行控制：开始/暂停/选择列/矩形面积视图/回调保护；
     // ③ 搜索；
     // ④ 活动记录：由 initializeProcessActivityPanel 插在搜索框之后；
     // ⑤ 齿轮入口与其它控件同间距，剩余空间留在整行尾端。
@@ -5740,6 +5821,8 @@ void ProcessDock::initializeTopControls()
     m_controlLayout->addWidget(m_pauseButton);
     m_controlLayout->addWidget(m_listDetectionRefreshButton);
     m_controlLayout->addWidget(m_columnChooserButton);
+    // 矩形面积视图紧跟“选择列”：两者都按列决定怎么看列表。
+    m_controlLayout->addWidget(metricAreaButton);
     m_controlLayout->addWidget(m_processSearchLineEdit);
     controlContainerLayout->addLayout(m_controlLayout);
     m_processPageLayout->addWidget(controlContainer);
@@ -12755,6 +12838,21 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     QAction* openFolderAction = contextMenu.addAction(
         blueTintedIcon(":/Icon/process_open_folder.svg"),
         processContextText("process.menu.open_folder", QStringLiteral("打开所在目录")));
+    // 用扫描器分析映像：
+    // - 扫描器（PE/ELF 结构解析、攻击路径检测、字节编辑）原先只能从文件页进入，这里放进常用入口；
+    // - 弹菜单时冻结首个所选进程的映像路径；多选、路径为空或文件不存在时灰显，悬停说明原因；
+    // - 图标与文件页“用扫描器分析”、扫描器页签一致；点击后只预填路径，在扫描器里点“扫描”才开始分析。
+    const process_scanner_entry::ScannerMenuTarget scannerTarget =
+        process_scanner_entry::ResolveScannerMenuTarget(
+            contextProcessRecord == nullptr
+                ? QString()
+                : QString::fromStdString(contextProcessRecord->imagePath),
+            static_cast<int>(contextActionTargets.size())); // scannerTarget：本次菜单冻结的扫描目标与灰显原因。
+    QAction* scannerAction = process_scanner_entry::AddScannerMenuAction(
+        &contextMenu,
+        blueTintedIcon(":/Icon/disk_analyze.svg"),
+        scannerTarget,
+        ks::i18n::sourceText(QStringLiteral("在扫描器中填入此进程的映像文件，点“扫描”开始分析"))); // scannerAction：供下方分发比较。
     QMenu* gotoSubMenu = contextMenu.addMenu(
         blueTintedIcon(":/Icon/process_details.svg"),
         QStringLiteral("转到"));
@@ -14389,6 +14487,11 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         else if (selectedAction == setCriticalAction) { executeSetCriticalAction(true); }
         else if (selectedAction == clearCriticalAction) { executeSetCriticalAction(false); }
         else if (selectedAction == openFolderAction) { executeOpenFolderAction(); }
+        else if (selectedAction == scannerAction)
+        {
+            // 只读弹菜单前冻结的映像路径；主窗口排队切到杂项“扫描器”页并预填，不自动扫描。
+            process_scanner_entry::OpenFileInScannerFromMenu(scannerTarget.filePath);
+        }
         else if (selectedAction == openHandleAction) { executeFocusHandleAction(); }
         else if (selectedAction == openMemoryAction) { executeOpenMemoryOperationAction(); }
         else if (selectedAction == openNetworkAction) { executeFocusNetworkAction(); }
