@@ -153,7 +153,8 @@ int main() {
     { const auto result = client.renameRegistryValue(key, L"Probe", L"Other");
       assert(result.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS);
       assert(result.lastStatus == static_cast<long>(0xC0000035UL));
-      assert(result.io.message.find("c0000035") != std::string::npos); ++cases; }
+      assert(result.io.message.find("c0000035") != std::string::npos);
+      assert(result.io.message.find("already exists") != std::string::npos); ++cases; }
     for (const unsigned length : {4097U, 65536U}) {
         reset(); rejected(client.setRegistryValue(key, L"v", REG_BINARY,
             std::vector<std::uint8_t>(length, 0xA5)), ERROR_INSUFFICIENT_BUFFER);

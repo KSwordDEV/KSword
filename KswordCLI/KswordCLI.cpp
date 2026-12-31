@@ -466,7 +466,7 @@ namespace ks::cli::legacy
         { L"registry", L"delete-value", L"KswordCLI.exe registry delete-value --key KEY [--value NAME] [--flags 0xN]", L"Delete one registry value or default value.", L"Required: --key. Optional: --value, --flags. R0 --key requires an NT path: \\Registry\\Machine\\... or \\Registry\\User\\<caller-SID>\\...; obtain the caller SID with whoami /user.", L"" },
         { L"registry", L"create-key", L"KswordCLI.exe registry create-key --key KEY [--flags 0xN]", L"Create one registry key.", L"Required: --key. Optional: --flags. R0 --key requires an NT path: \\Registry\\Machine\\... or \\Registry\\User\\<caller-SID>\\...; obtain the caller SID with whoami /user.", L"" },
         { L"registry", L"delete-key", L"KswordCLI.exe registry delete-key --key KEY [--flags 0xN]", L"Delete one registry key.", L"Required: --key. Optional: --flags. R0 --key requires an NT path: \\Registry\\Machine\\... or \\Registry\\User\\<caller-SID>\\...; obtain the caller SID with whoami /user.", L"" },
-        { L"registry", L"rename-value", L"KswordCLI.exe registry rename-value --key KEY --old-value NAME --new-value NAME [--flags 0xN]", L"Rename one registry value.", L"Required: --key, --old-value, --new-value. Optional: --flags. --new-value must differ from --old-value by more than letter case. R0 --key requires an NT path: \\Registry\\Machine\\... or \\Registry\\User\\<caller-SID>\\...; obtain the caller SID with whoami /user.", L"" },
+        { L"registry", L"rename-value", L"KswordCLI.exe registry rename-value --key KEY --old-value NAME --new-value NAME [--flags 0xN]", L"Rename one registry value.", L"Required: --key, --old-value, --new-value. Optional: --flags. --new-value must differ from --old-value by more than letter case and must not name an existing value. R0 --key requires an NT path: \\Registry\\Machine\\... or \\Registry\\User\\<caller-SID>\\...; obtain the caller SID with whoami /user.", L"" },
         { L"registry", L"rename-key", L"KswordCLI.exe registry rename-key --key KEY --new-name NAME [--flags 0xN]", L"Rename one registry key.", L"Required: --key, --new-name. Optional: --flags. R0 --key requires an NT path: \\Registry\\Machine\\... or \\Registry\\User\\<caller-SID>\\...; obtain the caller SID with whoami /user.", L"" },
         { L"redirect", L"set-rules", L"KswordCLI.exe redirect set-rules --blob PATH", L"Load file/registry redirect rules.", L"Required: --blob.", L"" },
         { L"redirect", L"query-status", L"KswordCLI.exe redirect query-status [--limit N]", L"Query redirect runtime state and rules.", L"Optional: --limit.", L"" },
@@ -6487,6 +6487,11 @@ namespace ks::cli::legacy
             }
             if (!sendFixedRequestResponse(IOCTL_KSWORD_ARK_RENAME_REGISTRY_VALUE, L"IOCTL_KSWORD_ARK_RENAME_REGISTRY_VALUE", request, response, io, GENERIC_READ | GENERIC_WRITE)) return 3;
             printRegistryOperationResponse(response, io.bytesReturned);
+            // 同名已在上面拦住，这里的“已存在”只表示新名称被另一个值占用；退出码由 lastStatus 决定。
+            if (response.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS)
+            {
+                std::wcerr << L"error: a value named by --new-value already exists; nothing was changed\n";
+            }
             return 0;
         }
         if (sub == L"rename-key")

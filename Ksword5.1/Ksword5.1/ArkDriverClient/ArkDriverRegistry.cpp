@@ -499,7 +499,13 @@ namespace ksword::ark
         copyRegistryWideToFixed(request.newValueName, KSWORD_ARK_REGISTRY_VALUE_NAME_CHARS, newValueName);
 
         IoResult ioResult = deviceIoControl(IOCTL_KSWORD_ARK_RENAME_REGISTRY_VALUE, &request, sizeof(request), &response, sizeof(response));
-        return parseRegistryOperationResponse(std::move(ioResult), response, "IOCTL_KSWORD_ARK_RENAME_REGISTRY_VALUE");
+        result = parseRegistryOperationResponse(std::move(ioResult), response, "IOCTL_KSWORD_ARK_RENAME_REGISTRY_VALUE");
+        // 同名已在上面拦住，驱动返回“已存在”只表示新名称被另一个值占用，这里补上文字原因。
+        if (result.io.ok && result.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS)
+        {
+            result.io.message += "; a value with the new name already exists, nothing was changed";
+        }
+        return result;
     }
 
     RegistryOperationResult DriverClient::renameRegistryKey(

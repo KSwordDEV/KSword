@@ -31,6 +31,11 @@ static bool copied;
 LSTATUS WINAPI FixtureOpen(HKEY,LPCWSTR,DWORD,REGSAM,PHKEY key) {*key=reinterpret_cast<HKEY>(123);return ERROR_SUCCESS;}
 LSTATUS WINAPI FixtureClose(HKEY) {return ERROR_SUCCESS;}
 LSTATUS WINAPI FixtureQuery(HKEY,LPCWSTR name,LPDWORD,LPDWORD type,LPBYTE data,LPDWORD bytes) {
+    if(name && _wcsicmp(name,L"denied")==0) return ERROR_ACCESS_DENIED;
+    if(name && _wcsicmp(name,L"taken")==0) {
+        *type=REG_DWORD; if(data) {if(*bytes<4) {*bytes=4;return ERROR_MORE_DATA;}std::memset(data,7,4);}
+        *bytes=4;return ERROR_SUCCESS;
+    }
     if(!name || (_wcsicmp(name,L"old")!=0 && (!copied || _wcsicmp(name,L"new")!=0))) return ERROR_FILE_NOT_FOUND;
     static const BYTE value[]{0,255,34,92}; *type=REG_BINARY;
     if(data) {if(*bytes<sizeof(value)) {*bytes=sizeof(value);return ERROR_MORE_DATA;}std::memcpy(data,value,sizeof(value));}
@@ -41,8 +46,8 @@ LSTATUS WINAPI FixtureDelete(HKEY,LPCWSTR) {++deletes;return ERROR_ACCESS_DENIED
 int wmain(int argc,wchar_t* argv[]) {
     _setmode(_fileno(stdout),_O_U8TEXT);_setmode(_fileno(stderr),_O_U8TEXT);
     ks::cli::registerRegistryMutations();const auto result=ks::cli::dispatchR3(argc,argv).value_or(1);
-    const bool same=std::wcscmp(argv[9],L"OLD")==0;
-    if(same ? writes!=0 || deletes!=0 : writes!=1 || deletes!=1) return 9;
+    const bool untouched=std::wcscmp(argv[9],L"new")!=0;
+    if(untouched ? writes!=0 || deletes!=0 : writes!=1 || deletes!=1) return 9;
     return result;
 }
 '''
@@ -72,7 +77,13 @@ def main():
         assert partial['result']['newPostcheck']['dataHex'] == '00ff225c'
         unchanged = run('OLD', 0)
         assert unchanged['unchanged'] and unchanged['verified'] and unchanged['result']['oldPostcheck']['present']
-        print('R3_REGISTRY_FIXTURE_PASS copy/delete partial failure, same-name no-op, exact bytes')
+        # An occupied or unreadable target must stop the rename before any write or delete.
+        taken = run('TAKEN', 3)
+        assert taken['win32Error'] == 183 and not taken['requestSucceeded'] and not taken['partial']
+        assert taken['result']['oldPostcheck']['present'] and taken['result']['newPostcheck']['dataHex'] == '07070707'
+        denied = run('denied', 3)
+        assert denied['win32Error'] == 5 and not denied['requestSucceeded'] and not denied['partial']
+        print('R3_REGISTRY_FIXTURE_PASS copy/delete partial failure, same-name no-op, occupied/unreadable target refusal, exact bytes')
 
 
 if __name__ == '__main__':
