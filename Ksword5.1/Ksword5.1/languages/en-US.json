@@ -8,6 +8,8 @@
   "text_direction": "ltr",
   "fallback": "zh-CN",
   "translations": {
+    "detail.layout.side.close.tooltip": "Close side details and show them below",
+    "detail.layout.side.reopen.tooltip": "Show details on the right",
     "minidump.status.parse_cancelled": "Parsing stopped. Parse again or choose another file.",
     "menu.feature_tour": "Feature tour",
     "menu.list_page_tour": "List page tour",
@@ -8009,6 +8011,12 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "右侧详情面板状态": "Right-side detail panel state",
+    "关闭、收起或展开右侧详情时": "When you close, collapse or expand the right-side details",
+    "右侧详情面板重新出现": "The right-side detail panel appears again",
+    "已对比内核进程": "Kernel processes compared",
+    "关闭右侧详情，改在下方显示": "Close side details and show them below",
+    "在右侧显示详情": "Show details on the right",
     "ksVerdictTintRefresher": "ksVerdictTintRefresher",
     "部分来源没有完整读取，异常无法比对": "Some sources were not fully read; anomalies cannot be compared",
     "驱动报告了异常的记录": "Records the driver reported as anomalous",

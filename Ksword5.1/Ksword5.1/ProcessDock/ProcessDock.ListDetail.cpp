@@ -9,10 +9,15 @@
 //   签名与发布者、判定及原因 / 建议、启动时间等），不新增查询，界面线程不做耗时工作；
 // - 刷新：表格重建末尾、选中变化与语言切换都经 refreshProcessActionFooter 调用 refreshProcessListDetail；
 //   同一对象（PID + 创建时间）只更新字段值并保留滚动与展开，换对象才重置；多选时显示当前行；
+// - 外观：详情视图安装共享卡片样式（UI/DetailCardPane）——顶部全宽对象摘要（图标、名称与 PID、映像路径、判定），
+//   下面是无描边分组卡片；字段文档不变，搜索、复制、导出仍是完整内容；
+// - 位置：选用自适应详情（DetailLayoutHost::setAdaptiveSidePanel，键 "process.list"）——全局方案为下方折叠、
+//   主窗口未最大化且右侧屏幕放得下时，详情在主窗口右侧外伸出的面板里显示，否则保持下方折叠；
 // - 处置动作仍只在右键菜单里，详情区不放动作按钮。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/DetailCardPane.h"
 #include "../UI/DetailLayoutHost.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/StructuredFieldView.h"
@@ -60,6 +65,17 @@ void ProcessDock::initializeProcessListDetail()
     if (detailHost != nullptr)
     {
         detailHost->setBottomExpandOnRowClick(false);
+
+        // 卡片样式：详情视图原地改成“对象摘要 + 分组卡片”，与属性页同一套外观。
+        // 必须在登记之后安装：安装只替换详情视图内部布局，不改变它在分隔器中的位置，宿主绑定保持有效。
+        // 摘要头初始为空（没有选中对象时隐藏），由 refreshProcessListDetail 按当前行填写。
+        ks::ui::InstallDetailCardPane(m_processListDetailView);
+
+        // 自适应详情：放在卡片安装之后，右侧面板首次显示时据此创建卡片镜像。
+        // 主窗口未最大化、右侧屏幕放得下且用户没有关闭面板时，详情在主窗口右侧外伸出的面板里显示；
+        // 最大化或放不下时仍是下方折叠。面板的收起 / 关闭状态记在设置组 DetailLayout/process.list 下。
+        // 单击行不自动展开的约定在右侧面板里同样成立：面板只显示当前行，单击不改变它的收起状态。
+        detailHost->setAdaptiveSidePanel(QStringLiteral("process.list"));
     }
 
     // 当前行变化（键盘上下移动、Ctrl 多选切换焦点行）：刷新说明条与详情；选区变化另由判定骨架连接。
@@ -109,18 +125,71 @@ void ProcessDock::refreshProcessListDetail(const ProcessVerdictGuidance& guidanc
         }
     }
 
+    // summary：卡片顶部的对象摘要；没有身份的行（分类标题、未选中）标题留空，摘要头隐藏。
+    // 摘要只是字段的醒目重排，名称、PID、路径与判定仍完整保留在字段文档里（复制、导出不变）。
+    ks::ui::DetailCardSummary summary;
+    summary.identityKey = QString::fromStdString(identity);
+    if (!identity.empty() && currentRow != nullptr)
+    {
+        // record：行上保存的进程快照；pidText：标题里的 PID 文本。
+        const ks::process::ProcessRecord& record = currentRow->record;
+        const QString pidText = QString::number(record.pid);
+        // titleFormat：与进程详情窗口标题同一格式“名称  ·  PID n”。
+        const QString titleFormat = ks::i18n::sourceText(QStringLiteral("%1  ·  PID %2"));
+
+        // 判定：与判定列、字段“判定”同一来源；没有判定（无映像、应用聚合行）时为空，摘要不显示判定。
+        summary.verdictText = processVerdictDisplayText(currentRow->verdictKind);
+        summary.verdictLevel = currentRow->verdictLevel;
+
+        if (currentRow->rowKind == ProcessTableRowKind::Process)
+        {
+            // 真实进程：名称按表格同样的源串规则翻译，取不到名称时写“进程名未知”。
+            const QString recordName = QString::fromStdString(record.processName).trimmed();
+            const QString displayName = recordName.isEmpty()
+                ? ks::i18n::sourceText(QStringLiteral("进程名未知"))
+                : ks::i18n::sourceText(recordName);
+            summary.title = titleFormat.arg(displayName, pidText);
+            // 副标题是映像路径；路径为空（如 Idle）时不显示这一行。
+            summary.subtitle = record.imagePath.empty()
+                ? QString()
+                : ks::i18n::sourceText(QString::fromStdString(record.imagePath));
+            // 图标走进程表同一份缓存，不阻塞界面线程：未提取完时先用占位图，
+            // 提取完成后 applyProcessIconExtractionResult 会再刷新一次摘要。
+            summary.icon = resolveProcessIcon(record);
+        }
+        else if (currentRow->rowKind == ProcessTableRowKind::DetectionOnly)
+        {
+            // 独立检测行：不在进程缓存里，只有检测记录给出的名称与 PID，没有映像路径和图标。
+            summary.title = titleFormat.arg(currentRow->syntheticTitle, pidText);
+        }
+        else
+        {
+            // 应用聚合行：标题沿用表格里的“应用名 (成员数)”，不写 PID（代表多个进程）；
+            // 路径与图标取聚合记录（根进程的映像），与表格名称列一致。
+            summary.title = currentRow->syntheticTitle;
+            summary.subtitle = record.imagePath.empty()
+                ? QString()
+                : ks::i18n::sourceText(QString::fromStdString(record.imagePath));
+            summary.icon = resolveProcessIcon(record);
+        }
+    }
+
     // document：本次应显示的完整字段文档；没有身份的行（分类标题、未选中）显示选择提示。
     const ks::ui::FieldDocument document =
         buildProcessListDetailDocument(identity.empty() ? nullptr : currentRow, guidance);
     const bool identityChanged = identity != m_processListDetailIdentity;
     if (!identityChanged && m_processListDetailView->document() == document)
     {
-        // 同一对象且字段没变：周期刷新不重设文档。
+        // 同一对象且字段没变：周期刷新不重设文档；摘要照常提交（图标可能刚提取完成），
+        // 内容没有变化时卡片组件不重写控件。
+        ks::ui::SetDetailCardSummary(m_processListDetailView, summary);
         return;
     }
     // 同一对象只更新字段值（保留滚动、展开与选中）；换对象时重置显示。
     m_processListDetailView->setDocument(document, identityChanged);
     m_processListDetailIdentity = identity;
+    // 摘要在文档之后提交：换对象时卡片随摘要身份变化滚回顶部，显示新对象的第一组字段。
+    ks::ui::SetDetailCardSummary(m_processListDetailView, summary);
 }
 
 ks::ui::FieldDocument ProcessDock::buildProcessListDetailDocument(

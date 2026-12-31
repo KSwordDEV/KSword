@@ -24,7 +24,7 @@ namespace ks::persist
 {
     namespace
     {
-        // kMainEntries 作用：主程序条目静态表（45 项）；只读，进程生命周期内地址不变。
+        // kMainEntries 作用：主程序条目静态表（46 项）；只读，进程生命周期内地址不变。
         // 调用方式：只由 detail::AppendMainCatalogEntries 整表复制进 Catalog() 的静态表。
         const EntryDef kMainEntries[] =
         {
@@ -35,6 +35,13 @@ namespace ks::persist
                 L"HKCU\\Software\\Ksword\\Ksword5.1\\Navigator", nullptr,
                 Removal::DeleteKey, Handling::ExitOnly, flag::FirstRunMarker | flag::RebuiltOnExit, nullptr, nullptr,
                 "功能目录侧栏状态", "每次退出 KSword 时保存", "侧栏恢复默认宽度和展开方式", ValidatorId::None},
+            // 右侧详情面板状态：DetailLayout 下每个选用自适应详情的列表页一个子键（目前只有 process.list），
+            // 值为 sidePanelClosed / sidePanelCollapsed；只在用户关闭、收起、展开或重新打开面板且值变化时写入，
+            // 退出时不回写，救援实例不写。登记宿主时读入并缓存，删除后下次启动才生效。
+            {"qs_detail_layout", Category::Settings, Program::Main, Notice::Partial, UnitKind::RegistryKey, Root::Hkcu,
+                L"HKCU\\Software\\Ksword\\Ksword5.1\\DetailLayout", nullptr,
+                Removal::DeleteKey, Handling::Deletable, flag::EffectNextRun, nullptr, nullptr,
+                "右侧详情面板状态", "关闭、收起或展开右侧详情时", "右侧详情面板重新出现", ValidatorId::None},
             // 新手引导进度：Guides 下每个引导一个子键（含将来的无鼠标引导）。
             {"qs_guides", Category::Settings, Program::Main, Notice::Silent, UnitKind::RegistryKey, Root::Hkcu,
                 L"HKCU\\Software\\Ksword\\Ksword5.1\\Guides", nullptr,
@@ -300,7 +307,7 @@ namespace ks::persist
         // 传入：无。传出：先主程序条目、再系统条目，按 Category 稳定排序后的完整表（按值返回）。
         std::vector<EntryDef> BuildCatalog()
         {
-            // entries：输出表；预留 96 项，容纳当前 89 项与少量新增，避免追加时反复扩容。
+            // entries：输出表；预留 96 项，容纳当前 90 项与少量新增，避免追加时反复扩容。
             std::vector<EntryDef> entries;
             entries.reserve(96);
 

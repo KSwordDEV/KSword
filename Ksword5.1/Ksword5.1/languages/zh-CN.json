@@ -8,6 +8,8 @@
   "text_direction": "ltr",
   "fallback": "en-US",
   "translations": {
+    "detail.layout.side.close.tooltip": "关闭右侧详情，改在下方显示",
+    "detail.layout.side.reopen.tooltip": "在右侧显示详情",
     "minidump.status.parse_cancelled": "已停止解析，可重新解析或选择其它文件。",
     "menu.feature_tour": "新手引导",
     "menu.list_page_tour": "列表页引导",
@@ -8009,6 +8011,12 @@
     "notification.copy.log_template": "%1\n%2\n%3\n文件：%4\n函数：%5\nGUID：%6"
   },
   "source_translations": {
+    "右侧详情面板状态": "右侧详情面板状态",
+    "关闭、收起或展开右侧详情时": "关闭、收起或展开右侧详情时",
+    "右侧详情面板重新出现": "右侧详情面板重新出现",
+    "已对比内核进程": "已对比内核进程",
+    "关闭右侧详情，改在下方显示": "关闭右侧详情，改在下方显示",
+    "在右侧显示详情": "在右侧显示详情",
     "ksVerdictTintRefresher": "ksVerdictTintRefresher",
     "部分来源没有完整读取，异常无法比对": "部分来源没有完整读取，异常无法比对",
     "驱动报告了异常的记录": "驱动报告了异常的记录",

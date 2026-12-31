@@ -159,6 +159,10 @@
         <file alias="rxpf_write.svg">Resource/Icon/editor/edit_2_line.svg</file>
         <file alias="rxpf_emulate.svg">Resource/Icon/development/terminal_line.svg</file>
         <file alias="rxpf_query_page.svg">Resource/Icon/system/information_line.svg</file>
+        <file alias="summary_info.svg">Resource/Icon/system/information_line.svg</file>
+        <file alias="detail_side_collapse.svg">Resource/Icon/arrow/right_line.svg</file>
+        <file alias="detail_side_close.svg">Resource/Icon/system/close_line.svg</file>
+        <file alias="detail_side_reopen.svg">Resource/Icon/design/layout_rightbar_open_line.svg</file>
         <file alias="rxpf_unregister.svg">Resource/Icon/system/minus_circle_line.svg</file>
         <file alias="rxpf_keep_modified.svg">Resource/Icon/system/warning_line.svg</file>
 

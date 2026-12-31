@@ -68,6 +68,11 @@ signals:
 }
 '''
 
+# The adaptive side panel (DetailLayoutHost.Adaptive.cpp) and the bottom
+# expand/collapse motion (DetailLayoutHost.Motion.cpp) live in TUs this fixture
+# does not compile. Binding.cpp reaches them only through the four members
+# below; each stub reports the inactive result (no side panel, animation off),
+# so every measured layout is the plain instant BottomCollapsed path.
 BUSINESS_ADAPTERS = r'''
 namespace ks::ui {
 void DetailLayoutHost::handleViewClicked(const QPersistentModelIndex&) {}
@@ -77,6 +82,10 @@ void DetailLayoutHost::restoreEmbeddedEntryLayout(const EmbeddedEntry&) {}
 void DetailLayoutHost::installEmbeddedRowDelegate() {}
 void DetailLayoutHost::restoreEmbeddedRowDelegate() {}
 void DetailLayoutHost::flushEmbeddedEditorGeometries() {}
+bool DetailLayoutHost::sidePresentationWanted() const { return false; }
+void DetailLayoutHost::syncSidePresentation() {}
+bool DetailLayoutHost::startBottomMotion(bool) { return false; }
+void DetailLayoutHost::stopBottomMotion() {}
 }
 '''
 

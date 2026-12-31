@@ -306,7 +306,7 @@ void ks::ui::DetailLayoutHost::handleViewClicked(
         // 页面关闭“单击展开”时，用户单击只切换内容，展开交给箭头栏（showDetailsForIndex 另行补展开）。
         if (m_bottomExpandOnRowClick)
         {
-            updateBottomExpanded(true);
+            updateBottomExpanded(true, true);
         }
         break;
     case ks::settings::DetailDisplayScheme::Right:
