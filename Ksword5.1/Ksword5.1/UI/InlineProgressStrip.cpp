@@ -241,6 +241,17 @@ namespace ks::ui
         refreshValueText();
     }
 
+    void InlineProgressStrip::setUnknownTotalCountText(const QString& sourcePattern)
+    {
+        // 只保存源文，显示时按当前语言翻译，语言切换后自然更新。
+        if (m_unknownTotalCountText == sourcePattern)
+        {
+            return;
+        }
+        m_unknownTotalCountText = sourcePattern;
+        refreshValueText();
+    }
+
     void InlineProgressStrip::setShowDelay(const int milliseconds)
     {
         // 负数按 0 处理，即 start() 后立即显示。
@@ -407,6 +418,11 @@ namespace ks::ui
                 const QLocale locale;
                 value = locale.toString(done) + QStringLiteral("/") + locale.toString(m_total);
             }
+        }
+        else if (!m_unknownTotalCountText.isEmpty() && m_done > 0)
+        {
+            // 总量未知但页面登记了计数写法：显示“已读 N 条”一类的已完成量。
+            value = ks::i18n::sourceText(m_unknownTotalCountText).arg(QLocale().toString(m_done));
         }
 
         // 用时部分：满 1 秒后才显示，避免短操作出现“0 秒”。

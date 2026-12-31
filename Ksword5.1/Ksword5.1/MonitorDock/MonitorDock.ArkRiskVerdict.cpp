@@ -3,18 +3,19 @@
 // ============================================================
 // MonitorDock.ArkRiskVerdict.cpp
 // 作用：监控›ARK 风险中心接入统一列表骨架——
-//      1) 判定筛选标签（全部 / 需关注 / 五个来源分组，带计数），默认“需关注”，
-//         与老版本“仅高风险”（评分 >= 50）显示同一批记录；
+//      1) 判定筛选标签（全部 / 需关注 / 五个来源分组，带计数），默认“需关注”（判定为可疑或高危的记录）；
+//         驱动 / CPU 完整性与回调行的判定来自共享判定表，判定表下限可把低于 50 分的行抬到可疑或高危；
 //      2) 被标出行（提示 / 可疑 / 高危）的“原因 / 建议”说明条，其余行隐藏；
-//      3) 页底采集摘要行（本页唯一的状态文字），区分采集中、等首页结果、需要驱动、失败与不完整；
+//      3) 浮在风险表底部的采集摘要覆盖层（本页唯一的状态文字），区分采集中、等首页结果、需要驱动、失败与不完整；
 //      4) 表头右键逐列显示 / 隐藏（判定列始终显示）；
 //      5) 进入页面与带筛选跳转时接手共享快照，首页一行点进来不会再扫描第二次。
-// 约定：判定、分组、筛选与计数规则全部来自 shared/evidence/ArkRiskScore；
+// 约定：判定、分组、筛选与计数规则全部来自 shared/evidence/ArkRiskScore 与 ArkRiskVerdictRules（判定在采集线程定稿）；
 //      本文件只做界面组合，不另写一套判定；说明条不放按钮，处置动作只走右键菜单与双击。
 // ============================================================
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VerdictGuidanceStrip.h"
@@ -183,7 +184,7 @@ void MonitorDock::initializeArkRiskVerdictUi(QHBoxLayout* filterRow, QVBoxLayout
     filters.append(ks::ui::ResultFilterDefinition{
         attentionFilterId,
         ks::i18n::sourceText(QStringLiteral("需关注")),
-        ks::i18n::sourceText(QStringLiteral("评分 50 及以上的可疑与高危记录")) });
+        ks::i18n::sourceText(QStringLiteral("判定为可疑或高危的记录")) });
     for (const evidence::ArkRiskSourceGroup group : kArkRiskGroupsInOrder)
     {
         // Other（写入审计）没有筛选 id，只在“全部”与“需关注”里出现。
@@ -197,18 +198,31 @@ void MonitorDock::initializeArkRiskVerdictUi(QHBoxLayout* filterRow, QVBoxLayout
     }
     m_arkRiskVerdictFilterBar = new ks::ui::ResultFilterBar(m_arkRiskCenterPage);
     m_arkRiskVerdictFilterBar->setFilters(filters);
-    // 老用户默认：只看高风险（评分 >= 50），现在叫“需关注”；先选中再连信号，避免启动时多投影一次。
+    // 老用户默认：只看高风险（原“仅高风险”），现在叫“需关注”（可疑与高危）；先选中再连信号，避免启动时多投影一次。
     m_arkRiskVerdictFilterBar->setCurrentFilter(attentionFilterId);
     filterRow->addWidget(m_arkRiskVerdictFilterBar);
     filterRow->addStretch(1);
     ks::ui::NormalizeToolbarRow(filterRow);
 
-    // ---- 说明条与采集摘要行：放在结果区下方，说明条默认隐藏 ----
+    // ---- 说明条：放在结果区下方，默认隐藏 ----
     m_arkRiskGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_arkRiskCenterPage);
-    m_arkRiskSummaryLine = new ks::ui::CollectionSummaryLine(m_arkRiskCenterPage);
-    m_arkRiskSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
     pageLayout->addWidget(m_arkRiskGuidanceStrip, 0);
-    pageLayout->addWidget(m_arkRiskSummaryLine, 0);
+
+    // ---- 采集摘要行：浮在风险表视口底部（覆盖层，不进页面布局），指针靠近时淡出，
+    //      摘要起点处出现 ⓘ 图标，悬停查看、单击复制完整摘要；表格尚未创建时退回页底一行 ----
+    QWidget* const summaryParent = m_arkRiskTable != nullptr
+        ? static_cast<QWidget*>(m_arkRiskTable)
+        : m_arkRiskCenterPage; // summaryParent：摘要行的父控件，正常情况下就是风险表。
+    m_arkRiskSummaryLine = new ks::ui::CollectionSummaryLine(summaryParent);
+    m_arkRiskSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
+    if (m_arkRiskTable != nullptr)
+    {
+        ks::ui::AttachCollectionSummaryOverlay(m_arkRiskSummaryLine, m_arkRiskTable);
+    }
+    else
+    {
+        pageLayout->addWidget(m_arkRiskSummaryLine, 0);
+    }
 
     // 筛选变化：沿用原有的延迟投影重建表格；计数在投影完成时一起刷新，这里先更新摘要的显示行数。
     connect(m_arkRiskVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
@@ -456,6 +470,11 @@ void MonitorDock::refreshArkRiskSummary()
     if (m_arkRiskTally.notice > 0)
     {
         summary.breakdown << ks::i18n::sourceText(QStringLiteral("提示 %1")).arg(m_arkRiskTally.notice);
+    }
+    if (m_arkRiskTally.unverifiable > 0)
+    {
+        // 非状态行的“无法检查”（例如回调来源在本机定位失败）单列，让总数与分项能对上。
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("无法检查 %1")).arg(m_arkRiskTally.unverifiable);
     }
     summary.shown = m_arkRiskVisibleRowCount;
     summary.sampledAt = snapshot->sampledAtUtc;

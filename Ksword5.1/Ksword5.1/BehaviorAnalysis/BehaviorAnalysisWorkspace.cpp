@@ -402,6 +402,11 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
     catalogLayout->addWidget(sampleSplit, 1);
     m_sampleDetailHost = ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_samples, m_sampleFields, page, sampleSplit, m_samples, m_sampleFields);
+    // 自适应详情：条件满足时采样详情显示在主窗口右侧面板（标题“详情 · 行为分析项目”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_sampleFields,
+        QStringLiteral("monitor.behavior.samples"),
+        QStringLiteral("行为分析项目"));
     m_catalog->saveNotes = [this](const SampleSummary& sample, const QString& notes) {
         return editSampleNotes(sample, notes);
     };

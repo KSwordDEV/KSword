@@ -5,9 +5,11 @@
 // 作用：列表页骨架三步（筛选标签 → 判定列 → 原因与建议）的目标查找与步骤组装。
 // - 查找：从筛选标签向上逐层寻找包含主列表的页面，只读已创建的控件；
 // - 判定列：使用判定委托（VerdictBadgeDelegate）的列，光圈覆盖表头这一节与当前可见的行区域；
-// - 说明条：objectName "ksVerdictGuidanceStrip"，选中被标出的行之前是隐藏的，此时光圈落在主列表上。
+// - 说明条：objectName "ksVerdictGuidanceStrip"，选中被标出的行之前是隐藏的，此时光圈落在主列表上；
+//   用户关闭了原因与建议（全局偏好）时不追加这一步。
 // ============================================================
 
+#include "VerdictGuidanceStrip.h"
 #include "VerdictPresentation.h"
 
 #include <QAbstractItemModel>
@@ -248,6 +250,11 @@ namespace ks::ui
         }
 
         // ---- 3. 原因与建议：说明条可见时指向它，否则指向主列表；两者都没有时居中说明 ----
+        // 用户已关闭说明条（全局偏好）时这一步的说法不成立，直接跳过。
+        if (!VerdictGuidancePreference::instance().isGuidanceVisible())
+        {
+            return;
+        }
         const QPointer<QWidget> guidanceStrip = targets.guidanceStrip;        // 表格下方的说明条。
         const QPointer<QAbstractItemView> primaryView = targets.primaryView;  // 页面主列表。
         SpotlightStep guidanceStep;

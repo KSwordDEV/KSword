@@ -561,6 +561,11 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
         m_kernelExecutableTable,
         m_kernelExecutableDetailEditor,
         m_tabKernelExecutableMemory);
+    // 自适应详情：条件满足时页详情显示在主窗口右侧面板（标题“详情 · 内核可执行页”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_kernelExecutableDetailEditor,
+        QStringLiteral("memory.kernel_exec"),
+        QStringLiteral("内核可执行页"));
 
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);

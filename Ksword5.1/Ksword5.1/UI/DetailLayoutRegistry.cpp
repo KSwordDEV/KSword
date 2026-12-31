@@ -224,3 +224,19 @@ void ks::ui::DetailLayoutRegistry::prepareDataRebuild(StructuredFieldView* field
 {
     if (auto* host = hostFor(fields)) host->prepareDataRebuild();
 }
+
+// enableAdaptiveSidePanel：按字段详情视图找到已登记的宿主，转交页面键与页面名；没有宿主时返回 false。
+bool ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+    StructuredFieldView* fields,
+    const QString& pageKey,
+    const QString& titleSource)
+{
+    // host：fields 登记时创建的布局控制器；页面尚未登记或已销毁时为空。
+    DetailLayoutHost* const host = hostFor(fields);
+    if (host == nullptr)
+    {
+        return false;
+    }
+    host->setAdaptiveSidePanel(pageKey, titleSource);
+    return true;
+}

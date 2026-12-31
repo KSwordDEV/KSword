@@ -46,10 +46,10 @@ struct DriverIntegrityVerdictState
 {
     ks::ui::ResultFilterBar* integrityFilterBar = nullptr;          // integrityFilterBar：完整性页判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* integrityGuidanceStrip = nullptr; // integrityGuidanceStrip：完整性页选中被标出证据时的说明条。
-    ks::ui::CollectionSummaryLine* integritySummaryLine = nullptr;  // integritySummaryLine：完整性页页底采集摘要行。
+    ks::ui::CollectionSummaryLine* integritySummaryLine = nullptr;  // integritySummaryLine：完整性页采集摘要行，浮在证据表底部（覆盖层）。
     ks::ui::ResultFilterBar* crossViewFilterBar = nullptr;          // crossViewFilterBar：Cross-View 页判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* crossViewGuidanceStrip = nullptr; // crossViewGuidanceStrip：Cross-View 页说明条。
-    ks::ui::CollectionSummaryLine* crossViewSummaryLine = nullptr;  // crossViewSummaryLine：Cross-View 页页底采集摘要行。
+    ks::ui::CollectionSummaryLine* crossViewSummaryLine = nullptr;  // crossViewSummaryLine：Cross-View 页采集摘要行，浮在结果表底部（覆盖层）。
     QDateTime queryStartedAt;            // queryStartedAt：最近一次查询的开始时间，查询结束时据此算出用时。
     QDateTime sampledAt;                 // sampledAt：当前结果的查询完成时间；摘要行“采集于”使用。
     qint64 elapsedMs = -1;               // elapsedMs：当前结果的查询用时（毫秒）；未知时为 -1，摘要行不显示。

@@ -33,6 +33,10 @@ $detailSources = @(
     "$detailApp/UI/InlineProgressStrip.cpp", "$detailApp/UI/ProgressStripSlot.cpp", "$detailApp/UI/CollectionSummaryLine.cpp",
     # 自适应右侧面板、详情键盘动作与下方展开动画：Binding.cpp 直接调用面板与动画，面板的快捷键回调进入键盘动作；面板依赖帧节拍、动画开关与主工作区配色。
     "$detailApp/UI/DetailLayoutHost.Adaptive.cpp", "$detailApp/UI/DetailLayoutHost.Keyboard.cpp", "$detailApp/UI/DetailLayoutHost.Motion.cpp", "$detailApp/UI/DetailSidePanel.cpp",
+    # 单一所有者与共享收起/关闭状态（Adaptive.cpp 与登记表调用），以及面板收起后的把手窗口（DetailSidePanel.cpp 调用）。
+    "$detailApp/UI/DetailLayoutHost.SidePanelOwner.cpp", "$detailApp/UI/DetailSideGrabTab.cpp",
+    # 面板标题行下方的快捷操作按钮行（DetailSidePanel.cpp 创建）、宿主的快捷操作登记（Adaptive.cpp 调用）与“更多操作”的共享菜单入口。
+    "$detailApp/UI/DetailQuickActionStrip.cpp", "$detailApp/UI/DetailLayoutHost.Actions.cpp", "$detailApp/UI/ItemViewContextMenu.cpp",
     "$detailApp/UI/FeatureNavigatorMotion.cpp", "$detailApp/UI/UiAnimationGate.cpp", "$detailApp/UI/MainSurfaceStyle.cpp",
     # 夹具从不启用右侧面板：卡片镜像两个入口用“未安装卡片视图”适配，快捷键登记表用“不登记”适配，不拉入整条卡片投影链与运行时控制目录。
     'tools/detail_pane_side_adapters.cpp'
@@ -52,7 +56,8 @@ $detailSources += $detailProgressMoc
 $detailObjects = @()
 $detailHeaders = @('UI/DetailLayoutHost.h', 'UI/DetailLayoutRegistry.h', 'UI/CodeEditorWidget.h',
     'UI/CodeTextEdit.h', 'UI/StructuredFieldView.h', 'UI/InlineProgressStrip.h', 'UI/ProgressStripSlot.h',
-    'UI/DetailSidePanel.h', 'UI/DetailCardPane.h', 'UI/FeatureNavigatorMotion.h', 'UI/UiAnimationGate.h',
+    'UI/DetailSidePanel.h', 'UI/DetailSideGrabTab.h', 'UI/DetailCardPane.h', 'UI/FeatureNavigatorMotion.h', 'UI/UiAnimationGate.h',
+    'UI/DetailQuickActionStrip.h', 'UI/ItemViewContextMenu.h', 'UI/ToolbarMetrics.h', 'UI/FlowLayout.h',
     'UI/MainSurfaceStyle.h', 'UI/ShortcutRegistry.h', 'theme.h', 'SettingsDock/AppearanceSettings.h')
 $detailHeaderTime = ($detailHeaders | ForEach-Object {
     (Get-Item -LiteralPath (Join-Path $detailRepository ($detailApp + '/' + $_))).LastWriteTimeUtc

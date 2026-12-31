@@ -5,22 +5,27 @@
 // 作用：
 // - 把采集摘要行改成表格视口底部的覆盖层：摘要行与 ⓘ 图标都是表格视图
 //   （QAbstractScrollArea）的直接子控件，与视口、悬浮滚动条、圆角补片同级；
-// - 摘要行鼠标穿透，指针碰到摘要文字（或当前选中行滚到摘要下方）时淡出，
-//   离开后淡入；ⓘ 图标常驻，悬停时现场拼出“完整摘要 + 页面诊断细节”提示；
+// - 摘要行鼠标穿透，指针靠近摘要（或当前选中行滚到摘要下方）时淡出，离开后淡入；
+// - ⓘ 图标固定在摘要起点（底行左侧），文字正常显示时隐藏；指针靠近、文字淡出时淡入，
+//   摘要放不下时常显作为唯一入口；单击复制、悬停提示、滚轮转发由图标自己处理
+//   （CollectionSummaryOverlayIcon.cpp）；
 // - 几何、视口身份、数据源绑定都在重排里统一核对：表格的 LayoutRequest（摘要文字变化）
 //   与 Show 直接重排，保证本轮绘制就用新几何；其余来源合并到下一轮事件循环；
-//   视口被替换（进程表 GPU 切换）后自动改挂过滤器并恢复叠放次序；
-// - 落在 ⓘ 图标上的滚轮转给当前视口，与摘要行下方一样可以滚动表格。
+//   视口被替换（进程表 GPU 切换）后自动改挂过滤器并恢复叠放次序。
+// 状态：S0 无文字或比对态 → 全部隐藏；S1 文字显示 → 图标隐藏；S2 指针靠近 → 文字淡出、图标淡入；
+//       S3 选中行被压住且指针不在附近 → 文字淡出、图标隐藏；S4 文字放不下 → 只显示图标。
 // 约束：
 // - 控制器是摘要行的子 QObject，无 Q_OBJECT，用对象名 + dynamic_cast 定位；
 // - 摘要行与图标的底色在绘制时按所在窗口的数据面层级填充，不依赖祖先 QSS：
 //   主窗口透明模式下 Dock 内全部 QFrame（含 QLabel）的 QSS 底色会被清成透明；
 // - 只在摘要行进入/离开比对态时显式隐藏它；文字为空或空间不足时只把几何
-//   收成零尺寸，保证 QLabel::setText 仍会向表格投递 LayoutRequest。
+//   收成零尺寸，保证 QLabel::setText 仍会向表格投递 LayoutRequest；
+// - 视口与图标之间移动会先后收到 Leave/Enter：离开类事件一律排到下一轮按光标位置复核，避免闪烁。
 // - 几何计算、取色铺底、ⓘ 图形与提示文本等无状态部分在 CollectionSummaryOverlayLayout.cpp。
 // ============================================================
 
 #include "CollectionSummaryLine.h"
+#include "CollectionSummaryOverlayIcon.h"
 #include "CollectionSummaryOverlayLayout.h"
 #include "ThemeBinding.h"
 #include "UiAnimationGate.h"
@@ -33,21 +38,16 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QGraphicsOpacityEffect>
-#include <QHelpEvent>
 #include <QHoverEvent>
 #include <QItemSelectionModel>
-#include <QLabel>
 #include <QList>
 #include <QMouseEvent>
-#include <QPointF>
 #include <QPointer>
 #include <QRect>
 #include <QScrollBar>
 #include <QStyle>
 #include <QTimer>
-#include <QToolTip>
 #include <QVariant>
-#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -62,7 +62,7 @@ namespace
     constexpr char kComparisonSourceProperty[] = "KSWORD_TABLE_INTERACTION_COMPARISON_SOURCE_ACTIVE"; // 表格进入快照比对时由交互层设置。
     constexpr qreal kOpacityEpsilon = 0.001; // 透明度比较容差。
 
-    // overlay：无状态辅助函数与共用常量所在的命名空间别名。
+    // overlay：无状态辅助函数、淡变通道、图标控件与共用常量所在的命名空间别名。
     namespace overlay = ks::ui::summary_overlay;
 
     // ============================================================
@@ -83,6 +83,11 @@ namespace
             prepareLine(line);
             line->installEventFilter(this);
 
+            // 图标初始隐藏：通道从透明开始，需要时再淡入。
+            m_iconFade.value = 0.0;
+            m_iconFade.from = 0.0;
+            m_iconFade.target = 0.0;
+
             // 精确定时器：只在淡入淡出期间运行，帧间隔按所在屏幕刷新率取。
             m_fadeTimer.setTimerType(Qt::PreciseTimer);
             m_fadeTimer.setSingleShot(false);
@@ -96,7 +101,7 @@ namespace
             ks::ui::ObserveUiAnimations(this);
         }
 
-        // 析构：停表、解除绑定与过滤器，并延后删除挂在表格上的图标（摘要行本身由其父控件管理）。
+        // 析构：停表、解除绑定与过滤器，解除图标回调并延后删除它（摘要行本身由其父控件管理）。
         // 先移除表格过滤器再删图标，图标离开表格时的 ChildRemoved 不会回到正在析构的控制器。
         ~SummaryOverlayController() override
         {
@@ -110,10 +115,12 @@ namespace
             {
                 m_viewport->removeEventFilter(this);
             }
-            QLabel* const icon = m_icon.data(); // icon：可能已随表格先行销毁，QPointer 会置空。
+            overlay::SummaryInfoIcon* const icon = m_icon.data(); // icon：可能已随表格先行销毁，QPointer 会置空。
             m_icon = nullptr;
             if (icon != nullptr)
             {
+                // 回调捕获了控制器指针：先清空，图标在延后删除前收到的事件不会回到已析构的控制器。
+                icon->setCallbacks(overlay::SummaryInfoIconCallbacks());
                 // 表格正在析构时它会先直接删除图标，排队的延后删除随之作废。
                 icon->deleteLater();
             }
@@ -139,15 +146,16 @@ namespace
             ensureIcon(view);
             view->installEventFilter(this);
 
-            // ---- 新宿主从完全不透明、未被遮挡的状态开始，并恢复叠放次序 ----
+            // ---- 新宿主从完全不透明、未被遮挡、图标隐藏的状态开始，并恢复叠放次序 ----
+            m_plan = overlay::OverlayPlan();
             m_stackingDirty = true;
             resetFadeInstant();
             relayout();
         }
 
     protected:
-        // eventFilter 作用：分派摘要行、图标、视口与表格的事件；除图标提示外一律不拦截。
-        // 传入：watched 为被观察对象，watchedEvent 为事件。返回：是否吞掉事件。
+        // eventFilter 作用：分派摘要行、视口与表格的事件；一律不拦截（图标的交互由图标自己处理）。
+        // 传入：watched 为被观察对象，watchedEvent 为事件。返回：始终为 false。
         bool eventFilter(QObject* watched, QEvent* watchedEvent) override
         {
             if (watched == m_line.data())
@@ -158,10 +166,6 @@ namespace
                     overlay::PaintOverlayBackdrop(m_line.data());
                 }
                 return false;
-            }
-            if (watched == m_icon.data())
-            {
-                return handleIconEvent(watchedEvent);
             }
             if (watched == m_viewport.data())
             {
@@ -208,7 +212,7 @@ namespace
         }
 
         // ensureIcon 作用：首次挂接时创建 ⓘ 图标，切换宿主时把它改挂到新表格。
-        // 传入：view 为新宿主。新建的图标先显式隐藏，是否显示由重排决定。
+        // 传入：view 为新宿主。新建的图标先隐藏，是否显示由状态决定（见 iconWanted）。
         void ensureIcon(QAbstractItemView* view)
         {
             if (!m_icon.isNull())
@@ -220,29 +224,49 @@ namespace
                 return;
             }
 
-            // ---- 图标是表格的直接子控件，与摘要行同级：摘要行鼠标穿透，图标必须能收到提示事件 ----
-            auto* icon = new QLabel(view); // icon：常驻的 ⓘ 图标，析构时由控制器删除。
+            // ---- 图标是表格的直接子控件，与摘要行同级：摘要行鼠标穿透，图标必须能收到指针事件 ----
+            auto* icon = new overlay::SummaryInfoIcon(view); // icon：ⓘ 图标，析构时由控制器删除。
             icon->setObjectName(QString::fromLatin1(kInfoIconName));
-            icon->setAlignment(Qt::AlignCenter);
-            icon->setFocusPolicy(Qt::NoFocus);
             icon->setAccessibleName(QStringLiteral("详细信息"));
             icon->resize(overlay::kIconBoxPx, overlay::kIconBoxPx);
-            icon->installEventFilter(this);
+
+            // ---- 图标透明度效果：图标由控制器创建，不会与页面已有效果冲突；效果归图标所有 ----
+            auto* effect = new QGraphicsOpacityEffect(icon); // effect：图标淡入淡出使用的透明度效果。
+            effect->setOpacity(0.0);
+            icon->setGraphicsEffect(effect);
+            m_iconEffect = effect;
+
+            // ---- 回调：进入/离开只排队复核；复制与提示每次现场读取摘要行的文字与诊断细节 ----
+            overlay::SummaryInfoIconCallbacks callbacks; // callbacks：交给图标的回调集合。
+            callbacks.pointerChanged = [this]()
+            {
+                schedulePointerRecheck();
+            };
+            callbacks.plainText = [this]()
+            {
+                return overlay::ComposeOverlayPlainText(m_line.data());
+            };
+            callbacks.toolTipText = [this]()
+            {
+                return overlay::ComposeOverlayToolTip(m_line.data());
+            };
+            icon->setCallbacks(std::move(callbacks));
             m_icon = icon;
 
-            // ---- 主题绑定：换肤时重画图形，并让摘要行按新底色重绘 ----
-            const QPointer<QLabel> iconGuard(icon);                                  // iconGuard：回调执行时核验图标仍存活。
+            // ---- 主题绑定：换肤时图标与摘要行按新底色、新图形颜色重绘（颜色都在绘制时求值） ----
+            const QPointer<overlay::SummaryInfoIcon> iconGuard(icon);                  // iconGuard：回调执行时核验图标仍存活。
             const QPointer<ks::ui::CollectionSummaryLine> lineGuard(m_line.data()); // lineGuard：同上，核验摘要行。
             ks::ui::BindWidgetTheme(icon, [iconGuard, lineGuard]()
             {
-                overlay::RefreshOverlayInfoIcon(iconGuard.data());
+                if (!iconGuard.isNull())
+                {
+                    iconGuard->update();
+                }
                 if (!lineGuard.isNull())
                 {
                     lineGuard->update();
                 }
             });
-            overlay::RefreshOverlayInfoIcon(icon);
-            icon->hide();
         }
 
         // unbindHost 作用：移除旧表格与旧视口上的过滤器，断开数据源连接。
@@ -279,7 +303,7 @@ namespace
             }
             m_viewport = viewport;
             m_stackingDirty = true;
-            m_pointerOverLine = false;
+            m_pointerNear = false;
             if (viewport != nullptr)
             {
                 viewport->setAttribute(Qt::WA_Hover, true);
@@ -372,79 +396,8 @@ namespace
             m_horizontalBar = nullptr;
         }
 
-        // handleIconEvent 作用：图标的底色绘制、现场拼接提示、滚轮转发、设备像素比变化重画。
-        // 传入：iconEvent 为发给图标的事件。返回：提示事件，或已被视口接受的滚轮事件返回 true。
-        bool handleIconEvent(QEvent* iconEvent)
-        {
-            switch (iconEvent->type())
-            {
-            case QEvent::Paint:
-                overlay::PaintOverlayBackdrop(m_icon.data());
-                return false;
-            case QEvent::ToolTip:
-                return showComposedToolTip(static_cast<QHelpEvent*>(iconEvent));
-            case QEvent::Wheel:
-                return forwardWheelToViewport(static_cast<QWheelEvent*>(iconEvent));
-            case QEvent::DevicePixelRatioChange:
-                overlay::RefreshOverlayInfoIcon(m_icon.data());
-                return false;
-            default:
-                return false;
-            }
-        }
-
-        // showComposedToolTip 作用：悬停 ⓘ 时现场拼出“完整摘要 + 空行 + 页面诊断细节”并显示。
-        // 传入：help 为提示事件。每次悬停都读取摘要行当前文字与 toolTip，无需跟踪文字变化。
-        // 返回：始终返回 true（事件由本函数处理）。
-        bool showComposedToolTip(QHelpEvent* help)
-        {
-            QLabel* const icon = m_icon.data();                                         // icon：提示锚点。
-            const QString richText = overlay::ComposeOverlayToolTip(m_line.data()); // richText：已转义的提示段落。
-            if (richText.isEmpty() || icon == nullptr)
-            {
-                QToolTip::hideText();
-                help->ignore();
-                return true;
-            }
-            QToolTip::showText(help->globalPos(), richText, icon, icon->rect());
-            return true;
-        }
-
-        // forwardWheelToViewport 作用：把落在 ⓘ 图标上的滚轮转给当前视口，表现与滚在摘要行
-        //       （鼠标穿透）下方相同。图标是表格的直接子控件，原事件冒泡到表格时 Qt 不会滚动它。
-        // 传入：wheel 为发给图标的滚轮事件。处理：只把位置换算到视口坐标，其余参数原样复制后同步发送；
-        //       视口未接受（已滚到边界）时原事件保持未接受，照常向祖先传播。
-        // 返回：视口接受时为 true（原事件到此为止），否则为 false。
-        bool forwardWheelToViewport(QWheelEvent* wheel)
-        {
-            QWidget* const viewport = m_viewport.data(); // viewport：滚轮的实际接收者。
-            if (viewport == nullptr)
-            {
-                return false;
-            }
-            const QPointF globalPos = wheel->globalPosition();         // globalPos：指针的屏幕坐标。
-            const QPointF viewportPos = viewport->mapFromGlobal(globalPos); // viewportPos：视口坐标下的指针位置。
-            // forwarded：同参数副本，只换接收者坐标；程序发出的滚轮事件不会再向父控件传播。
-            QWheelEvent forwarded(
-                viewportPos,
-                globalPos,
-                wheel->pixelDelta(),
-                wheel->angleDelta(),
-                wheel->buttons(),
-                wheel->modifiers(),
-                wheel->phase(),
-                wheel->inverted(),
-                wheel->source(),
-                wheel->pointingDevice());
-            forwarded.setTimestamp(wheel->timestamp());
-            forwarded.setAccepted(false);
-            QCoreApplication::sendEvent(viewport, &forwarded);
-            wheel->setAccepted(forwarded.isAccepted());
-            return forwarded.isAccepted();
-        }
-
-        // handleViewportEvent 作用：视口悬停判定指针是否碰到摘要行；视口移动/缩放时重排；
-        //       绘制时只核对数据源身份（指针比较），变化才排重排。
+        // handleViewportEvent 作用：视口悬停判定指针是否靠近摘要；离开类事件排队复核；
+        //       视口移动/缩放时重排；绘制时只核对数据源身份（指针比较），变化才排重排。
         // 传入：viewportEvent 为发给当前视口的事件。
         void handleViewportEvent(QEvent* viewportEvent)
         {
@@ -467,12 +420,9 @@ namespace
                 break;
             case QEvent::HoverLeave:
             case QEvent::Leave:
-                // 指针移到 ⓘ 图标或离开表格：摘要恢复显示（当前行仍被覆盖时保持淡出）。
-                if (m_pointerOverLine)
-                {
-                    m_pointerOverLine = false;
-                    updateFadeTarget();
-                }
+                // 指针移到 ⓘ 图标时视口先收到 Leave、图标随后才收到 Enter：这里不直接恢复文字，
+                // 排到下一轮按光标位置复核，否则会出现“文字回来 → 图标消失 → 又隐藏”的闪烁。
+                schedulePointerRecheck();
                 break;
             case QEvent::Move:
             case QEvent::Resize:
@@ -564,6 +514,27 @@ namespace
             });
         }
 
+        // schedulePointerRecheck 作用：视口或图标收到离开/进入、图标被隐藏时，排到下一轮按光标位置复核
+        //       “指针是否靠近摘要”。Qt 先发 Leave 再发 Enter，到下一轮时两者的 underMouse 都已更新。
+        void schedulePointerRecheck()
+        {
+            if (m_pointerRecheckPending)
+            {
+                return;
+            }
+            m_pointerRecheckPending = true;
+            QTimer::singleShot(0, this, [this]()
+            {
+                m_pointerRecheckPending = false;
+                const bool pointerClose = pointerNearFromCursor(); // pointerClose：复核后的靠近状态。
+                if (pointerClose != m_pointerNear)
+                {
+                    m_pointerNear = pointerClose;
+                    updateFadeTargets();
+                }
+            });
+        }
+
         // relayout 作用：核对视口与数据源身份，计算并应用几何，恢复叠放次序，再重判淡出条件。
         // 调用方式：setHost 与表格 LayoutRequest/Show 同步调用，其余经 scheduleRelayout 合并调用。
         // 显隐/叠放可能触发页面回调甚至切换宿主：每次控件操作后同时核验自身存活与宿主仍是本次的 view，
@@ -580,21 +551,18 @@ namespace
             bindDataSources(view);
             const QPointer<SummaryOverlayController> alive(this); // alive：显隐/叠放可能触发页面回调，之后核验自身仍存活。
 
-            // ---- 比对态：覆盖层描述的是实时数据，整体隐藏，退出比对后重新显示 ----
+            // ---- 比对态：覆盖层描述的是实时数据，整体隐藏（图标随空计划落到隐藏），退出比对后重新显示 ----
             if (view->property(kComparisonSourceProperty).toBool())
             {
+                m_plan = overlay::OverlayPlan();
                 resetFadeInstant();
-                if (!line->isHidden())
-                {
-                    line->hide();
-                }
-                if (alive.isNull() || m_icon.isNull() || m_view.data() != view)
+                if (alive.isNull() || m_line.isNull() || m_view.data() != view)
                 {
                     return;
                 }
-                if (!m_icon->isHidden())
+                if (!line->isHidden())
                 {
-                    m_icon->hide();
+                    line->hide();
                 }
                 return;
             }
@@ -608,21 +576,21 @@ namespace
                     return;
                 }
             }
-            // plan：本次几何（摘要行宽度按自然宽度与可用宽度取小，折行后过高时只留图标）。
-            const overlay::OverlayPlan plan = overlay::ComputeOverlayPlan(view, m_viewport.data(), line);
-            applyPlan(plan, view);
+            // m_plan：本次几何（摘要行宽度按自然宽度与可用宽度取小，折行后过高时摘要行为零尺寸）。
+            m_plan = overlay::ComputeOverlayPlan(view, m_viewport.data(), line);
+            applyPlan(m_plan, view);
             if (alive.isNull() || m_line.isNull() || m_view.data() != view)
             {
                 return;
             }
 
-            // ---- 几何变化后重判：指针是否仍在摘要上、当前行是否被压住 ----
-            refreshPointerFromCursor();
+            // ---- 几何变化后重判：指针是否仍靠近摘要、当前行是否被压住（随后统一算两条通道的目标） ----
+            m_pointerNear = pointerNearFromCursor();
             updateCoverage();
         }
 
-        // applyPlan 作用：只在几何或显隐变化时写入，叠放次序变脏时把两者抬到最上层。
-        // 传入：plan 为本次几何；view 为计算 plan 时的宿主。显隐调用后核验自身存活且宿主未切换，
+        // applyPlan 作用：只在几何变化时写入，叠放次序变脏时把两者抬到最上层；图标显隐由淡变通道决定。
+        // 传入：plan 为本次几何；view 为计算 plan 时的宿主。控件操作后核验自身存活且宿主未切换，
         //       否则放弃剩余步骤，不把旧宿主的计划用到新宿主上。
         void applyPlan(const overlay::OverlayPlan& plan, const QAbstractItemView* view)
         {
@@ -637,25 +605,11 @@ namespace
                 line->setGeometry(plan.lineRect);
             }
 
-            // ---- 图标：按计划显示或隐藏 ----
-            QLabel* const icon = m_icon.data(); // icon：ⓘ 图标。
-            if (icon != nullptr)
+            // ---- 图标：只移到固定锚点；没有锚点时保持原位（随后淡出隐藏） ----
+            overlay::SummaryInfoIcon* const icon = m_icon.data(); // icon：ⓘ 图标。
+            if (icon != nullptr && !plan.iconRect.isEmpty() && icon->geometry() != plan.iconRect)
             {
-                if (plan.iconVisible)
-                {
-                    if (icon->geometry() != plan.iconRect)
-                    {
-                        icon->setGeometry(plan.iconRect);
-                    }
-                    if (icon->isHidden())
-                    {
-                        icon->show();
-                    }
-                }
-                else if (!icon->isHidden())
-                {
-                    icon->hide();
-                }
+                icon->setGeometry(plan.iconRect);
             }
             if (alive.isNull() || m_line.isNull() || m_view.data() != view)
             {
@@ -674,40 +628,61 @@ namespace
             }
         }
 
-        // pointerHitsLine 作用：表格坐标下的点是否落在摘要行（外扩 4px）之内。
-        bool pointerHitsLine(const QPoint& point) const
+        // pointerNearSummary 作用：表格坐标下的点是否落在“摘要行 ∪ 图标锚点”外扩 4px 的靠近区内。
+        // 传入：point 为表格坐标。返回：没有文字或摘要行被隐藏时为 false。只读上一次重排的计划，与图标当前显隐无关。
+        bool pointerNearSummary(const QPoint& point) const
         {
             const ks::ui::CollectionSummaryLine* const line = m_line.data(); // line：摘要行。
-            if (line == nullptr || !line->isVisible() || line->geometry().isEmpty())
+            if (!m_plan.hasText || line == nullptr || !line->isVisible())
+            {
+                return false;
+            }
+            QRect zone; // zone：靠近区（未外扩），摘要行与锚点各自非空时才并入。
+            if (!m_plan.lineRect.isEmpty())
+            {
+                zone = m_plan.lineRect;
+            }
+            if (!m_plan.iconRect.isEmpty())
+            {
+                zone = zone.isEmpty() ? m_plan.iconRect : zone.united(m_plan.iconRect);
+            }
+            if (zone.isEmpty())
             {
                 return false;
             }
             const int slack = overlay::kHoverSlackPx; // slack：判定区外扩距离。
-            return line->geometry().adjusted(-slack, -slack, slack, slack).contains(point);
+            return zone.adjusted(-slack, -slack, slack, slack).contains(point);
         }
 
-        // updatePointer 作用：按新的指针位置更新“指针在摘要上”状态，变化时重算淡出目标。
+        // updatePointer 作用：按视口悬停位置更新“指针靠近摘要”状态，变化时重算两条通道的目标。
         void updatePointer(const QPoint& point)
         {
-            const bool over = pointerHitsLine(point); // over：指针是否碰到摘要。
-            if (over != m_pointerOverLine)
+            const bool pointerClose = pointerNearSummary(point); // pointerClose：指针是否靠近摘要。
+            if (pointerClose != m_pointerNear)
             {
-                m_pointerOverLine = over;
-                updateFadeTarget();
+                m_pointerNear = pointerClose;
+                updateFadeTargets();
             }
         }
 
-        // refreshPointerFromCursor 作用：几何变化而指针未动时，用当前光标位置重判一次。
-        void refreshPointerFromCursor()
+        // pointerNearFromCursor 作用：用当前光标位置求“指针靠近摘要”：光标必须确实在视口或图标上，
+        //       且落在靠近区内。用于几何变化而指针未动、以及离开/进入事件之后的复核。
+        bool pointerNearFromCursor() const
         {
             const QWidget* const viewport = m_viewport.data(); // viewport：当前视口。
             const QAbstractItemView* const view = m_view.data(); // view：当前宿主。
-            if (viewport == nullptr || view == nullptr || !viewport->underMouse())
+            if (viewport == nullptr || view == nullptr)
             {
-                m_pointerOverLine = false;
-                return;
+                return false;
             }
-            m_pointerOverLine = pointerHitsLine(view->mapFromGlobal(QCursor::pos()));
+            const QWidget* const icon = m_icon.data(); // icon：ⓘ 图标，可能隐藏。
+            const bool overHost = viewport->underMouse()
+                || (icon != nullptr && icon->isVisible() && icon->underMouse()); // overHost：光标在视口或图标上。
+            if (!overHost)
+            {
+                return false;
+            }
+            return pointerNearSummary(view->mapFromGlobal(QCursor::pos()));
         }
 
         // updateCoverage 作用：当前行（且处于选中状态）压在摘要行下方时让摘要淡出，避免挡住键盘选中的行。
@@ -727,66 +702,80 @@ namespace
                 }
             }
             m_currentRowCovered = covered;
-            updateFadeTarget();
+            updateFadeTargets();
         }
 
-        // updateFadeTarget 作用：指针在摘要上或当前行被压住时淡出，否则淡入。
-        void updateFadeTarget()
+        // iconWanted 作用：图标此刻是否应显示：有文字、有锚点且摘要行未隐藏时，
+        //       文字放不下（只留图标）或指针靠近摘要（文字已让出）才显示。
+        bool iconWanted() const
         {
-            const bool conceal = m_pointerOverLine || m_currentRowCovered; // conceal：是否需要让出视线。
-            startFade(conceal ? 0.0 : 1.0);
+            if (!m_plan.hasText || m_plan.iconRect.isEmpty() || m_line.isNull() || m_line->isHidden())
+            {
+                return false;
+            }
+            return !m_plan.textFits || m_pointerNear;
         }
 
-        // startFade 作用：开始向 target 淡变；动画关闭、摘要不可见或零尺寸时直接落定。
-        // 传入：target 为目标透明度（0 或 1）。时长按剩余距离缩放，反向时从当前值出发。
-        void startFade(const qreal target)
+        // updateFadeTargets 作用：指针靠近或当前行被压住时摘要淡出、否则淡入；图标按 iconWanted 淡入/淡出。
+        void updateFadeTargets()
         {
-            if (m_fadeTimer.isActive() && std::abs(m_fadeTarget - target) < kOpacityEpsilon)
-            {
-                return;
-            }
-            m_fadeTarget = target;
-            if (!m_fadeTimer.isActive() && std::abs(m_opacity - target) < kOpacityEpsilon)
-            {
-                return;
-            }
+            const bool conceal = m_pointerNear || m_currentRowCovered; // conceal：摘要是否需要让出视线。
             const ks::ui::CollectionSummaryLine* const line = m_line.data(); // line：摘要行。
-            if (line == nullptr || !line->isVisible() || line->geometry().isEmpty()
-                || !ks::ui::ShouldAnimateUiTransitions())
-            {
-                m_fadeTimer.stop();
-                applyOpacity(target);
-                return;
-            }
-
-            // ---- 按经过时间插值：记录起点值、起点时刻与本次时长 ----
-            m_fadeFrom = m_opacity;
-            m_fadeStartMs = m_clock.elapsed();
-            m_fadeDurationMs = std::max(1, static_cast<int>(std::lround(
-                static_cast<qreal>(overlay::kFadeDurationMs) * std::abs(target - m_opacity))));
-            m_fadeTimer.start(overlay::OverlayFrameIntervalMs(line));
+            const bool lineAnimatable = line != nullptr && line->isVisible() && !line->geometry().isEmpty(); // lineAnimatable：摘要行可见且非零尺寸。
+            retargetFade(m_lineFade, conceal ? 0.0 : 1.0, lineAnimatable);
+            const bool iconAnimatable = !m_icon.isNull() && !m_view.isNull() && m_view->isVisible(); // iconAnimatable：宿主可见。
+            retargetFade(m_iconFade, iconWanted() ? 1.0 : 0.0, iconAnimatable);
         }
 
-        // advanceFade 作用：定时器每帧推进一次；到达终点或摘要不可见时落定并停表。
+        // retargetFade 作用：让 channel 向 target 淡变；不可动画（控件不可见或动画关闭）时直接落定。
+        // 传入：channel 为摘要行或图标通道；target 为 0 或 1；animatable 为控件当前是否适合播放动画。
+        void retargetFade(overlay::FadeChannel& channel, const qreal target, const bool animatable)
+        {
+            if (channel.running && std::abs(channel.target - target) < kOpacityEpsilon)
+            {
+                return;
+            }
+            channel.target = target;
+            if (!channel.running && std::abs(channel.value - target) < kOpacityEpsilon)
+            {
+                return;
+            }
+            if (!animatable || !ks::ui::ShouldAnimateUiTransitions())
+            {
+                channel.running = false;
+                applyChannel(channel, target);
+                stopTimerWhenIdle();
+                return;
+            }
+            // 按经过时间插值：起点值、起点时刻与按剩余距离缩放的时长由 StartFadeChannel 记录。
+            overlay::StartFadeChannel(channel, target, m_clock.elapsed());
+            if (!m_fadeTimer.isActive())
+            {
+                m_fadeTimer.start(overlay::OverlayFrameIntervalMs(m_line.data()));
+            }
+        }
+
+        // advanceFade 作用：定时器每帧推进两条通道；摘要行或宿主不可见时落定；全部结束后停表。
         void advanceFade()
         {
             const ks::ui::CollectionSummaryLine* const line = m_line.data(); // line：摘要行。
-            if (line == nullptr || !line->isVisible())
+            if (line == nullptr || !line->isVisible() || m_view.isNull() || !m_view->isVisible())
             {
                 finishFade();
                 return;
             }
-            const qint64 elapsedMs = m_clock.elapsed() - m_fadeStartMs; // elapsedMs：本次淡变已经过的毫秒数。
-            const qreal progress = std::clamp(
-                static_cast<qreal>(elapsedMs) / static_cast<qreal>(m_fadeDurationMs), 0.0, 1.0); // progress：时间进度。
-            if (progress >= 1.0)
+            const qint64 nowMs = m_clock.elapsed(); // nowMs：本帧时刻，两条通道共用。
+            if (m_lineFade.running)
             {
-                finishFade();
-                return;
+                applyChannel(m_lineFade, overlay::StepFadeChannel(m_lineFade, nowMs));
             }
-            applyOpacity(m_fadeFrom + (m_fadeTarget - m_fadeFrom) * overlay::EaseOutCubic(progress));
-            if (m_line.isNull())
+            if (m_iconFade.running)
             {
+                applyChannel(m_iconFade, overlay::StepFadeChannel(m_iconFade, nowMs));
+            }
+            if (!m_lineFade.running && !m_iconFade.running)
+            {
+                m_fadeTimer.stop();
                 return;
             }
 
@@ -798,27 +787,52 @@ namespace
             }
         }
 
-        // finishFade 作用：停表并把透明度落在当前目标值。
+        // finishFade 作用：停表并把两条通道都落在各自的目标值。
         void finishFade()
         {
             m_fadeTimer.stop();
-            applyOpacity(m_fadeTarget);
+            m_lineFade.running = false;
+            m_iconFade.running = false;
+            applyChannel(m_lineFade, m_lineFade.target);
+            applyChannel(m_iconFade, m_iconFade.target);
         }
 
-        // resetFadeInstant 作用：清除指针/覆盖状态并立即恢复完全不透明（换宿主、隐藏、比对态）。
+        // stopTimerWhenIdle 作用：两条通道都不在淡变时停表。
+        void stopTimerWhenIdle()
+        {
+            if (!m_lineFade.running && !m_iconFade.running)
+            {
+                m_fadeTimer.stop();
+            }
+        }
+
+        // resetFadeInstant 作用：清除指针/覆盖状态，摘要立即恢复不透明，图标立即按当前计划落定
+        //       （只留图标时显示，否则隐藏）。用于换宿主、表格隐藏、比对态。
         void resetFadeInstant()
         {
-            m_pointerOverLine = false;
+            m_pointerNear = false;
             m_currentRowCovered = false;
-            m_fadeTarget = 1.0;
+            m_lineFade.target = 1.0;
+            m_iconFade.target = iconWanted() ? 1.0 : 0.0;
             finishFade();
         }
 
-        // applyOpacity 作用：把透明度写到摘要行的透明度效果上，并刷新它下方的视口窄带。
-        // 传入：value 为 0..1。首次需要淡出时才创建效果；页面若已设置其它效果则不替换。
-        void applyOpacity(const qreal value)
+        // applyChannel 作用：把透明度写到通道对应的控件上（按通道地址区分摘要行与图标）。
+        void applyChannel(const overlay::FadeChannel& channel, const qreal value)
         {
-            m_opacity = value;
+            if (&channel == &m_iconFade)
+            {
+                applyIconOpacity(value);
+                return;
+            }
+            applyLineOpacity(value);
+        }
+
+        // applyLineOpacity 作用：把透明度写到摘要行的透明度效果上，并刷新它下方的视口窄带。
+        // 传入：value 为 0..1。首次需要淡出时才创建效果；页面若已设置其它效果则不替换。
+        void applyLineOpacity(const qreal value)
+        {
+            m_lineFade.value = value;
             ks::ui::CollectionSummaryLine* const line = m_line.data(); // line：摘要行。
             if (line == nullptr)
             {
@@ -839,6 +853,37 @@ namespace
             {
                 effect->setOpacity(value);
                 updateViewportBand();
+            }
+        }
+
+        // applyIconOpacity 作用：把透明度写到图标上：降到 0 时隐藏（不再拦截下方行的点击），
+        //       大于 0 时先写透明度再显示。显隐引起的进入/离开只排队复核，不会在这里重入。
+        // 传入：value 为 0..1。
+        void applyIconOpacity(const qreal value)
+        {
+            m_iconFade.value = value;
+            overlay::SummaryInfoIcon* const icon = m_icon.data(); // icon：ⓘ 图标。
+            if (icon == nullptr)
+            {
+                return;
+            }
+            if (value <= kOpacityEpsilon)
+            {
+                if (!icon->isHidden())
+                {
+                    icon->hide();
+                }
+                return;
+            }
+            QGraphicsOpacityEffect* const effect = m_iconEffect.data(); // effect：图标上的透明度效果。
+            if (effect != nullptr && std::abs(effect->opacity() - value) >= kOpacityEpsilon)
+            {
+                effect->setOpacity(value);
+                updateViewportBand();
+            }
+            if (icon->isHidden())
+            {
+                icon->show();
             }
         }
 
@@ -870,7 +915,7 @@ namespace
         }
 
         QPointer<ks::ui::CollectionSummaryLine> m_line;   // m_line：受控摘要行（控制器的父对象）。
-        QPointer<QLabel> m_icon;                          // m_icon：ⓘ 图标，挂在当前宿主上。
+        QPointer<overlay::SummaryInfoIcon> m_icon;        // m_icon：ⓘ 图标，挂在当前宿主上。
         QPointer<QAbstractItemView> m_view;               // m_view：当前宿主表格/树。
         QPointer<QWidget> m_viewport;                     // m_viewport：已挂过滤器的当前视口。
         QPointer<QItemSelectionModel> m_selectionModel;   // m_selectionModel：已连接的选择模型。
@@ -878,19 +923,19 @@ namespace
         QPointer<QScrollBar> m_verticalBar;               // m_verticalBar：已连接的纵向滚动条。
         QPointer<QScrollBar> m_horizontalBar;             // m_horizontalBar：已连接的横向滚动条。
         QPointer<QGraphicsOpacityEffect> m_effect;        // m_effect：摘要行上的透明度效果（首次淡出时创建）。
+        QPointer<QGraphicsOpacityEffect> m_iconEffect;    // m_iconEffect：图标上的透明度效果（随图标创建）。
         QList<QMetaObject::Connection> m_bindings;        // m_bindings：数据源连接，换来源或换宿主时整体断开。
+        overlay::OverlayPlan m_plan;                      // m_plan：上一次重排的几何计划，靠近区与图标显隐据此判断。
         QTimer m_fadeTimer;                               // m_fadeTimer：淡变帧定时器，仅淡变期间运行。
         QElapsedTimer m_clock;                            // m_clock：淡变的经过时间时钟。
-        qint64 m_fadeStartMs = 0;                         // m_fadeStartMs：本次淡变起点时刻。
-        int m_fadeDurationMs = overlay::kFadeDurationMs;  // m_fadeDurationMs：本次淡变时长。
-        qreal m_opacity = 1.0;                            // m_opacity：当前透明度。
-        qreal m_fadeFrom = 1.0;                           // m_fadeFrom：本次淡变起点透明度。
-        qreal m_fadeTarget = 1.0;                         // m_fadeTarget：本次淡变目标透明度。
-        bool m_pointerOverLine = false;                   // m_pointerOverLine：指针是否碰到摘要行。
+        overlay::FadeChannel m_lineFade;                  // m_lineFade：摘要行淡变通道（初始不透明）。
+        overlay::FadeChannel m_iconFade;                  // m_iconFade：图标淡变通道（构造时设为透明）。
+        bool m_pointerNear = false;                       // m_pointerNear：指针是否靠近摘要（摘要行 ∪ 锚点外扩 4px）。
         bool m_currentRowCovered = false;                 // m_currentRowCovered：选中的当前行是否压在摘要下方。
         bool m_stackingDirty = true;                      // m_stackingDirty：下次重排是否需要恢复叠放次序。
         bool m_relayoutPending = false;                   // m_relayoutPending：重排是否已排队。
         bool m_coveragePending = false;                   // m_coveragePending：覆盖判定是否已排队。
+        bool m_pointerRecheckPending = false;             // m_pointerRecheckPending：指针复核是否已排队。
     };
 
     // ControllerFor 作用：按对象名找到摘要行的直接子控制器并核验类型。
@@ -908,7 +953,7 @@ namespace
 
 namespace ks::ui
 {
-    // AttachCollectionSummaryOverlay 作用：把 line 改为 view 底部的覆盖层并加 ⓘ 图标（完整说明见头文件）。
+    // AttachCollectionSummaryOverlay 作用：把 line 改为 view 底部的覆盖层并准备 ⓘ 图标（完整说明见头文件）。
     // 调用方式：页面创建摘要行后调用一次。传入：摘要行、它描述的主表格。无返回值。
     void AttachCollectionSummaryOverlay(CollectionSummaryLine* line, QAbstractItemView* view)
     {

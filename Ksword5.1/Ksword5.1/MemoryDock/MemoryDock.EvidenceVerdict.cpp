@@ -4,7 +4,7 @@
 // ============================================================
 // MemoryDock.EvidenceVerdict.cpp
 // 作用：内存›内核可执行页、内核内存证据、进程内存证据接入统一列表骨架——判定列、带计数筛选标签、
-//      被标出行的“原因 / 建议”说明条与页底采集摘要行，以及首页/目录跳转时的筛选。
+//      被标出行的“原因 / 建议”说明条与浮在结果表底部的采集摘要覆盖层，以及首页/目录跳转时的筛选。
 // 结构参照 DriverDock.ModuleVerdict.cpp：
 // - 筛选在结果表的后台投影里叠加（CoreProjectionData::verdictFilter → extraMatches），不隐藏行；
 // - 计数在扫描线程按整份结果算好（MemoryEvidenceVerdict.cpp），与文字搜索无关；
@@ -14,6 +14,7 @@
 // ============================================================
 
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
 #include "../UI/VerdictPresentation.h"
@@ -342,12 +343,15 @@ void EvidenceVerdictPanel::initialize(
     state.filterBar->setCurrentFilter(EvidenceDefaultFilterId());
     filterLayout->insertWidget(filterInsertIndex, state.filterBar);
 
-    // 说明条与摘要行放在结果表下方；说明条默认隐藏，只在选中被标出的行时出现。
+    // 说明条放在结果表下方；默认隐藏，只在选中被标出的行时出现。
     state.guidanceStrip = new ks::ui::VerdictGuidanceStrip(pageWidget);
-    state.summaryLine = new ks::ui::CollectionSummaryLine(pageWidget);
     bottomLayout->addWidget(state.guidanceStrip, 0);
-    bottomLayout->addWidget(state.summaryLine, 0);
+
+    // 摘要行不进页面布局：浮在结果表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要；先写入当前摘要再接入，覆盖层首次布局即按文字定宽。
+    state.summaryLine = new ks::ui::CollectionSummaryLine(table);
     refreshSummary(dock, page);
+    ks::ui::AttachCollectionSummaryOverlay(state.summaryLine, table);
 
     // guard：信号回调里确认 MemoryDock 仍然存活；回调都挂在 MemoryDock 上，随它一起断开。
     const QPointer<MemoryDock> guard(&dock);

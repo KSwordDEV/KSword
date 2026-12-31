@@ -98,6 +98,12 @@ void StartupDock::bindEntryDetailToCurrentView()
             m_entryDetailSplitter,
             m_sideTabWidget,
             m_entryDetailView);
+        // 自适应详情：条件满足时条目详情显示在主窗口右侧面板（标题“详情 · 启动项”），否则仍在下方折叠。
+        // 放在每次登记之后：首次登记可能发生在切换分类时；同一宿主重复启用只核对标题，不重建面板。
+        ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+            m_entryDetailView,
+            QStringLiteral("startup.entries"),
+            QStringLiteral("启动项"));
     }
     // 换分类后详情立即跟随新分类的选中条目（没有选中时显示提示）。
     refreshEntryDetailPane();

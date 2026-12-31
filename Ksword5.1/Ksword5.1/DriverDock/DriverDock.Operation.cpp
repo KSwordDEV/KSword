@@ -250,6 +250,9 @@ namespace
 
     constexpr int kFastIoEvidenceRiskRole = Qt::UserRole + 1;
     constexpr int kDriverObjectEvidenceIdentityRole = Qt::UserRole + 2;
+    // kFastIoEvidenceConfidenceRole：FastIo 证据表第 0 列保存该行置信度（quint32），
+    // 着色与完整性页判定同一张共享判定表，需要置信度与证据类（证据类存在同一单元格的 Qt::UserRole）。
+    constexpr int kFastIoEvidenceConfidenceRole = Qt::UserRole + 3;
 
     // appendEvidenceRow：
     // - 输入：通用证据表、行号和字段内容；
@@ -4531,6 +4534,7 @@ void DriverDock::rebuildDriverObjectEvidenceViews()
                 classItem->setData(Qt::UserRole,
                     static_cast<qulonglong>(row.evidenceClass));
                 classItem->setData(kFastIoEvidenceRiskRole, static_cast<quint32>(row.riskFlags));
+                classItem->setData(kFastIoEvidenceConfidenceRole, static_cast<quint32>(row.confidence));
                 classItem->setData(kDriverObjectEvidenceIdentityRole,
                     QVariantList{ row.evidenceClass,
                         QVariant::fromValue(static_cast<qulonglong>(row.objectAddress)), row.ordinal });
@@ -4619,7 +4623,12 @@ void DriverDock::refreshFastIoEvidenceTheme(const bool freshlyProjected)
             const QVariant riskFlags = classItem->data(kFastIoEvidenceRiskRole);
             if (riskFlags.isValid())
             {
-                ks::ui::integrity::applyRiskRowHighlight(m_fastIoEvidenceTable, row, riskFlags.toUInt());
+                // 着色按共享判定表（风险位 + 置信度 + 证据类）：派遣类上的“Owner不匹配”为提示色，
+                // DriverObject / KLDR 上的为可疑（与提示同为警示色），与完整性页判定一致。
+                const quint32 confidence = classItem->data(kFastIoEvidenceConfidenceRole).toUInt();
+                const quint32 evidenceClass = static_cast<quint32>(classItem->data(Qt::UserRole).toULongLong());
+                ks::ui::integrity::applyRiskRowHighlight(
+                    m_fastIoEvidenceTable, row, riskFlags.toUInt(), confidence, evidenceClass);
             }
         }
     }
