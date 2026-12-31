@@ -218,7 +218,10 @@ namespace ks::behavior_analysis
             case DataWatchToolbarAction::DumpMemory:
                 enabled = state.canDump;
                 description = sourceText(QStringLiteral("转储内存：按断点页填写的地址和大小读取内存并保存到采样；读不到的页会跳过。"));
-                blocked = sourceText(QStringLiteral("先在断点页填写要转储的内存地址和大小，并等目标停在断点上。"));
+                // 断点页已按当前会话算出不可用的具体原因（已翻译）时优先显示它；没有时用通用前提。
+                blocked = state.dumpBlockedReason.isEmpty()
+                    ? sourceText(QStringLiteral("先在断点页填写要转储的内存地址和大小，并等目标停在断点上。"))
+                    : state.dumpBlockedReason;
                 break;
             case DataWatchToolbarAction::Close:
                 enabled = state.canClose;
