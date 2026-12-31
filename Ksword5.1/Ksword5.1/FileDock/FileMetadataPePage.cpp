@@ -9,6 +9,8 @@
 // ============================================================
 
 #include "FileMetadataPages.h"
+#include "../Internationalization/LanguageManager.h"
+#include <QVariant>
 
 #include "../UI/CodeTextEdit.h"
 #include "../UI/EnumValueCombo.h"
@@ -143,8 +145,22 @@ namespace ks::fileui
             QStringLiteral("用下方数据替换整个重解析缓冲"), true);
         reparseAction->addOption(kReparseRemove, QStringLiteral("删除重解析点"),
             QStringLiteral("删除后链接或挂载点失效"), true);
+        reparseAction->addOption(3, QStringLiteral("修改链接目标"));
         reparseAction->setValue(kReparseKeep);
         reparseSection.form->addField(QStringLiteral("操作"), reparseAction);
+        auto* linkTarget = new QLineEdit(reparseSection.form);
+        linkTarget->setEnabled(false);
+        auto* linkRow = reparseSection.form->addField(QStringLiteral("新链接目标"), linkTarget);
+        auto* loadLinkTarget = new QPushButton(QStringLiteral("读取当前链接目标"), reparseSection.form);
+        loadLinkTarget->setEnabled(!context.batchMode);
+        auto* loadRow = reparseSection.form->addWideField(loadLinkTarget);
+        auto* linkStatus = new QLabel(reparseSection.form);
+        linkStatus->setTextFormat(Qt::PlainText);
+        linkStatus->setWordWrap(true);
+        linkStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto* statusRow = reparseSection.form->addWideField(linkStatus);
+        if (context.batchMode) linkStatus->setText(QStringLiteral("链接路径编辑需要单个目标。"));
+
         // reparseEdit：完整 REPARSE_DATA_BUFFER 的十六进制；各操作下都显示，便于先查看现有数据。
         //             只有“写入原始缓冲”时可编辑，其它操作下只读，暂存时也只在写入操作下读取它。
         auto* reparseEdit = new CodeTextEdit(reparseSection.form);
@@ -247,10 +263,16 @@ namespace ks::fileui
         // ---------------- 字段显隐 ----------------
         // refreshRows：原始缓冲始终可查看，只有写入原始缓冲时可编辑；按名称指定时显示名称；删除资源时隐藏数据。
         const auto refreshRows = [reparseAction, reparseEdit, typeCombo, removeResourceCheck, reparseDataRow,
-            typeNameRow, formatRow, dataRow]()
+            typeNameRow, formatRow, dataRow, linkRow, loadRow, statusRow, loadReparseButton]()
             {
                 // writeReparse：当前操作是否为“写入原始缓冲”；其它操作下缓冲只读，暂存也不会读取它。
                 const bool writeReparse = reparseAction->value() == kReparseWrite;
+                const bool typed = reparseAction->value() == 3;
+                linkRow->setVisible(typed);
+                loadRow->setVisible(typed);
+                statusRow->setVisible(typed);
+                reparseDataRow->setVisible(!typed);
+                loadReparseButton->setVisible(!typed);
                 reparseEdit->setReadOnly(!writeReparse);
                 reparseDataRow->setHelpText(writeReparse
                     ? QStringLiteral("8 至 16384 字节，含标记、长度与保留字段")
@@ -413,12 +435,65 @@ namespace ks::fileui
             });
 
         // 暂存：校验原始缓冲与资源数据后，逐个目标写入补丁（与原页面字段一致）。
+        QObject::connect(loadLinkTarget, &QPushButton::clicked, owner, [runRead, currentFilePath, loadLinkTarget, linkTarget, linkStatus]()
+            {
+                const QString path = currentFilePath();
+                runRead(linkStatus, loadLinkTarget, path,
+                    [path](const auto&)
+                    {
+                        FileMetadataReadValue result;
+                        result.bytes = ks::file::metadata::readRawReparseData(path, &result.error);
+                        return result;
+                    },
+                    [path, linkTarget, linkStatus](const FileMetadataReadValue& result, QObject*)
+                    {
+                        using namespace ks::file::metadata;
+                        ReparsePathInfo current;
+                        const auto error = result.error == ERROR_SUCCESS ? parseReparsePath(result.bytes, current) : result.error;
+                        const QByteArray draftBase = linkTarget->property("ks_file_reparse_baseline").toByteArray();
+                        if (error == ERROR_SUCCESS && linkTarget->isModified() && !draftBase.isEmpty()
+                            && (draftBase != result.bytes || linkTarget->property("ks_metadata_draft_file").toULongLong() != result.identity.fileIndex
+                                || linkTarget->property("ks_metadata_draft_volume").toUInt() != result.identity.volumeSerialNumber))
+                        {
+                            linkTarget->setEnabled(false);
+                            linkStatus->setText(ks::i18n::sourceText(QStringLiteral(
+                                "链接状态在起草后已变化。草稿已保留，请重新打开属性窗口后核对。")));
+                            return false;
+                        }
+                        linkTarget->setProperty("ks_file_reparse_baseline", QVariant());
+                        linkTarget->setEnabled(error == ERROR_SUCCESS && current.editable);
+                        if (error != ERROR_SUCCESS)
+                        {
+                            linkStatus->setText(ks::i18n::sourceText(QStringLiteral("无法解码链接目标。Win32 错误 %1")).arg(error));
+                            return false;
+                        }
+                        const QString kind = current.kind == ReparsePathKind::Junction ? QStringLiteral("目录联接")
+                            : current.kind == ReparsePathKind::RelativeSymlink ? QStringLiteral("相对符号链接")
+                            : QStringLiteral("绝对符号链接");
+                        linkStatus->setText(ks::i18n::sourceText(QStringLiteral("当前类型：%1\n当前目标：%2"))
+                            .arg(ks::i18n::sourceText(kind), current.target.isEmpty() ? current.substituteName : current.target));
+                        if (current.editable)
+                        {
+                            linkTarget->setProperty("ks_file_reparse_baseline", result.bytes);
+                            linkTarget->setProperty("ks_file_reparse_baseline_path", path);
+                            {
+                                linkTarget->setProperty("ks_metadata_draft_file", QVariant::fromValue<qulonglong>(result.identity.fileIndex));
+                                linkTarget->setProperty("ks_metadata_draft_volume", QVariant::fromValue<quint32>(result.identity.volumeSerialNumber));
+                            }
+                            if (!linkTarget->isModified()) linkTarget->setText(current.target);
+                        }
+                        else linkStatus->setText(linkStatus->text() + QLatin1Char('\n')
+                            + ks::i18n::sourceText(QStringLiteral("该目标不支持路径形式编辑。")));
+                        return false;
+                    }, false);
+            });
+        const auto matchesDraftTarget = context.matchesDraftTarget;
         const auto ensurePendingPatches = context.ensurePendingPatches;
         const auto forEachPendingPatch = context.forEachPendingPatch;
         const auto updatePendingSaveUi = context.updatePendingSaveUi;
         QObject::connect(stageButton, &QPushButton::clicked, owner,
             [owner, ensurePendingPatches, forEachPendingPatch, updatePendingSaveUi, reparseAction,
-             reparseEdit, typeCombo, typeNameEdit, resourceNameEdit, languageCombo, resourceFormatCombo,
+             reparseEdit, linkTarget, linkStatus, matchesDraftTarget, currentFilePath, typeCombo, typeNameEdit, resourceNameEdit, languageCombo, resourceFormatCombo,
              removeResourceCheck, resourceDataEdit, clearSignatureCheck, status, workspace]()
             {
                 // 补丁尚未就绪时详情窗口会读取目标快照，完成后自动再次点击本按钮。
@@ -428,17 +503,40 @@ namespace ks::fileui
                 }
 
                 // 重解析点：仅“写入原始缓冲”时解析并校验长度。
+                ks::file::metadata::ReparsePatch reparsePatch;
                 const qint64 reparseMode = reparseAction->value();
-                QByteArray reparseBytes;
-                if (reparseMode == kReparseWrite)
+                if (reparseMode == 1)
                 {
                     bool reparseOk = false;
-                    reparseBytes = ParseMetadataHexText(reparseEdit->toPlainText(), &reparseOk);
-                    if (!reparseOk || reparseBytes.size() < 8 ||
-                        reparseBytes.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+                    reparsePatch.rawBuffer = ParseMetadataHexText(reparseEdit->toPlainText(), &reparseOk);
+                    if (!reparseOk || reparsePatch.rawBuffer.size() < 8 ||
+                        reparsePatch.rawBuffer.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
                     {
                         QMessageBox::warning(owner, QStringLiteral("重解析点"),
                             QStringLiteral("原始重解析缓冲必须是 8 到 16384 字节的有效十六进制。"));
+                        return;
+                    }
+                    reparsePatch.update = true;
+                }
+                else if (reparseMode == 2)
+                {
+                    reparsePatch.update = true;
+                    reparsePatch.remove = true;
+                }
+                else if (reparseMode == 3)
+                {
+                    if (!linkTarget->isEnabled()
+                        || linkTarget->property("ks_file_reparse_baseline_path").toString() != currentFilePath()
+                        || !matchesDraftTarget(linkTarget))
+                    {
+                        linkStatus->setText(ks::i18n::sourceText(QStringLiteral("暂存前请读取可编辑的当前链接目标。")));
+                        return;
+                    }
+                    const auto error = ks::file::metadata::buildReparsePathPatch(
+                        linkTarget->property("ks_file_reparse_baseline").toByteArray(), linkTarget->text(), reparsePatch);
+                    if (error != ERROR_SUCCESS)
+                    {
+                        linkStatus->setText(ks::i18n::sourceText(QStringLiteral("新路径不符合当前链接类型。Win32 错误 %1")).arg(error));
                         return;
                     }
                 }
@@ -477,9 +575,7 @@ namespace ks::fileui
                 // 逐个目标写入补丁。
                 forEachPendingPatch([&](ks::file::metadata::TargetPatch& patch)
                     {
-                        patch.reparse.update = reparseMode != kReparseKeep;
-                        patch.reparse.remove = reparseMode == kReparseRemove;
-                        patch.reparse.rawBuffer = reparseBytes;
+                        if (reparsePatch.update) patch.reparse = reparsePatch;
                         patch.signatureDisposition = clearSignatureCheck->isChecked()
                             ? ks::file::metadata::SignatureDisposition::RemoveEmbedded
                             : ks::file::metadata::SignatureDisposition::Preserve;
@@ -499,6 +595,10 @@ namespace ks::fileui
                 updatePendingSaveUi();
 
                 // 结果区显示暂存成功。
+                if (reparseMode == 3)
+                    linkStatus->setText(ks::i18n::sourceText(reparsePatch.update
+                        ? QStringLiteral("链接目标已暂存。请通过窗口底部保存。")
+                        : QStringLiteral("新路径与读取的链接目标相同。")));
                 status->setText(QStringLiteral("● 重解析点 / PE / 签名操作已暂存。"));
                 workspace->setResultsReady(true);
             });
