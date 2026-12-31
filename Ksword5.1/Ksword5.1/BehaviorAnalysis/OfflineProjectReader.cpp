@@ -350,7 +350,7 @@ namespace
 
 // 只读目录快照沿主清单的引用读取，不扫描样本目录或抢占写者。
 ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled,
-    const ReadProgress& progress)
+    const ProjectReadProgress& progress)
 {
     const auto headFile = QStringLiteral("project.ksaproj"); // 生产写者的正式发布指针。
     ProjectSnapshot snapshot;
@@ -522,7 +522,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
 
 // 由显式创建请求调用。清单提交后释放写租约，再读回项目及目录，返回真实回执。
 ProjectSnapshot CreateProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled,
-    const ReadProgress& progress)
+    const ProjectReadProgress& progress)
 {
     const QFileInfo manifest(manifestPath); // 新建项目对话框给出的项目清单路径。
     const QDir directory = manifest.absoluteDir(); // 用户输入的新项目文件夹。

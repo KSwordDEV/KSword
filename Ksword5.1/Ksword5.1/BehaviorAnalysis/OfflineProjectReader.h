@@ -79,17 +79,17 @@ namespace ks::behavior_analysis
     };
 
     using CancelCheck = std::function<bool()>; // 由调用者提供可跨线程读的取消查询。
-    // ReadProgress：后台报告“已读采样条数 / 采样总数”的回调；可为空，线程安全由调用者保证。
-    using ReadProgress = std::function<void(qint64 done, qint64 total)>;
+    // ProjectReadProgress：后台报告“已读采样条数 / 采样总数”的回调；可为空，线程安全由调用者保证。
+    using ProjectReadProgress = std::function<void(qint64 done, qint64 total)>;
 
     // 后台根据清单路径读取目录及采样摘要，返回带状态的只读值快照。
     // progress 可选：每读完一页目录报告一次已读条数，用于页内进度。
     ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled,
-        const ReadProgress& progress = {});
+        const ProjectReadProgress& progress = {});
     // 在尚不存在的本地目录提交新项目，再返回项目目录。已有目录不参与创建。
     // 返回值的 created 表示文件夹已建成；即使随后读取失败，重试也应改为打开。
     ProjectSnapshot CreateProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled,
-        const ReadProgress& progress = {});
+        const ProjectReadProgress& progress = {});
     // 后台按冻结请求读取已选采样及配置；出错时不提交任何新详情。
     SampleDetails ReadSampleDetails(const SampleRequest& request, const CancelCheck& isCanceled);
 }
