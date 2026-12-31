@@ -125,6 +125,12 @@ namespace
         tableHost->bindModel(m_table->model(), {{0, QStringLiteral("name")}, {1, QStringLiteral("group")},
             {2, QStringLiteral("source")}, {3, QStringLiteral("editable")}}, capabilities);
         m_details = ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_fields, this, splitter, m_table, m_fields);
+        // 自适应详情：条件满足时规则详情显示在主窗口右侧面板（标题“详情 · 管理行为规则”），否则仍在下方折叠；
+        // 下方的条件编辑区在分隔器之外，始终留在页面里。
+        ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+            m_fields,
+            QStringLiteral("monitor.behavior.rules"),
+            QStringLiteral("管理行为规则"));
 
         // 4) 条件区：标题行带只读查看入口，编辑器自然高度。
         auto* conditionHeader = new QHBoxLayout(); // 条件标题与查看按钮。

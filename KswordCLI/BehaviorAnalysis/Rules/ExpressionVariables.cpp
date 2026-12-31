@@ -197,19 +197,19 @@ void SourceDescription(ExpressionVariable& variable)
 {
     if (variable.context == VariableContext::NativeStop)
     {
-        variable.sourceZh = "仅消费同一原生事件的已冻结快照；未采字段保持NotCollected；无现场读取或符号解析";
+        variable.sourceZh = "只读取同一次原生事件冻结的快照；没采到的字段记为未采集；不读取现场，也不解析符号";
         variable.sourceEn = "Consumes only the frozen snapshot of the same native event; absent fields remain NotCollected; no live reads or symbol resolution";
         variable.cost = VariableCost::ExistingSnapshot;
     }
     else if (variable.context == VariableContext::ApiObservation)
     {
-        variable.sourceZh = "仅消费当前归档API原包及既有严格投影；有效位和质量保持原样；不关联其它调用或查询现场";
+        variable.sourceZh = "只读取当前保存的 API 调用包及其已有的解码结果；有效标记和质量保持原样；不关联其它调用，也不查询现场";
         variable.sourceEn = "Consumes only the current archived API packet and its existing strict projection; retains validity bits and quality; no other-call joins or live queries";
         variable.cost = VariableCost::ExistingObservation;
     }
     else
     {
-        variable.sourceZh = "仅消费调用方提供的字段目录及同阶段样本；缺失值沿用原质量";
+        variable.sourceZh = "只读取调用方提供的字段目录和同阶段样本；缺失的值保持原有质量";
         variable.sourceEn = "Consumes only the caller-provided catalog and same-phase samples; missing values retain their original quality";
         variable.cost = VariableCost::ExistingObservation;
     }
@@ -254,12 +254,12 @@ void AddVariable(std::vector<ExpressionVariable>& output, std::string path, cons
         if (context == VariableContext::NativeStop)
         {
             // 原owner已在事件内采集，编辑目录和条件判断只消费该不可变快照。
-            variable.sourceZh = "同一原生事件线程已冻结的R3栈；地址及可用本地符号由原owner采集，求值和Query不重新展开；完整性不足保持Unknown";
+            variable.sourceZh = "同一次原生事件所在线程冻结的 R3 栈；地址和可用的本地符号在事件发生时采集，判断条件和查询时不再重新展开；完整性不足时结果为未知";
             variable.sourceEn = "R3 stack frozen for the same native event thread; the original owner captures addresses and available local symbols; evaluation and Query never unwind again; insufficient completeness remains Unknown";
         }
         else
         {
-            variable.sourceZh = "同一API原包KST2或旧KST1的有界地址快照及同记录归档的接收时名称观察；求值不重新展开、不查询现场；旧格式完整性和缺名称保持Unknown";
+            variable.sourceZh = "同一 API 调用包里有上限的 KST2 或旧版 KST1 地址快照，以及同一条记录里接收时保存的名称；判断时不重新展开，也不查询现场；旧格式的完整性和缺少的名称记为未知";
             variable.sourceEn = "Bounded KST2 or legacy KST1 addresses and archived receive-time name observations from the same record; evaluation never unwinds or queries live state; legacy completeness and missing names remain Unknown";
         }
     }
@@ -409,13 +409,13 @@ std::vector<ExpressionVariable> DescribeExpressionVariables(Phase phase,
         variable.type = missing.type;
         variable.descriptionZh = missing.zh;
         variable.descriptionEn = missing.en;
-        variable.sourceZh = "当前字段目录没有对应采集事实，不生成canonical字段或空值样本";
+        variable.sourceZh = "当前字段目录里没有对应的采集数据，不生成字段，也不生成空值样本";
         variable.sourceEn = "No corresponding collected fact exists in current catalogs; no canonical field or empty sample is synthesized";
         if (missing.availability == VariableAvailability::Bindable)
         {
             variable.sourceZh = missing.type == VariableType::Function
-                ? "共享解释器的有限声明式函数；仅消费当前输入，工作量纳入原谓词预算"
-                : "同一原生停点的已采名称视图；仅作Frames.Any接收者，不复制栈或查询现场";
+                ? "条件解释器自带的有限函数；只读取当前输入，计算量计入这条条件的预算"
+                : "同一原生停点已采集的名称视图；只能作为 Frames.Any 的接收者，不复制栈，也不查询现场";
             variable.sourceEn = missing.type == VariableType::Function
                 ? "Bounded declarative function of the shared evaluator; consumes current inputs within the original predicate work budget"
                 : "Captured name view from the same native stop; only a Frames.Any receiver, without stack copying or live queries";

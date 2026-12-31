@@ -1342,6 +1342,11 @@ void KernelDock::initializeAtomTableTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_atomTable, m_atomDetailEditor, m_atomPage);
+    // 自适应详情：主窗口未最大化且右侧放得下时，原子详情显示在主窗口右侧面板（标题“详情 · 原子表遍历”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_atomDetailEditor,
+        QStringLiteral("kernel.atom"),
+        QStringLiteral("原子表遍历"));
 
     // 原子表页连接：刷新、筛选、详情联动、右键菜单。
     connect(m_refreshAtomButton, &QPushButton::clicked, this, [this]() {
@@ -1433,6 +1438,11 @@ void KernelDock::initializeNtQueryTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_ntQueryTable, m_ntQueryDetailEditor, m_ntQueryPage);
+    // 自适应详情：条件满足时查询详情显示在主窗口右侧面板（标题“详情 · 历史NtQuery”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_ntQueryDetailEditor,
+        QStringLiteral("kernel.misc.ntquery"),
+        QStringLiteral("历史NtQuery"));
 
     // 历史 NtQuery 页连接：刷新与详情联动。
     connect(m_refreshNtQueryButton, &QPushButton::clicked, this, [this]() {

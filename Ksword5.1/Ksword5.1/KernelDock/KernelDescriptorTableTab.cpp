@@ -643,9 +643,10 @@ void KernelDescriptorTableTab::rebuildTable()
         searchableFields.push_back(QString::fromStdWString(row.detail));
         m_table->item(tableRow, ColumnTable)->setData(Qt::UserRole + 1, searchableFields.join(QLatin1Char(' ')));
 
-        // 整行高亮由该行的 riskFlags 决定：带 HIDDEN_HOOK 的行整行标红并在 tooltip 里解释成因；
+        // 整行高亮按共享判定表（风险位 + 置信度 + 证据类，与完整性页判定同一规则）：带 HIDDEN_HOOK 的行整行标红
+        // 并在 tooltip 里解释成因；IDT 描述符异常、基线偏离等可疑项与 GDT 描述符异常等提示项用警示色。
         // 单元格自己的前景色（完整性正常、可信映像基线一致/偏离）在整行高亮之后再叠加，不被它覆盖。
-        ks::ui::integrity::applyRiskRowHighlight(m_table, tableRow, row.riskFlags);
+        ks::ui::integrity::applyRiskRowHighlight(m_table, tableRow, row.riskFlags, row.confidence, row.evidenceClass);
         if (row.riskFlags == 0U)
         {
             m_table->item(tableRow, ColumnRisk)->setForeground(KswordTheme::SuccessColor());

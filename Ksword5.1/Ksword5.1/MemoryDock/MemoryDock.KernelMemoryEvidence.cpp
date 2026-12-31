@@ -665,6 +665,11 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
         m_kernelMemoryEvidenceTable,
         m_kernelMemoryEvidenceDetailEditor,
         m_tabKernelMemoryEvidence);
+    // 自适应详情：条件满足时证据详情显示在主窗口右侧面板（标题“详情 · 内核内存证据”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_kernelMemoryEvidenceDetailEditor,
+        QStringLiteral("memory.kernel_evidence"),
+        QStringLiteral("内核内存证据"));
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 

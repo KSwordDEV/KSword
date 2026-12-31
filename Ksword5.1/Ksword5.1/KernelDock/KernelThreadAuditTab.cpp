@@ -269,6 +269,14 @@ void KernelThreadAuditTab::initializeUi()
     rootLayout->addWidget(splitter, 1);
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_detailEditor, this);
+    // 自适应详情：条件满足时线程详情显示在主窗口右侧面板，否则仍在下方折叠。
+    // 两种模式分别挂在驱动“系统线程”页与内核“内核工作队列线程”页，页面键与标题按模式区分。
+    // systemThreads：当前实例是否为驱动 Dock 的系统线程页。
+    const bool systemThreads = m_mode == Mode::SystemThreads;
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEditor,
+        systemThreads ? QStringLiteral("driver.system_threads") : QStringLiteral("kernel.workers"),
+        systemThreads ? QStringLiteral("系统线程") : QStringLiteral("内核工作队列线程"));
 
     // 连接：刷新、筛选、选择、视图预设、表头菜单和行操作菜单。
     connect(m_refreshButton, &QPushButton::clicked, this, [this]() { requestRefresh(); });

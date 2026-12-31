@@ -145,7 +145,8 @@ namespace
         return ks::ui::VerdictLevel::NotChecked;
     }
 
-    // applySummaryDiagnostics 作用：把诊断细节写进摘要行的 toolTip，覆盖层末尾的 ⓘ 图标悬停时显示在完整摘要下方。
+    // applySummaryDiagnostics 作用：把诊断细节写进摘要行的 toolTip；覆盖层的 ⓘ 图标悬停时显示在完整摘要下方，
+    //       单击图标时与摘要一起复制。
     // 调用方式：applySummaryDiagnostics(m_processSummaryLine, 多行诊断文字)；没有诊断时传空串清除。
     // 入参 line：进程页摘要行，可为空（为空时不做任何事）；text：已翻译的多行纯文本。
     // 说明：摘要行对鼠标透明，自身不会弹出这段提示；
@@ -212,7 +213,8 @@ void ProcessDock::initializeProcessVerdictUi()
     m_processPageLayout->addWidget(m_processGuidanceStrip, 0);
 
     // 摘要行不再单独占一行布局高度：改为浮在进程表视口底部的覆盖层（UI/CollectionSummaryOverlay），
-    // 指针碰到摘要文字时淡出，下面的行照常可点；末尾的 ⓘ 图标悬停显示完整摘要与 toolTip 里的诊断细节。
+    // 指针靠近摘要文字时淡出，下面的行照常可点；摘要起点处随之出现 ⓘ 图标，悬停显示完整摘要与
+    // toolTip 里的诊断细节，单击复制这两部分。
     // 覆盖层挂在表格本身上（不挂视口、不进页面布局）：GPU 开关替换视口时摘要行照常保留。
     // 摘要行对鼠标透明，点击落到下面的表格视口（空白处照常清空选择）；ⓘ 图标是表格子控件，点击不清空选择。
     // 先写空闲文字再接入，覆盖层首次布局即按文字定宽。

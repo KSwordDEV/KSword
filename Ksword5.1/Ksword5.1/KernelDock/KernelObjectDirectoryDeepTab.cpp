@@ -395,6 +395,11 @@ void KernelObjectDirectoryDeepTab::initializeUi()
     splitter->setStretchFactor(1, 2);
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(m_resultTree, m_detailEditor, this);
+    // 自适应详情：条件满足时对象详情显示在主窗口右侧面板（标题“详情 · 目录递归”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEditor,
+        QStringLiteral("kernel.object.directory"),
+        QStringLiteral("目录递归"));
 
     connect(m_refreshButton, &QPushButton::clicked, this, [this]() {
         startRefresh();

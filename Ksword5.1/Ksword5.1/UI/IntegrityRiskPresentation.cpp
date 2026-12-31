@@ -1,17 +1,53 @@
 #include "IntegrityRiskPresentation.h"
 
+#include "VerdictAdapters.h"
 #include "VerdictPresentation.h"
 #include "VerdictTableSupport.h"
 #include "../ArkDriverClient/ArkDriverTypes.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 #include "../../../shared/evidence/ArkRiskScore.h"
+#include "../../../shared/evidence/ArkRiskVerdictRules.h"
 
 #include <QBrush>
 #include <QColor>
 #include <QStringList>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+
+// ============================================================
+// 判定表新增镜像值的协议核对：shared/evidence 不能 include shared/driver，
+// 所以 ArkRiskVerdictRules 用到的完整性位与证据类在这里逐个对照协议宏，协议一改就编译失败。
+// （其余镜像值由 MonitorDock.ArkRiskCenter.cpp 核对。）
+// ============================================================
+namespace integrity_mirror_check
+{
+    namespace bits = Ksword::Evidence::ArkRiskBits;
+
+    // 判定表用到、风险中心没有核对过的完整性风险位。
+    static_assert(bits::kDriverUnavailable == KSWORD_ARK_DRIVER_INTEGRITY_RISK_UNAVAILABLE, "ArkRiskBits driver unavailable drift");
+    static_assert(bits::kDriverQueryFailed == KSWORD_ARK_DRIVER_INTEGRITY_RISK_QUERY_FAILED, "ArkRiskBits driver query-failed drift");
+    static_assert(bits::kDriverModuleUnresolved == KSWORD_ARK_DRIVER_INTEGRITY_RISK_MODULE_UNRESOLVED, "ArkRiskBits driver module drift");
+    static_assert(bits::kDriverServiceMissing == KSWORD_ARK_DRIVER_INTEGRITY_RISK_SERVICE_MISSING, "ArkRiskBits driver service drift");
+    static_assert(bits::kDriverEmptyUnload == KSWORD_ARK_DRIVER_INTEGRITY_RISK_EMPTY_UNLOAD, "ArkRiskBits driver unload drift");
+    static_assert(bits::kDriverDeviceLoop == KSWORD_ARK_DRIVER_INTEGRITY_RISK_DEVICE_LOOP, "ArkRiskBits driver device-loop drift");
+    static_assert(bits::kDriverAttachedLoop == KSWORD_ARK_DRIVER_INTEGRITY_RISK_ATTACHED_LOOP, "ArkRiskBits driver attached-loop drift");
+    static_assert(bits::kDriverNullPointer == KSWORD_ARK_DRIVER_INTEGRITY_RISK_NULL_POINTER, "ArkRiskBits driver null-pointer drift");
+    static_assert(bits::kDriverDynDataUnavailable == KSWORD_ARK_DRIVER_INTEGRITY_RISK_DYNDATA_UNAVAILABLE, "ArkRiskBits driver DynData drift");
+    static_assert(bits::kDriverTruncated == KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED, "ArkRiskBits driver truncated drift");
+
+    // 判定表按证据类区分等级时用到的证据类。
+    static_assert(bits::kDriverClassPsLoadedModules == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_PS_LOADED_MODULES, "ArkRiskBits class KLDR drift");
+    static_assert(bits::kDriverClassDriverObject == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DRIVER_OBJECT, "ArkRiskBits class driver-object drift");
+    static_assert(bits::kDriverClassDriverSection == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DRIVER_SECTION, "ArkRiskBits class driver-section drift");
+    static_assert(bits::kDriverClassMajorFunction == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_MAJOR_FUNCTION, "ArkRiskBits class major-function drift");
+    static_assert(bits::kDriverClassFastIo == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_FAST_IO, "ArkRiskBits class FastIo drift");
+    static_assert(bits::kDriverClassDeviceChain == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DEVICE_CHAIN, "ArkRiskBits class device-chain drift");
+    static_assert(bits::kDriverClassIdtHandler == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_IDT_HANDLER, "ArkRiskBits class IDT drift");
+    static_assert(bits::kDriverClassGdtDescriptor == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_GDT_DESCRIPTOR, "ArkRiskBits class GDT drift");
+    static_assert(bits::kDriverClassStartIo == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_START_IO, "ArkRiskBits class StartIo drift");
+    static_assert(bits::kDriverClassInterruptObject == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_INTERRUPT_OBJECT, "ArkRiskBits class interrupt-object drift");
+}
 
 namespace
 {
@@ -22,23 +58,7 @@ namespace
         return separator;
     }
 
-    // kDangerMask：分级为 Danger 的风险位集合。
-    // - 这些位要么是“被改了”的直接证据（OWNER_MISMATCH / OUTSIDE_DRIVER_IMAGE / TARGET_NON_EXEC / PROC_DETOUR /
-    //   IDT 三个基线位 / DESCRIPTOR_INVALID / 三个环与跨驱动挂接），要么是隐藏行为总标志（HIDDEN_HOOK）；
-    // - 其余位（不可用、查询失败、模块未解析、CPU 保护位关闭、截断等）只是需要人看一眼，归 Notice。
-    constexpr quint32 kDangerMask =
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_OWNER_MISMATCH) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_OUTSIDE_DRIVER_IMAGE) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_TARGET_NON_EXEC) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_BASELINE_CHANGED) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_TABLE_DIVERGED) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_TABLE_RELOCATED) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_DESCRIPTOR_INVALID) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_DEVICE_LOOP) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_ATTACHED_LOOP) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_CROSS_DRIVER_ATTACH) |
-        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_PROC_DETOUR);
+    // 分级不再在本文件维护“高危位集合”：Tier 与 VerdictLevel 都由 shared/evidence 的判定表推出。
 
     constexpr quint32 kHiddenHookBit =
         static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK);
@@ -181,6 +201,32 @@ namespace
         return QStringLiteral("0x")
             + QString::number(value, 16).rightJustified(8, QLatin1Char('0')).toUpper();
     }
+
+    // tierFromArkVerdict 作用：共享行判定 → 老三档颜色。
+    // - 入参 verdict：shared/evidence 判定表给出的行判定；riskFlags：该行风险位（区分“检查没做成”的具体原因）；
+    // - 处理：高危 → Danger；可疑、提示 → Notice（老三档没有“可疑”一级，颜色上与可疑行同为警示色）；
+    //   检查没做成时，只带 LAYOUT_UNVERIFIED（本机做不了这项检查）归 Clean，带查询失败等其它原因归 Notice；
+    //   低风险（含只带不贡献等级的 CROSS_DRIVER_ATTACH）归 Clean；
+    // - 返回：老三档分级。纯函数，工作线程可调用。
+    ks::ui::integrity::Tier tierFromArkVerdict(const Ksword::Evidence::ArkRiskVerdict verdict, const quint32 riskFlags)
+    {
+        switch (verdict)
+        {
+        case Ksword::Evidence::ArkRiskVerdict::Danger:
+            return ks::ui::integrity::Tier::Danger;
+        case Ksword::Evidence::ArkRiskVerdict::Suspicious:
+        case Ksword::Evidence::ArkRiskVerdict::Notice:
+            return ks::ui::integrity::Tier::Notice;
+        case Ksword::Evidence::ArkRiskVerdict::Unavailable:
+            // 看除“布局未验证”外的其它检查没做成位（不可用、查询失败、DynData 缺失、截断）。
+            return (riskFlags & kUnverifiableMask & ~kLayoutUnverifiedBit) != 0U
+                ? ks::ui::integrity::Tier::Notice
+                : ks::ui::integrity::Tier::Clean;
+        case Ksword::Evidence::ArkRiskVerdict::LowRisk:
+        default:
+            return ks::ui::integrity::Tier::Clean;
+        }
+    }
 }
 
 namespace ks::ui::integrity
@@ -245,23 +291,30 @@ namespace ks::ui::integrity
 
     Tier tierOf(const quint32 riskFlags)
     {
-        // 输入：风险位集合。
-        // 处理：0 为 Clean；含 Danger 位为 Danger；只带 LAYOUT_UNVERIFIED 的行是“这一项检查在本机做不了”，
-        //       不是异常，归 Clean（文字仍由 riskText 写出来）；其余非零为 Notice。
+        // 输入：风险位集合（证据类未知、没有置信度）。
+        // 处理：交给共享判定表只按风险位判定，再映射成老三档（规则见 tierFromArkVerdict）。
         // 返回：分级。
         if (riskFlags == 0U)
         {
             return Tier::Clean;
         }
-        if ((riskFlags & kDangerMask) != 0U)
-        {
-            return Tier::Danger;
-        }
-        if ((riskFlags & ~kLayoutUnverifiedBit) == 0U)
+        const Ksword::Evidence::ArkRiskVerdict verdict = Ksword::Evidence::ClassifyArkDriverIntegrityFlags(
+            riskFlags, Ksword::Evidence::kArkEvidenceClassAny); // verdict：只看风险位的共享判定。
+        return tierFromArkVerdict(verdict, riskFlags);
+    }
+
+    Tier tierOf(const quint32 riskFlags, const quint32 confidence, const quint32 evidenceClass)
+    {
+        // 输入：风险位、置信度与证据类。
+        // 处理：与完整性页同一套行判定（判定表下限与分数取更严重者），再映射成老三档。
+        // 返回：分级。
+        if (riskFlags == 0U)
         {
             return Tier::Clean;
         }
-        return Tier::Notice;
+        const Ksword::Evidence::ArkRiskVerdict verdict = Ksword::Evidence::ClassifyArkDriverIntegrityRow(
+            riskFlags, confidence, evidenceClass); // verdict：带分数的共享行判定。
+        return tierFromArkVerdict(verdict, riskFlags);
     }
 
     static QVariant tierRoleData(const Tier tier, const int role)
@@ -296,6 +349,27 @@ namespace ks::ui::integrity
             return riskFlags == 0U ? QString() : tooltipText(riskFlags);
         if (role == Qt::ForegroundRole || role == Qt::BackgroundRole)
             return tierRoleData(tierOf(riskFlags), role);
+        return {};
+    }
+
+    QVariant riskRoleData(const Tier tier, const quint32 riskFlags, const int role)
+    {
+        // 输入：已算好的分级、该行风险位与数据角色。
+        // 处理：悬停说明由风险位生成；颜色按分级取当前主题色，Clean 返回无效值让视图调色板生效
+        //       （有效的空画刷会把文字色替换成默认黑色）。
+        // 返回：该角色的数据；其它角色返回无效 QVariant。
+        if (role == Qt::ToolTipRole)
+        {
+            return riskFlags == 0U ? QString() : tooltipText(riskFlags);
+        }
+        if (role == Qt::ForegroundRole || role == Qt::BackgroundRole)
+        {
+            if (tier == Tier::Clean)
+            {
+                return {};
+            }
+            return tierRoleData(tier, role);
+        }
         return {};
     }
 
@@ -371,7 +445,36 @@ namespace ks::ui::integrity
             riskFlags == 0U ? QString() : tooltipText(riskFlags));
     }
 
-    // ---- 列表骨架接入用的判定接口（只增不改；tierOf/applyRowHighlight 保持原样）----
+    void applyRiskRowHighlight(
+        QTableWidget* const table,
+        const int row,
+        const quint32 riskFlags,
+        const quint32 confidence,
+        const quint32 evidenceClass)
+    {
+        // 输入：表格、行号、该行风险位、置信度与证据类。
+        // 处理：分级用带置信度与证据类的共享判定，tooltip 仍由风险位推出；风险位为 0 的行不挂 tooltip。
+        // 返回：无。
+        applyRowHighlight(
+            table,
+            row,
+            tierOf(riskFlags, confidence, evidenceClass),
+            riskFlags == 0U ? QString() : tooltipText(riskFlags));
+    }
+
+    double sharedRiskScore(const quint32 riskFlags, const quint32 confidence)
+    {
+        // 输入：风险位与置信度。处理：调用风险中心同一套加法计分。返回：0..100 分。
+        return Ksword::Evidence::ArkDriverIntegrityRiskScore(riskFlags, confidence);
+    }
+
+    QString sharedRiskScoreText(const quint32 riskFlags, const quint32 confidence)
+    {
+        // 输入：风险位与置信度。处理：共享分数保留一位小数。返回：显示文字（如“43.5”）。
+        return QString::number(sharedRiskScore(riskFlags, confidence), 'f', 1);
+    }
+
+    // ---- 列表骨架接入用的判定接口（与 tierOf 同源于 shared/evidence 判定表）----
 
     quint32 unverifiableRiskMask()
     {
@@ -381,50 +484,28 @@ namespace ks::ui::integrity
 
     VerdictLevel verdictLevelOf(const quint32 riskFlags)
     {
-        // 输入：完整性风险位。
-        // 处理：按 0 → Danger 位 → 做不了以外的位 → 只剩做不了的位 的顺序判断；
-        //       Danger 位与 tierOf 共用 kDangerMask，老用户看到的红色行仍是高危。
+        // 输入：完整性风险位（证据类未知、没有置信度）。
+        // 处理：共享判定表只按风险位判定（各位下限取最高），再映射成界面等级：
+        //       低风险 → Trusted，检查没做成 → Unverifiable（不计入需关注）。
         // 返回：界面判定等级（纯函数，工作线程可调用）。
-        if (riskFlags == 0U)
-        {
-            return VerdictLevel::Trusted;
-        }
-        if ((riskFlags & kDangerMask) != 0U)
-        {
-            return VerdictLevel::Danger;
-        }
-        // 模块未解析、CPU 保护位关闭、方法指针落在核心模块外、未识别的残余位等：值得看一眼，归“提示”。
-        if ((riskFlags & ~kUnverifiableMask) != 0U)
-        {
-            return VerdictLevel::Notice;
-        }
-        // 只剩做不了的位：检查没有成功，归“无法检查”（不计入需关注）。
-        return VerdictLevel::Unverifiable;
+        return VerdictLevelFromArkRiskVerdict(Ksword::Evidence::ClassifyArkDriverIntegrityFlags(
+            riskFlags, Ksword::Evidence::kArkEvidenceClassAny));
     }
 
     VerdictLevel verdictLevelOf(const quint32 riskFlags, const quint32 confidence)
     {
-        // 输入：完整性风险位与该行置信度。
-        // 处理：先按风险位分级，再用 shared/evidence 的统一评分判定（阈值只在 ArkRiskScore.h），
-        //       评分判定为高危/可疑时与风险位分级比较，取更严重的一个。
+        // 输入：完整性风险位与该行置信度（证据类未知）。处理：转到三参版本。返回：界面判定等级。
+        return verdictLevelOf(riskFlags, confidence, Ksword::Evidence::kArkEvidenceClassAny);
+    }
+
+    VerdictLevel verdictLevelOf(const quint32 riskFlags, const quint32 confidence, const quint32 evidenceClass)
+    {
+        // 输入：完整性风险位、置信度与证据类。
+        // 处理：与风险中心、首页同一套行判定（判定表下限与分数判定取更严重者，阈值只在 ArkRiskScore.h），
+        //       再映射成界面等级。
         // 返回：界面判定等级（纯函数，工作线程可调用）。
-        const VerdictLevel flagLevel = verdictLevelOf(riskFlags); // flagLevel：只看风险位的分级。
-
-        // scoreVerdict：与风险中心同一套评分与判定（驱动完整性行没有状态行与提示位）。
-        const Ksword::Evidence::ArkRiskVerdict scoreVerdict = Ksword::Evidence::ClassifyArkRiskVerdict(
-            Ksword::Evidence::ArkDriverIntegrityRiskScore(riskFlags, confidence), false, 0U);
-
-        // scoreLevel：评分判定只在高危/可疑时参与比较；其余结论交给风险位分级（它更细，含“无法检查”）。
-        VerdictLevel scoreLevel = VerdictLevel::NotChecked;
-        if (scoreVerdict == Ksword::Evidence::ArkRiskVerdict::Danger)
-        {
-            scoreLevel = VerdictLevel::Danger;
-        }
-        else if (scoreVerdict == Ksword::Evidence::ArkRiskVerdict::Suspicious)
-        {
-            scoreLevel = VerdictLevel::Suspicious;
-        }
-        return VerdictSeverityRank(scoreLevel) > VerdictSeverityRank(flagLevel) ? scoreLevel : flagLevel;
+        return VerdictLevelFromArkRiskVerdict(Ksword::Evidence::ClassifyArkDriverIntegrityRow(
+            riskFlags, confidence, evidenceClass));
     }
 
     void applyRiskVerdictRow(
