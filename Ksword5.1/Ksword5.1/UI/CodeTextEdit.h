@@ -13,6 +13,8 @@
 #include <QFont>
 #include <QPlainTextEdit>
 #include <QTextEdit>
+#include <QTextDocument>
+#include <memory>
 
 class CodeTextEditApplicationFontHub;
 class QPaintEvent;
@@ -53,6 +55,15 @@ public:
     // 析构函数：
     // - 释放内部括号着色器对象。
     ~CodeTextEdit() override;
+
+    // 分段打开时保留原 QTextDocument 和附属高亮器，保留 Qt 自己管理的撤销与重做栈。
+    // 空状态换入新文档，再交换一次恢复旧文档。只在编辑器所在的线程中使用。
+    struct InactiveDocument
+    {
+        std::unique_ptr<QTextDocument> document;
+        QSyntaxHighlighter* highlighter = nullptr; // 由上面的 QTextDocument 持有。
+    };
+    void exchangeLoadDocument(InactiveDocument& inactive);
 
     // lineNumberAreaWidth：
     // - 按当前行数动态计算行号区域宽度。

@@ -10,6 +10,8 @@
 #include <QFontDatabase>
 #include <QShortcut>
 #include <QStyleFactory>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QThreadPool>
 #include <iostream>
 
@@ -198,6 +200,41 @@ namespace {
         check(dock.grab().save(output+QStringLiteral("/registry-workbench-en.png")),"English actual Dock screenshot saved");
         check(language.setLanguage(QStringLiteral("zh-CN"),&languageError),"Chinese pack restores");
     }
+    void exerciseRegistryJumpViews()
+    {
+        registry_ui::seed();
+        RegistryDock dock;
+        dock.show();
+        const QString path = QStringLiteral("HKCU\\Console");
+        const auto loaded = [&](int view) {
+            return until([&] {
+                return dock.m_currentPath == QStringLiteral("HKEY_CURRENT_USER\\Console")
+                    && dock.m_viewBits == view && dock.m_viewCombo->currentData().toInt() == view
+                    && dock.m_editorReady && (rowFor(dock, QStringLiteral("ViewOnly32")) >= 0) == (view == 32);
+            });
+        };
+        dock.focusRegistryPath(path, 0);
+        check(loaded(0), "native jump loads default view");
+        dock.m_registryTabWidget->setCurrentIndex(1);
+        dock.m_rightTabWidget->setCurrentWidget(dock.m_searchResultTable);
+        dock.focusRegistryPath(path, 32);
+        check(loaded(32), "jump to same path in 32-bit view loads distinct key contents");
+        check(dock.m_registryTabWidget->currentWidget() == dock.m_registryEditorPage
+            && dock.m_rightTabWidget->currentWidget() == dock.m_valueTable, "jump reveals editor and values");
+        dock.m_backButton->click();
+        check(loaded(0), "back restores the native view");
+        dock.m_forwardButton->click();
+        check(loaded(32), "forward restores the 32-bit view");
+        dock.focusRegistryPath(path);
+        check(loaded(32), "unspecified view keeps the selected view");
+        dock.addLocationTab(dock.m_currentPath);
+        dock.focusRegistryPath(path, 0);
+        check(loaded(0), "second location has an independent native view");
+        dock.m_locationTabs->setCurrentIndex(0);
+        check(loaded(32), "first location restores the original view");
+        check(registry_ui::writes.load() == 0, "navigation never writes a registry value");
+    }
+
     void exerciseSaveShortcut()
     {
         registry_ui::seed();
@@ -265,7 +302,7 @@ int main(int argc,char**argv)
     check(ks::i18n::LanguageManager::instance().initialize(QStringLiteral("zh-CN"),&languageError),"language manager initializes");
     const QString output=argc>1?QString::fromLocal8Bit(argv[1]):QStringLiteral(".");QDir().mkpath(output);
     QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,output);
-    theme(false);exerciseDock(output);exerciseSaveShortcut();exerciseClose();
+    theme(false);exerciseDock(output);exerciseRegistryJumpViews();exerciseSaveShortcut();exerciseClose();
     std::cout<<"REGISTRY_WORKBENCH_UI_CHECKS="<<checks<<" FAILURES="<<failures<<std::endl;
     return failures?1:0;
 }

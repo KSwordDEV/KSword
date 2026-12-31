@@ -158,7 +158,7 @@ void RegistryDock::initializeWorkbenchControls()
     ks::ui::StylePageTabBar(m_locationTabs);
     m_locationTabs->setProperty("ks_i18n_preserve_data_text", true);
     m_locationTabs->addTab(QStringLiteral("HKEY_CURRENT_USER"));
-    m_locationTabs->setTabData(0, QStringLiteral("HKEY_CURRENT_USER"));
+    m_locationTabs->setTabData(0, QVariantList{QStringLiteral("HKEY_CURRENT_USER"), m_viewBits});
     locationTabLayout->addWidget(m_locationTabs, 1);
     // 点击沿用原有新标签流程，保留当前路径与尚未提交的编辑草稿。
     auto* addTabButton = new QToolButton(locationTabRow); // 始终可见的 Tab 新建按钮。
@@ -443,24 +443,12 @@ void RegistryDock::initializeWorkbenchControls()
         connect(check, &QCheckBox::toggled, this, [this] { updateSearchRequestSummary(); });
     connect(m_rightTabWidget, &QTabWidget::currentChanged, this, [this] { updateSearchRequestSummary(); });
     connect(m_viewCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        if (!preserveEditorDraft())
-        {
-            QSignalBlocker blocked(m_viewCombo);
-            m_viewCombo->setCurrentIndex(m_viewCombo->findData(m_viewBits));
-            return;
-        }
-        stopSearch(true);
-        m_viewBits = m_viewCombo->currentData().toInt();
-        ++m_editorGeneration;
-        m_editorReady = false;
-        m_valueEditor->hide();
-        m_keyTree->clear();
-        m_searchResultTable->setRowCount(0);
-        initializeRootItems();
-        navigateToPath(m_currentPath, false);
+        navigateToPath(m_currentPath, false, m_viewCombo->currentData().toInt());
     });
     connect(m_locationTabs, &QTabBar::currentChanged, this, [this](int index) {
-        if (index >= 0) navigateToPath(m_locationTabs->tabData(index).toString(), true);
+        if (index < 0) return;
+        const QVariantList location = m_locationTabs->tabData(index).toList();
+        if (location.size() == 2) navigateToPath(location.at(0).toString(), true, location.at(1).toInt());
     });
     connect(m_locationTabs, &QTabBar::tabCloseRequested, this, [this](int index) {
         if (m_locationTabs->count() > 1 && preserveEditorDraft()) m_locationTabs->removeTab(index);
@@ -955,8 +943,8 @@ void RegistryDock::addLocationTab(const QString& path)
 {
     if (!preserveEditorDraft()) return;
     const int index = m_locationTabs->addTab(locationLabel(path));
-    m_locationTabs->setTabData(index, path);
-    m_locationTabs->setTabToolTip(index, path);
+    m_locationTabs->setTabData(index, QVariantList{path, m_viewBits});
+    m_locationTabs->setTabToolTip(index, path + QLatin1Char('\n') + m_viewCombo->currentText());
     m_locationTabs->setCurrentIndex(index);
 }
 
@@ -976,12 +964,24 @@ void RegistryDock::showNavigationMenu()
     history->setObjectName(QStringLiteral("registry_workbench_history_menu"));
     const qsizetype count = static_cast<qsizetype>(m_navigationHistory.size());
     for (qsizetype i = count; i > qMax<qsizetype>(0, count - 20); --i)
-    { const QString path = m_navigationHistory.at(static_cast<size_t>(i - 1)); auto* action = history->addAction(path); action->setData(path); }
+    {
+        const NavigationLocation& location = m_navigationHistory.at(static_cast<size_t>(i - 1));
+        const QString view = m_viewCombo->itemText(m_viewCombo->findData(location.viewBits));
+        QString label = location.path;
+        label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        auto* action = history->addAction(label + QLatin1Char('\t') + view);
+        action->setData(location.path);
+        action->setProperty("registryViewBits", location.viewBits);
+    }
     QAction* selected = menu.exec(QCursor::pos());
     if (selected == toggle)
     {
         if (!m_favoritePaths.removeAll(m_currentPath)) m_favoritePaths.push_back(m_currentPath);
         QSettings().setValue(QStringLiteral("RegistryWorkbench/Favorites"), m_favoritePaths);
     }
-    else if (selected && !selected->data().toString().isEmpty()) navigateToPath(selected->data().toString(), true);
+    else if (selected && !selected->data().toString().isEmpty())
+    {
+        const QVariant view = selected->property("registryViewBits");
+        navigateToPath(selected->data().toString(), true, view.isValid() ? view.toInt() : -1);
+    }
 }

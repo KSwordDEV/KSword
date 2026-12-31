@@ -19,6 +19,38 @@
 #include <QPair>
 
 namespace {
+// 非当前分类保留上一次的表格。通用翻译会把“隐藏”按按钮动词翻成 Hide，
+// 仅对这种判定按当前语言取名词 Hidden，无需切换分类或重建隐藏表格。
+class HiddenVerdictItem final : public ks::ui::VerdictTableItem
+{
+public:
+    QVariant data(int role) const override
+    {
+        if (role == Qt::DisplayRole || role == Qt::EditRole) return ks::ui::HiddenVerdictText();
+        if (role == Qt::ToolTipRole)
+            return ks::startup_ui::StartupVerdictReason(ks::startup_ui::StartupVerdictKind::Hidden);
+        return ks::ui::VerdictTableItem::data(role);
+    }
+
+    QTableWidgetItem* clone() const override { return new HiddenVerdictItem(*this); }
+};
+
+class HiddenVerdictTreeItem final : public QTreeWidgetItem
+{
+public:
+    using QTreeWidgetItem::QTreeWidgetItem;
+
+    QVariant data(int column, int role) const override
+    {
+        if (column == StartupDock::toStartupColumn(StartupDock::StartupColumn::Verdict)
+            && (role == Qt::DisplayRole || role == Qt::EditRole))
+            return ks::ui::HiddenVerdictText();
+        return QTreeWidgetItem::data(column, role);
+    }
+
+    QTreeWidgetItem* clone() const override { return new HiddenVerdictTreeItem(*this); }
+};
+
 const ks::ui::PageNavigationTabDefinition kStartupDockNavigation[] = {
     {"startup.tab.overview", "", "startup.tab.overview", "总览", true},
     {"startup.tab.logon", "", "startup.tab.logon", "登录", false},
@@ -872,7 +904,9 @@ void StartupDock::appendEntryRow(
     const ks::startup_ui::StartupVerdictKind verdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
     const ks::ui::VerdictLevel verdictLevel = ks::startup_ui::StartupVerdictLevel(verdictKind);
     // verdictItem 用途：判定单元格；VerdictTableItem 让点击表头排序时按严重度排列，不按判定文字的字典序。
-    ks::ui::VerdictTableItem* verdictItem = new ks::ui::VerdictTableItem(ks::startup_ui::StartupVerdictText(verdictKind));
+    ks::ui::VerdictTableItem* verdictItem = verdictKind == ks::startup_ui::StartupVerdictKind::Hidden
+        ? new HiddenVerdictItem()
+        : new ks::ui::VerdictTableItem(ks::startup_ui::StartupVerdictText(verdictKind));
     // 与其它列一致：判定单元格只读，不允许双击编辑。
     verdictItem->setFlags(verdictItem->flags() & ~Qt::ItemIsEditable);
     verdictItem->setData(ks::ui::kVerdictLevelRole, static_cast<int>(verdictLevel));
@@ -906,7 +940,11 @@ void StartupDock::appendRegistryTreeLeaf(
         return;
     }
 
-    QTreeWidgetItem* entryItem = new QTreeWidgetItem(parentItem);
+    // treeVerdictKind 用途：树节点模式与表格共用同一判定，文字着色与整行淡底色规则一致。
+    const ks::startup_ui::StartupVerdictKind treeVerdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
+    QTreeWidgetItem* entryItem = treeVerdictKind == ks::startup_ui::StartupVerdictKind::Hidden
+        ? new HiddenVerdictTreeItem(parentItem)
+        : new QTreeWidgetItem(parentItem);
     entryItem->setData(0, kStartupEntryIndexRole, entryIndex);
     entryItem->setData(0, kStartupTreeNodeKindRole, static_cast<int>(StartupTreeNodeKind::Entry));
     entryItem->setData(0, kStartupTreeLocationRole, entry.locationText);
@@ -921,8 +959,6 @@ void StartupDock::appendRegistryTreeLeaf(
         buildStatusText(entry.backendEntry));
     entryItem->setText(toStartupColumn(StartupColumn::Type), ks::i18n::sourceText(entry.sourceTypeText));
     entryItem->setText(toStartupColumn(StartupColumn::Detail), startupLocalizedDetailText(entry.detailText));
-    // treeVerdictKind 用途：树节点模式与表格共用同一判定，文字着色与整行淡底色规则一致。
-    const ks::startup_ui::StartupVerdictKind treeVerdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
     const ks::ui::VerdictLevel treeVerdictLevel = ks::startup_ui::StartupVerdictLevel(treeVerdictKind);
     entryItem->setText(toStartupColumn(StartupColumn::Verdict), ks::startup_ui::StartupVerdictText(treeVerdictKind));
     // 保存判定等级：主题切换后 refreshVerdictTheme 据此重设判定文字色与淡底色。

@@ -30,12 +30,10 @@ namespace ks::ui::page_tours
             // 进程 Dock › Process Cross-View › 进程子页
             {"process", "cross_view.process", 1, "", "交叉视图", "对比多种进程枚举结果，标出不一致的进程"},
             {"process", "cross_view.process", 1, "ks_process_cross_view_refresh", "开始比对", "通过驱动读取内核里的多种遍历结果，驱动未加载时无法查询。"},
-            {"process", "cross_view.process", 1, "ks_process_cross_view_anomaly_only", "仅异常", "勾选后只列出各来源结果不一致的记录。"},
 
             // 进程 Dock › Process Cross-View › 线程子页
             {"process", "cross_view.thread", 1, "", "交叉视图", "对比多种线程枚举结果，标出不一致的线程"},
             {"process", "cross_view.thread", 1, "ks_process_cross_view_refresh", "开始比对", "通过驱动读取内核里的多种遍历结果，驱动未加载时无法查询。"},
-            {"process", "cross_view.thread", 1, "ks_process_cross_view_anomaly_only", "仅异常", "勾选后只列出各来源结果不一致的记录。"},
 
             // 进程 Dock › 创建进程
             {"process", "create", 1, "", "创建进程", "用指定参数和权限启动新程序"},

@@ -1,5 +1,6 @@
 // KernelPatchHookAuditTab.cpp
 // 作用：统一内核修改审计页实现——后台扫描所有 hook/patch 类型并汇总展示。
+// 子扫描在 KernelPatchHookAuditScan.cpp；判定列、筛选标签、说明条与摘要行在 KernelPatchHookAuditTab.Verdict.cpp。
 
 #include "KernelPatchHookAuditTab.h"
 #include "KernelDock.h"
@@ -24,7 +25,6 @@
 #include <QComboBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaObject>
@@ -48,20 +48,7 @@ namespace audit = ks::kernel::audit;
 
 namespace
 {
-    // 结果表格列序号。
-    enum AuditColumn : int
-    {
-        ColCategory = 0,    // 检测类别列。
-        ColModule,          // 模块列。
-        ColTarget,          // 目标标识列。
-        ColAddress,         // 当前地址列。
-        ColExpected,        // 期望地址列。
-        ColRisk,            // 风险等级列。
-        ColCurrentBytes,    // 当前字节列。
-        ColBaselineBytes,   // 基线字节列。
-        ColDetail,          // 详情列。
-        ColCount
-    };
+    // 结果表格列序号见类内 AuditColumn（判定列追加在最后，三个实现文件共用）。
 
     // readOnlyItem：创建不可编辑的表格单元格。
     // - 输入 text：单元格文本。
@@ -156,6 +143,8 @@ namespace
 KernelPatchHookAuditTab::KernelPatchHookAuditTab(QWidget* parent)
     : QWidget(parent)
 {
+    // objectName：KernelDock 带筛选跳转时按名称找到本页（本类没有 Q_OBJECT，不能 qobject_cast）。
+    setObjectName(QStringLiteral("ksKernelPatchHookAuditTab"));
     initializeUi();
 }
 
@@ -169,21 +158,13 @@ KernelPatchHookAuditTab::~KernelPatchHookAuditTab()
 }
 
 // ----------------------------------------------------------------
-// showEvent：首次显示时设置初始提示。
+// showEvent：首次绘制前消费本页主题绑定（空闲提示已由摘要行在构造时给出）。
 // ----------------------------------------------------------------
 
 void KernelPatchHookAuditTab::showEvent(QShowEvent* event)
 {
     ks::ui::PrepareWidgetThemeBindingsForShow(this); // 首次绘制前消费本页主题绑定。
     QWidget::showEvent(event);
-    if (!m_firstShown)
-    {
-        m_firstShown = true;
-        m_statusLabel->setText(
-            kernelText(
-                "kernel.patch_hook_audit.status.idle",
-                QStringLiteral("就绪：点击开始审计")));
-    }
 }
 
 // ----------------------------------------------------------------
@@ -236,15 +217,7 @@ void KernelPatchHookAuditTab::initializeUi()
         m_categoryFilterCombo->addItem(audit::CategoryText(category), static_cast<int>(category));
     }
 
-    // 风险等级过滤下拉框。
-    m_riskFilterCombo = new QComboBox(this);
-    ks::ui::StylePrimaryCombo(m_riskFilterCombo);
-    m_riskFilterCombo->addItem(
-        kernelText("kernel.patch_hook_audit.filter.all_risks",
-                   QStringLiteral("全部风险")));
-    m_riskFilterCombo->addItem(QStringLiteral("Critical"));
-    m_riskFilterCombo->addItem(QStringLiteral("Warning"));
-    m_riskFilterCombo->addItem(QStringLiteral("Info"));
+    // 原风险等级下拉框已改为筛选行上的判定标签（Critical 全部落在“需关注”，Info 落在“无法检查”）。
 
     // 文本过滤输入框。
     m_filterEdit = new QLineEdit(this);
@@ -255,32 +228,20 @@ void KernelPatchHookAuditTab::initializeUi()
             "kernel.patch_hook_audit.filter.placeholder",
             QStringLiteral("按模块名或函数名过滤")));
 
-    // 汇总标签——显示各风险等级计数。
-    m_summaryLabel = new QLabel(this);
-    audit::BindAuditLabel(m_summaryLabel, false);
-
-    // 状态标签——显示扫描进度或空闲提示。
-    m_statusLabel = new QLabel(this);
-    audit::BindAuditLabel(m_statusLabel, true);
-
     // 将控件加入工具栏并归一化行高。
     toolbar->addWidget(m_scanButton);
     toolbar->addWidget(m_cancelButton);
     toolbar->addWidget(m_categoryFilterCombo);
-    toolbar->addWidget(m_riskFilterCombo);
     toolbar->addWidget(m_filterEdit, 1);
 
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
-    // 状态在独立自然高度行换行，长译文不挤压工具控件或撑宽窄窗口。
-    auto* statusRow = new QHBoxLayout();
-    m_summaryLabel->setWordWrap(true);
-    m_summaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_statusLabel->setWordWrap(true);
-    m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    statusRow->addWidget(m_summaryLabel, 1);
-    statusRow->addWidget(m_statusLabel, 1);
-    rootLayout->addLayout(statusRow);
+    // 筛选行：原状态行改放判定筛选标签（工具栏已较拥挤）；扫描状态与汇总计数移到表格下方的摘要行。
+    auto* filterRow = new QHBoxLayout();
+    filterRow->addWidget(createVerdictFilterBar());
+    filterRow->addStretch(1);
+    ks::ui::NormalizeToolbarRow(filterRow);
+    rootLayout->addLayout(filterRow);
 
     // 阶段进度行：放在状态行下方，默认隐藏不占位；取消沿用工具栏的取消按钮，不再重复一个。
     m_progressStrip = new ks::ui::InlineProgressStrip(this);
@@ -313,7 +274,8 @@ void KernelPatchHookAuditTab::initializeUi()
         kernelText("kernel.patch_hook_audit.col.baseline_bytes",
                    QStringLiteral("基线字节")),
         kernelText("kernel.patch_hook_audit.col.detail",
-                   QStringLiteral("详情"))
+                   QStringLiteral("详情")),
+        ks::i18n::sourceText(QStringLiteral("判定"))
     });
 
     // 表格基础样式：行选择、只读、交替行色、隐藏行号。
@@ -326,10 +288,12 @@ void KernelPatchHookAuditTab::initializeUi()
         QHeaderView::ResizeToContents);
     m_resultTable->horizontalHeader()->setStretchLastSection(true);
     rootLayout->addWidget(m_resultTable, 1);
-    // 概览和地址/字节证据为互补精简列组，保留原模型与快照宿主。
+    // 判定列委托与位置、主题切换重新着色、说明条与摘要行由判定骨架统一安装。
+    installVerdictPanels(rootLayout);
+    // 概览和地址/字节证据为互补精简列组，保留原模型与快照宿主；判定列两组都显示，否则切换预设会把它藏起来。
     audit::InstallColumnPresets(m_resultTable, toolbar,
-        {ColCategory, ColModule, ColTarget, ColRisk, ColDetail},
-        {ColTarget, ColAddress, ColExpected, ColCurrentBytes, ColBaselineBytes});
+        {ColCategory, ColVerdict, ColModule, ColTarget, ColRisk, ColDetail},
+        {ColVerdict, ColTarget, ColAddress, ColExpected, ColCurrentBytes, ColBaselineBytes});
 
     m_filterTimer = new QTimer(this);
     m_filterTimer->setSingleShot(true);
@@ -345,9 +309,6 @@ void KernelPatchHookAuditTab::initializeUi()
     connect(m_categoryFilterCombo,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { applyFilter(); });
-    connect(m_riskFilterCombo,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) { applyFilter(); });
     connect(m_filterEdit, &QLineEdit::textChanged,
             this, [this](const QString&) { m_filterTimer->start(); });
     // 结果行右键：反汇编此处 / 转到专项页；复制与导出由共享表格菜单补齐。
@@ -357,6 +318,9 @@ void KernelPatchHookAuditTab::initializeUi()
     // 双击结果行：有内核地址时直接打开只读反汇编。
     connect(m_resultTable, &QTableWidget::cellDoubleClicked,
             this, [this](int row, int) { openDisassemblyForRow(row); });
+
+    // 首帧就给筛选标签写上计数（审计前全部为 0），摘要行显示空闲提示；表格、类别框与摘要行此时都已建好。
+    refreshVerdictSummary();
 }
 
 // ----------------------------------------------------------------
@@ -378,17 +342,16 @@ void KernelPatchHookAuditTab::startFullAudit()
     m_filterActive = false;
     m_unfilteredSelection = QPersistentModelIndex();
     m_resultTable->setRowCount(0);
-    m_summaryLabel->clear();
-    m_summaryLabel->setToolTip(QString());
-    m_statusLabel->setToolTip(QString());
 
     // 创建取消标志——后台线程持有共享所有权。
     m_cancelFlag = std::make_shared<std::atomic_bool>(false);
 
-    m_statusLabel->setText(
-        kernelText(
-            "kernel.patch_hook_audit.status.scanning",
-            QStringLiteral("正在扫描……")));
+    // 本轮计时从这里开始；摘要行切到“正在采集”，计数随清空的表格归零。
+    // 上一轮的阶段文字先清掉，本轮第一个阶段完成前摘要行只显示“正在采集…”。
+    m_auditTimer.start();
+    m_stageSummaryText.clear();
+    refreshVerdictSummary();
+    refreshVerdictGuidance();
 
     // 阶段进度：清空上一轮的分阶段计数，进度行从第一阶段开始；总量未知时按已完成阶段比例显示。
     m_stageFindingCounts.assign(static_cast<std::size_t>(kAuditStageCount), -1);
@@ -454,20 +417,29 @@ void KernelPatchHookAuditTab::startFullAudit()
                         safeThis->m_stageFindingCounts[static_cast<std::size_t>(stageIndex)] = stageFindings;
                     }
 
-                    // 扫描中的状态行显示已完成阶段各自的发现数量。
-                    const QString summary = stageFindingSummary(safeThis->m_stageFindingCounts);
-                    if (!summary.isEmpty())
-                    {
-                        safeThis->m_statusLabel->setText(summary);
-                    }
+                    // 扫描中的摘要行显示已完成阶段各自的发现数量：先记下阶段文字，
+                    // 再由 refreshVerdictSummary 写入摘要行；之后的搜索、切换类别或标签也会沿用这段文字。
+                    safeThis->m_stageSummaryText = stageFindingSummary(safeThis->m_stageFindingCounts);
+                    safeThis->refreshVerdictSummary();
                 },
                 Qt::QueuedConnection);
         }
 
-        // 按风险等级排序：Critical 在前。
+        // 统一判定：按原始字段在后台线程算好（纯函数，不读主题），界面线程只负责写单元格与着色。
+        for (AuditEntry& entry : results)
+        {
+            entry.verdictLevel = verdictLevelForEntry(entry);
+        }
+        // 排序：判定严重度高的在前，同一判定内保持原风险等级顺序（Critical 在前）。
         std::stable_sort(results.begin(), results.end(),
             [](const AuditEntry& a, const AuditEntry& b)
             {
+                const int rankA = ks::ui::VerdictSeverityRank(a.verdictLevel);
+                const int rankB = ks::ui::VerdictSeverityRank(b.verdictLevel);
+                if (rankA != rankB)
+                {
+                    return rankA > rankB;
+                }
                 return riskSortKey(a.riskLevel) < riskSortKey(b.riskLevel);
             });
 
@@ -484,60 +456,20 @@ void KernelPatchHookAuditTab::startFullAudit()
                 // 完成、取消或部分失败都先结束本轮阶段进度行。
                 ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->m_allEntries = std::move(data);
+                // 本轮结果的来源信息：摘要行据此写出取消、查询失败、采集时间与耗时。
+                safeThis->m_lastIssues = issues;
+                safeThis->m_lastCancelled = wasCancelled;
+                safeThis->m_hasResult = true;
+                safeThis->m_sampledAt = QDateTime::currentDateTime();
+                safeThis->m_lastElapsedMs = safeThis->m_auditTimer.isValid()
+                    ? safeThis->m_auditTimer.elapsed()
+                    : -1;
                 safeThis->m_scanning = false;
                 safeThis->m_scanButton->setEnabled(true);
                 safeThis->m_cancelButton->setEnabled(false);
+                // 填表提交后 applyFilter 会刷新标签计数与摘要行（完成 / 不完整 / 失败）；
+                // 右键菜单打开时填表会延后，摘要行保持“正在采集”直到真正提交。
                 safeThis->populateTable();
-
-                // 更新状态文本。
-                if (wasCancelled)
-                {
-                    safeThis->m_statusLabel->setText(
-                        kernelText(
-                            "kernel.patch_hook_audit.status.cancelled",
-                            QStringLiteral("已取消")));
-                }
-                else
-                {
-                    safeThis->m_statusLabel->setText(
-                        kernelText(
-                            "kernel.patch_hook_audit.status.done",
-                            QStringLiteral("扫描完成")));
-                }
-
-                // 失败/部分结果仍保留已有证据，但不能显示成全部完成。
-                if (!wasCancelled && !issues.empty())
-                {
-                    safeThis->m_statusLabel->setText(ks::i18n::sourceText(
-                        QStringLiteral("未完成：%1 个查询失败或不完整")).arg(issues.size()));
-                }
-                safeThis->m_statusLabel->setToolTip(audit::IssueText(issues));
-                safeThis->m_summaryLabel->setToolTip(issues.empty() ? QString()
-                    : ks::i18n::sourceText(QStringLiteral("当前风险统计仅包含已获取的结果")));
-                // 汇总各风险等级计数。
-                int critical = 0;
-                int warning = 0;
-                int info = 0;
-                for (const auto& e : safeThis->m_allEntries)
-                {
-                    if (e.riskLevel == QStringLiteral("Critical"))
-                    {
-                        ++critical;
-                    }
-                    else if (e.riskLevel == QStringLiteral("Warning"))
-                    {
-                        ++warning;
-                    }
-                    else
-                    {
-                        ++info;
-                    }
-                }
-                safeThis->m_summaryLabel->setText(
-                    kernelText(
-                        "kernel.patch_hook_audit.summary",
-                        QStringLiteral("Critical: %1  Warning: %2  Info: %3"))
-                        .arg(critical).arg(warning).arg(info));
             });
     }).detach();
 }
@@ -604,6 +536,8 @@ void KernelPatchHookAuditTab::populateTable()
         m_resultTable->setItem(row, ColDetail,
                                readOnlyItem(ks::i18n::sourceText(entry.detail)));
         m_resultTable->item(row, 0)->setData(Qt::UserRole, static_cast<qulonglong>(row));
+        // 判定单元格与整行判定底色：排序关闭期间写入，行号不会被重排打乱。
+        applyEntryVerdict(row, entry);
         ++row;
     }
     m_resultTable->setSortingEnabled(sorting);
@@ -613,19 +547,25 @@ void KernelPatchHookAuditTab::populateTable()
         m_resultTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         m_columnsSized = true;
     }
+    // applyFilter 末尾刷新标签计数与摘要行；重新填表后的选中行由它恢复，说明条随之刷新。
     applyFilter(false);
+    refreshVerdictGuidance();
 }
 
 void KernelPatchHookAuditTab::applyFilter(const bool allowDeferred)
 {
+    // 筛选标签在结果表之前创建：表格尚未建好时没有可筛选的行。
+    if (m_resultTable == nullptr || m_categoryFilterCombo == nullptr || m_filterEdit == nullptr)
+    {
+        return;
+    }
     const QPointer<KernelPatchHookAuditTab> guard(this);
     if (allowDeferred && ks::ui::DeferTableUiCommitIfContextMenuOpen(this, QStringLiteral("patch-audit-filter"),
         {m_resultTable}, [guard]() { if (guard) guard->applyFilter(); })) return;
     const int categoryFilter = m_categoryFilterCombo->currentData().toInt();
-    const int riskIndex = m_riskFilterCombo->currentIndex();
-    const QString riskFilter = riskIndex > 0 ? m_riskFilterCombo->currentText() : QString();
     const QString textFilter = m_filterEdit->text().trimmed();
-    const bool active = categoryFilter >= 0 || !riskFilter.isEmpty() || !textFilter.isEmpty();
+    // active：任一筛选条件生效（含判定标签），用于记住和恢复未筛选时的选中行与滚动位置。
+    const bool active = categoryFilter >= 0 || verdictFilterActive() || !textFilter.isEmpty();
     if (active && !m_filterActive)
     {
         m_unfilteredSelection = m_resultTable->currentIndex();
@@ -643,9 +583,10 @@ void KernelPatchHookAuditTab::applyFilter(const bool allowDeferred)
         {
             const auto& entry = m_allEntries[sourceIndex];
             visible = (categoryFilter < 0 || static_cast<int>(entry.category) == categoryFilter)
-                && (riskFilter.isEmpty() || entry.riskLevel == riskFilter)
                 && (textFilter.isEmpty() || entry.moduleName.contains(textFilter, Qt::CaseInsensitive)
                     || entry.targetName.contains(textFilter, Qt::CaseInsensitive));
+            // 类别与文字之外再叠加判定筛选标签：读该行判定单元格，与标签计数同一谓词。
+            visible = visible && verdictRowVisible(row);
         }
         if (!visible) excluded.insert(m_resultTable->model()->index(row, 0));
         else if (firstVisible < 0) firstVisible = row;
@@ -665,6 +606,8 @@ void KernelPatchHookAuditTab::applyFilter(const bool allowDeferred)
         m_unfilteredSelection = QPersistentModelIndex();
     }
     m_filterActive = active;
+    // 计数按类别范围内的全部行统计（不受文字搜索影响），摘要行的“显示 N 项”取本次筛选结果。
+    refreshVerdictSummary();
 }
 
 // ----------------------------------------------------------------
@@ -696,36 +639,18 @@ QString KernelPatchHookAuditTab::specialPageIdForCategory(const audit::Category 
 }
 
 // buildRowJumpPlan：冻结一行的跳转信息。
-// 第 0 列 UserRole 保存 m_allEntries 下标；新扫描结果可能已写入 m_allEntries
-// 而表格重建仍在延后，所以再用“目标”“当前地址”两列的显示文字核对是否仍是同一条。
+// 行号到条目的核对交给 entryForRow（第 0 列下标 + “目标”“当前地址”两列显示文字一致才算同一条）：
+// 新扫描结果可能已写入 m_allEntries 而表格重建仍在延后，对不上时返回无效计划。
 KernelPatchHookAuditTab::RowJumpPlan KernelPatchHookAuditTab::buildRowJumpPlan(const int tableRow) const
 {
     RowJumpPlan plan;
-    if (tableRow < 0 || tableRow >= m_resultTable->rowCount())
+    // entryRecord：与该行显示一致的条目；为空表示没有命中行或表格与数据已不一致。
+    const AuditEntry* entryRecord = entryForRow(tableRow);
+    if (entryRecord == nullptr)
     {
         return plan;
     }
-    // indexItem：保存数据下标的第 0 列；targetItem / addressItem：用于一致性核对。
-    const QTableWidgetItem* indexItem = m_resultTable->item(tableRow, ColCategory);
-    const QTableWidgetItem* targetItem = m_resultTable->item(tableRow, ColTarget);
-    const QTableWidgetItem* addressItem = m_resultTable->item(tableRow, ColAddress);
-    if (indexItem == nullptr || targetItem == nullptr || addressItem == nullptr)
-    {
-        return plan;
-    }
-    // sourceIndex：该行在 m_allEntries 中的下标。
-    const std::size_t sourceIndex = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
-    if (sourceIndex >= m_allEntries.size())
-    {
-        return plan;
-    }
-    const AuditEntry& entry = m_allEntries[sourceIndex];
-    // expectedAddressText：按填表规则格式化的地址文字；地址为 0 时该列为空。
-    const QString expectedAddressText = entry.address != 0 ? hex64(entry.address) : QString();
-    if (targetItem->text() != entry.targetName || addressItem->text() != expectedAddressText)
-    {
-        return plan;
-    }
+    const AuditEntry& entry = *entryRecord;
 
     // 核对通过：地址取“当前地址”列，专项页按类别决定。
     plan.rowValid = true;
@@ -803,401 +728,4 @@ void KernelPatchHookAuditTab::openDisassemblyForRow(const int tableRow)
         return;
     }
     ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
-}
-
-
-// ================================================================
-// 子扫描函数——均为 static，不访问成员，可在后台线程安全调用。
-// ================================================================
-
-// ----------------------------------------------------------------
-// scanInlineHooks：扫描内核 Inline Hook。
-// 将 status 非 CLEAN 的条目视为可疑并追加到 out。
-// ----------------------------------------------------------------
-
-void KernelPatchHookAuditTab::scanInlineHooks(
-    std::vector<AuditEntry>& out,
-    const std::shared_ptr<std::atomic_bool>& cancel,
-    std::vector<audit::QueryIssue>& issues)
-{
-    if (cancel->load())
-    {
-        return;
-    }
-
-    // 栈构造 DriverClient——无单例。
-    const ksword::ark::DriverClient client;
-    auto result = client.scanInlineHooks();
-    if (!audit::CheckQuery(issues, QStringLiteral("Inline Hook"), result.io.ok,
-        result.status == KSWORD_ARK_KERNEL_HOOK_STATUS_CLEAN && result.lastStatus >= 0
-            && result.entries.size() == result.returnedCount
-            && result.returnedCount >= result.totalCount, result.lastStatus, result.io.win32Error))
-    {
-        return;
-    }
-
-    if (std::any_of(result.entries.begin(), result.entries.end(), [](const auto& entry)
-        { return entry.status == KSWORD_ARK_KERNEL_HOOK_STATUS_READ_FAILED; }))
-    {
-        issues.push_back({QStringLiteral("Inline Hook"), QStringLiteral("查询结果不完整"), result.lastStatus, 0});
-    }
-    for (const auto& e : result.entries)
-    {
-        if (cancel->load())
-        {
-            return;
-        }
-        // CLEAN 不报告；读取失败保留覆盖缺口和参考行。
-        if (e.status == KSWORD_ARK_KERNEL_HOOK_STATUS_CLEAN)
-        {
-            continue;
-        }
-
-        AuditEntry entry;
-        entry.category = audit::Category::Inline;
-        entry.moduleName = QString::fromStdWString(e.moduleName);
-        entry.targetName = QString::fromStdString(e.functionName);
-        entry.address = e.targetAddress;
-        entry.expected = e.functionAddress;
-        entry.currentBytes = bytesToHex(e.currentBytes);
-        entry.baselineBytes = bytesToHex(e.expectedBytes);
-
-        // 风险分级：SUSPICIOUS 和 PATCHED 视为 Critical，其余 Warning。
-        if (e.status == KSWORD_ARK_KERNEL_HOOK_STATUS_SUSPICIOUS
-            || e.status == KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED)
-        {
-            entry.riskLevel = QStringLiteral("Critical");
-        }
-        else
-        {
-            entry.riskLevel = QStringLiteral("Warning");
-        }
-
-        // 目标模块名作为详情补充。
-        entry.detail = QString::fromStdWString(e.targetModuleName);
-        out.push_back(std::move(entry));
-    }
-}
-
-// ----------------------------------------------------------------
-// scanIatEatHooks：扫描内核 IAT/EAT 重定向。
-// status 非 CLEAN 的条目视为可疑。
-// ----------------------------------------------------------------
-
-void KernelPatchHookAuditTab::scanIatEatHooks(
-    std::vector<AuditEntry>& out,
-    const std::shared_ptr<std::atomic_bool>& cancel,
-    std::vector<audit::QueryIssue>& issues)
-{
-    if (cancel->load())
-    {
-        return;
-    }
-
-    const ksword::ark::DriverClient client;
-    auto result = client.enumerateIatEatHooks();
-    if (!audit::CheckQuery(issues, QStringLiteral("IAT/EAT"), result.io.ok,
-        result.status == KSWORD_ARK_KERNEL_HOOK_STATUS_CLEAN && result.lastStatus >= 0
-            && result.entries.size() == result.returnedCount
-            && result.returnedCount >= result.totalCount, result.lastStatus, result.io.win32Error))
-    {
-        return;
-    }
-
-    if (std::any_of(result.entries.begin(), result.entries.end(), [](const auto& entry)
-        { return entry.status == KSWORD_ARK_KERNEL_HOOK_STATUS_READ_FAILED; }))
-    {
-        issues.push_back({QStringLiteral("IAT/EAT"), QStringLiteral("查询结果不完整"), result.lastStatus, 0});
-    }
-    for (const auto& e : result.entries)
-    {
-        if (cancel->load())
-        {
-            return;
-        }
-        if (e.status == KSWORD_ARK_KERNEL_HOOK_STATUS_CLEAN)
-        {
-            continue;
-        }
-
-        AuditEntry entry;
-        // IAT 和 EAT 分别标注类别。
-        entry.category =
-            (e.hookClass == KSWORD_ARK_IAT_EAT_HOOK_CLASS_EAT)
-                ? audit::Category::Eat
-                : audit::Category::Iat;
-        entry.moduleName = QString::fromStdWString(e.moduleName);
-        entry.targetName = QString::fromStdString(e.functionName);
-        entry.address = e.currentTarget;
-        entry.expected = e.expectedTarget;
-
-        // 风险分级——与 Inline Hook 一致。
-        if (e.status == KSWORD_ARK_KERNEL_HOOK_STATUS_SUSPICIOUS
-            || e.status == KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED)
-        {
-            entry.riskLevel = QStringLiteral("Critical");
-        }
-        else
-        {
-            entry.riskLevel = QStringLiteral("Warning");
-        }
-
-        // 导入来源模块 + 目标模块。
-        entry.detail = QString::fromStdWString(e.importModuleName)
-            + QStringLiteral(" -> ")
-            + QString::fromStdWString(e.targetModuleName);
-        out.push_back(std::move(entry));
-    }
-}
-
-// ----------------------------------------------------------------
-// scanSsdtEntries：扫描 SSDT 和 ShadowSSDT。
-// 服务例程不属于期望内核模块的条目视为可疑。
-// ----------------------------------------------------------------
-
-void KernelPatchHookAuditTab::scanSsdtEntries(
-    std::vector<AuditEntry>& out,
-    const std::shared_ptr<std::atomic_bool>& cancel,
-    std::vector<audit::QueryIssue>& issues)
-{
-    if (cancel->load())
-    {
-        return;
-    }
-
-    const ksword::ark::DriverClient client;
-    for (const bool shadow : {false, true})
-    {
-        if (cancel->load())
-        {
-            return;
-        }
-        const QString stage = shadow ? QStringLiteral("ShadowSSDT") : QStringLiteral("SSDT");
-        const auto before = audit::QueryModules(); // 查询前冻结加载范围。
-        const auto result = shadow ? client.enumerateShadowSsdt() : client.enumerateSsdt(0UL);
-        const auto after = audit::QueryModules(); // 查询后排除卸载/重载后的旧范围。
-        if (!audit::CheckQuery(issues, stage, result.io.ok,
-            result.serviceTableBase != 0 && result.serviceCountFromTable != 0
-                && result.entries.size() == result.returnedCount
-                && result.returnedCount >= result.totalCount, result.io.ntStatus, result.io.win32Error))
-        {
-            continue;
-        }
-        bool unknown = false; // 无法定位的服务必须保留未知状态。
-        for (const auto& source : result.entries)
-        {
-            if (cancel->load())
-            {
-                return;
-            }
-            const auto owner = audit::ResolveServiceOwner(source.serviceRoutineAddress,
-                (source.flags & KSWORD_ARK_SSDT_ENTRY_FLAG_TABLE_ADDRESS_VALID) != 0,
-                shadow, before, after);
-            if (owner.ownership == audit::Ownership::Expected)
-            {
-                continue;
-            }
-            AuditEntry entry; // 导出源模块名不参与目标地址归属。
-            entry.category = shadow ? audit::Category::ShadowSsdt : audit::Category::Ssdt;
-            entry.moduleName = QString::fromStdString(owner.moduleName);
-            entry.targetName = QString::fromStdString(source.serviceName);
-            entry.address = source.serviceRoutineAddress;
-            entry.riskLevel = owner.ownership == audit::Ownership::Unknown
-                ? QStringLiteral("Info") : QStringLiteral("Critical");
-            entry.detail = owner.ownership == audit::Ownership::Unknown
-                ? QStringLiteral("未验证") : QStringLiteral("#%1").arg(source.serviceIndex);
-            unknown = unknown || owner.ownership == audit::Ownership::Unknown;
-            out.push_back(std::move(entry));
-        }
-        if (unknown || !before.available || !after.available)
-        {
-            issues.push_back({stage, QStringLiteral("模块范围不可用或已变化"), after.status, 0});
-        }
-    }
-}
-
-// ----------------------------------------------------------------
-// scanObjectTypeProcedures：扫描 ObjectType 方法指针完整性。
-// riskFlags 非零的条目视为可疑。
-// ----------------------------------------------------------------
-
-void KernelPatchHookAuditTab::scanObjectTypeProcedures(
-    std::vector<AuditEntry>& out,
-    const std::shared_ptr<std::atomic_bool>& cancel,
-    std::vector<audit::QueryIssue>& issues)
-{
-    if (cancel->load())
-    {
-        return;
-    }
-
-    const ksword::ark::DriverClient client;
-    auto result = client.enumObjectTypeProcedures();
-    if (!audit::CheckQuery(issues, QStringLiteral("ObjectType"), result.io.ok && !result.unsupported,
-        !result.truncated && !result.skippedTypes && result.lastStatus >= 0
-            && result.entries.size() == result.returnedCount
-            && result.status == KSWORD_ARK_OBJECT_TYPE_TABLE_STATUS_OK
-            && result.layoutState == KSWORD_ARK_OBJTYPE_LAYOUT_VALIDATED,
-        result.lastStatus, result.io.win32Error))
-    {
-        return;
-    }
-    if (result.layoutState != KSWORD_ARK_OBJTYPE_LAYOUT_VALIDATED)
-    {
-        return; // 未验证的结构不得据此给出确定的劫持结论。
-    }
-
-
-    // 响应级状态不影响逐条判断——只要有 entries 就处理。
-    for (const auto& e : result.entries)
-    {
-        if (cancel->load())
-        {
-            return;
-        }
-        // 只报告有风险标志的条目。
-        if (e.riskFlags == KSWORD_ARK_DRIVER_INTEGRITY_RISK_NONE)
-        {
-            continue;
-        }
-
-        AuditEntry entry;
-        entry.category = audit::Category::ObjectType;
-        entry.moduleName = QString::fromStdWString(e.ownerModule);
-        entry.targetName = QString::fromStdWString(e.typeName);
-        entry.address = e.targetAddress;
-
-        // 有 detour 跳板的视为 Critical，其余 Warning。
-        if (e.detourTargetAddress != 0
-            || (e.riskFlags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK) != 0)
-        {
-            entry.riskLevel = QStringLiteral("Critical");
-        }
-        else
-        {
-            entry.riskLevel = QStringLiteral("Warning");
-        }
-
-        // 节名和 detour 落点作为详情。
-        entry.detail = QString::fromStdWString(e.sectionName);
-        if (e.detourTargetAddress != 0)
-        {
-            entry.detail += QStringLiteral(" detour=")
-                + hex64(e.detourTargetAddress);
-        }
-        out.push_back(std::move(entry));
-    }
-}
-
-// ----------------------------------------------------------------
-// scanDriverIntegrity：查询驱动 / IDT 完整性证据。
-// riskFlags 非零的证据行追加。
-// ----------------------------------------------------------------
-
-void KernelPatchHookAuditTab::scanDriverIntegrity(
-    std::vector<AuditEntry>& out,
-    const std::shared_ptr<std::atomic_bool>& cancel,
-    std::vector<audit::QueryIssue>& issues)
-{
-    if (cancel->load())
-    {
-        return;
-    }
-
-    const ksword::ark::DriverClient client;
-
-    // queryDriverIntegrity 聚合 DriverObject/LDR/FastIo/CPU/IDT 证据。
-    auto result = client.queryDriverIntegrity();
-
-    if (!audit::CheckQuery(issues, QStringLiteral("Driver integrity"), result.io.ok && !result.unsupported,
-        result.queryStatus == KSWORD_ARK_DRIVER_INTEGRITY_STATUS_OK && result.statusFlags == 0
-            && result.entries.size() == result.returnedCount
-            && result.returnedCount >= result.totalCount && result.lastStatus >= 0,
-        result.lastStatus, result.io.win32Error))
-    {
-        return;
-    }
-
-    for (const auto& e : result.entries)
-    {
-        if (cancel->load())
-        {
-            return;
-        }
-        // 只报告有风险标志的行。
-        if (e.riskFlags == KSWORD_ARK_DRIVER_INTEGRITY_RISK_NONE)
-        {
-            continue;
-        }
-
-        AuditEntry entry;
-        entry.category = audit::Category::Integrity;
-        entry.moduleName = QString::fromStdWString(e.ownerModule);
-        entry.address = e.targetAddress;
-
-        // 高风险标志 Critical，其余 Warning。
-        const bool highRisk =
-            (e.riskFlags & (KSWORD_ARK_DRIVER_INTEGRITY_RISK_OUTSIDE_DRIVER_IMAGE
-                | KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK
-                | KSWORD_ARK_DRIVER_INTEGRITY_RISK_PROC_DETOUR
-                | KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_WP_DISABLED)) != 0;
-        entry.riskLevel = highRisk
-            ? QStringLiteral("Critical")
-            : QStringLiteral("Warning");
-
-        entry.detail = QString::fromStdWString(e.detail);
-        out.push_back(std::move(entry));
-    }
-}
-
-// ================================================================
-// 工具函数
-// ================================================================
-
-// hex64：格式化 64 位值为 "0x" 前缀十六进制。
-QString KernelPatchHookAuditTab::hex64(const std::uint64_t value)
-{
-    return QStringLiteral("0x%1")
-        .arg(value, 16, 16, QLatin1Char('0'));
-}
-
-// bytesToHex：字节向量转为空格分隔的十六进制（最多显示 16 字节）。
-QString KernelPatchHookAuditTab::bytesToHex(
-    const std::vector<std::uint8_t>& bytes)
-{
-    if (bytes.empty())
-    {
-        return {};
-    }
-    QString result;
-    const int limit = std::min(static_cast<int>(bytes.size()), 16);
-    for (int i = 0; i < limit; ++i)
-    {
-        if (i > 0)
-        {
-            result += QLatin1Char(' ');
-        }
-        result += QStringLiteral("%1")
-            .arg(bytes[i], 2, 16, QLatin1Char('0'));
-    }
-    // 超过 16 字节时追加省略号。
-    if (static_cast<int>(bytes.size()) > limit)
-    {
-        result += QStringLiteral("...");
-    }
-    return result;
-}
-
-// riskSortKey：Critical=0, Warning=1, Info=2。
-int KernelPatchHookAuditTab::riskSortKey(const QString& risk)
-{
-    if (risk == QStringLiteral("Critical"))
-    {
-        return 0;
-    }
-    if (risk == QStringLiteral("Warning"))
-    {
-        return 1;
-    }
-    return 2;
 }

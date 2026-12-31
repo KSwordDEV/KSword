@@ -1708,10 +1708,8 @@ void MemoryDock::detachProcess()
     {
         m_processPteTranslateStatusLabel->setText(QStringLiteral("状态：请先附加进程。"));
     }
-    if (m_processMemoryEvidenceStatusLabel != nullptr)
-    {
-        m_processMemoryEvidenceStatusLabel->setText(QStringLiteral("状态：请先附加进程。"));
-    }
+    // 进程内存证据：判定计数清零、说明条隐藏，摘要行回到“请先附加进程”。
+    ksword::memory_dock::EvidenceVerdictPanel::reset(*this, ksword::memory_dock::EvidencePage::ProcessEvidence);
 
     updateStatusBarText();
 
@@ -2477,7 +2475,7 @@ QVariant MemoryDock::coreCell(const CoreProjectionData& data, const std::size_t 
 
 bool MemoryDock::sameCoreRequest(const CoreProjectionData& left, const CoreProjectionData& right)
 {
-    return left.kind == right.kind && left.extraSource == right.extraSource && left.extraRisk == right.extraRisk && left.processes == right.processes && left.modules == right.modules && left.regions == right.regions
+    return left.kind == right.kind && left.extraSource == right.extraSource && left.extraRisk == right.extraRisk && left.verdictFilter == right.verdictFilter && left.processes == right.processes && left.modules == right.modules && left.regions == right.regions
         && left.filter == right.filter && left.pid == right.pid && left.target == right.target
         && left.localeGeneration == right.localeGeneration && left.languageId == right.languageId
         && left.committed == right.committed && left.image == right.image && left.readable == right.readable
@@ -2654,12 +2652,13 @@ void MemoryDock::publishCoreProjection(const std::shared_ptr<CoreProjectionData>
     if (data->extraSource) {
         const auto count = data->rows->size() == 1 && data->rows->front() == SIZE_MAX ? 0U : data->rows->size();
         switch (data->kind) {
-        case CoreKind::KernelExecutable: m_kernelExecutableVisibleCount = count; if (!data->statusTemplate.isEmpty() && m_kernelExecutableStatusLabel) { m_kernelExecutableStatusLabel->setText(data->statusTemplate.arg(count)); } break;
-        case CoreKind::KernelEvidence: m_kernelMemoryEvidenceVisibleCount = count; if (!data->statusTemplate.isEmpty() && m_kernelMemoryEvidenceStatusLabel) { m_kernelMemoryEvidenceStatusLabel->setText(data->statusTemplate.arg(count)); } break;
+        case CoreKind::KernelExecutable: m_kernelExecutableVisibleCount = count; break;
+        case CoreKind::KernelEvidence: m_kernelMemoryEvidenceVisibleCount = count; break;
         case CoreKind::PteEvidence: m_processPteTranslateVisibleCount = count; break;
         case CoreKind::ProcessEvidence: m_processMemoryEvidenceVisibleCount = count; break;
         default: break;
         }
+        ksword::memory_dock::EvidenceVerdictPanel::onProjectionPublished(*this, data->kind); // 三个证据页：刷新摘要行显示数与说明条。
         if (!owner) { return; }
     }
     if (data->kind == CoreKind::Processes) {
@@ -2696,8 +2695,9 @@ void MemoryDock::pollCoreProjection()
                 QAbstractItemView* view = job->data->kind == CoreKind::Processes ? static_cast<QAbstractItemView*>(m_processTable) : job->data->kind == CoreKind::Modules ? static_cast<QAbstractItemView*>(m_moduleTable) : job->data->kind == CoreKind::Regions ? m_regionTable : extraCoreTable(job->data->kind);
                 if (view) { view->setEnabled(true); }
                 if (!owner) { return; }
-                QLabel* label = job->data->kind == CoreKind::Processes ? m_processCountLabel : job->data->kind == CoreKind::Modules ? m_moduleStatusLabel : job->data->kind == CoreKind::Regions ? m_regionStatusLabel : job->data->kind == CoreKind::KernelExecutable ? m_kernelExecutableStatusLabel : job->data->kind == CoreKind::KernelEvidence ? m_kernelMemoryEvidenceStatusLabel : job->data->kind == CoreKind::PteEvidence ? m_processPteTranslateStatusLabel : job->data->kind == CoreKind::ProcessEvidence ? m_processMemoryEvidenceStatusLabel : job->data->kind == CoreKind::SearchResults ? m_scanStatusLabel : nullptr;
+                QLabel* label = job->data->kind == CoreKind::Processes ? m_processCountLabel : job->data->kind == CoreKind::Modules ? m_moduleStatusLabel : job->data->kind == CoreKind::Regions ? m_regionStatusLabel : job->data->kind == CoreKind::PteEvidence ? m_processPteTranslateStatusLabel : job->data->kind == CoreKind::SearchResults ? m_scanStatusLabel : nullptr;
                 if (label) { label->setText(ks::i18n::packedSourceText(QStringLiteral("Memory table projection failed"))); }
+                ksword::memory_dock::EvidenceVerdictPanel::onProjectionFailed(*this, job->data->kind); // 三个证据页：失败原因写在页底摘要行。
             } else { m_coreReady[kind] = job->data; }
         }
     }

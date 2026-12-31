@@ -573,6 +573,7 @@ public:
     static ks::ui::PageNavigationCatalog selfDriverNavigationCatalog(const KernelDock* existing = nullptr);
     QWidget* activateSelfDriverNavigationDescriptor(const QString& id);
     QWidget* activateNavigationDescriptor(const QString& id);
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId); // 首页带筛选跳转：识别页与筛选 id 后清空搜索词并切换判定筛选，未识别返回 false（KernelDock.NavigationFilter.cpp）。
 
     // 析构函数：
     // - 资源由 Qt 父子机制与容器自动释放。
@@ -1208,7 +1209,7 @@ private:
     QLineEdit* m_inlineHookFilterEdit = nullptr;            // m_inlineHookFilterEdit：本地筛选框。
     QLineEdit* m_inlineHookModuleEdit = nullptr;            // m_inlineHookModuleEdit：R0 模块过滤框。
     QComboBox* m_inlineHookIncludeCombo = nullptr;          // m_inlineHookIncludeCombo：扫描范围选项。
-    QLabel* m_inlineHookStatusLabel = nullptr;              // m_inlineHookStatusLabel：状态文本。
+    friend class KernelDockVerdictAccess;                   // 判定骨架入口（KernelDockVerdictUi.h）：读写三页控件、结果表与快照行；采集状态改由页底摘要行显示。
     KernelResultTable* m_inlineHookTable = nullptr;              // m_inlineHookTable：Inline Hook 表格。
     ks::ui::StructuredFieldView* m_inlineHookDetailEditor = nullptr;   // m_inlineHookDetailEditor：详情文本框。
 
@@ -1223,7 +1224,6 @@ private:
     QLineEdit* m_iatEatHookFilterEdit = nullptr;            // m_iatEatHookFilterEdit：本地筛选框。
     QLineEdit* m_iatEatHookModuleEdit = nullptr;            // m_iatEatHookModuleEdit：R0 模块过滤框。
     QComboBox* m_iatEatHookIncludeCombo = nullptr;          // m_iatEatHookIncludeCombo：IAT/EAT 范围选项。
-    QLabel* m_iatEatHookStatusLabel = nullptr;              // m_iatEatHookStatusLabel：状态文本。
     KernelResultTable* m_iatEatHookTable = nullptr;              // m_iatEatHookTable：IAT/EAT 表格。
     ks::ui::StructuredFieldView* m_iatEatHookDetailEditor = nullptr;   // m_iatEatHookDetailEditor：详情文本框。
 

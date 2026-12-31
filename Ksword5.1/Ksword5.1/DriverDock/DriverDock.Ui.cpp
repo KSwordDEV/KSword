@@ -7,6 +7,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include "DriverDock.Internal.h"
+#include "DriverDock.IntegrityVerdict.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../KernelDock/KernelThreadAuditTab.h"
 #include "../KernelDock/KernelDock.h"
@@ -125,7 +126,8 @@ namespace ksword::driver_dock_internal
             driverText("driver.header.cpu_vector", QStringLiteral("CPU/Vector")),
             driverText("driver.header.risk", QStringLiteral("风险")),
             driverText("driver.header.confidence", QStringLiteral("置信度")),
-            driverText("driver.header.explanation", QStringLiteral("说明"))
+            driverText("driver.header.explanation", QStringLiteral("说明")),
+            ks::i18n::sourceText(QStringLiteral("判定"))
         };
     }
 
@@ -149,7 +151,8 @@ namespace ksword::driver_dock_internal
             driverText("driver.header.risk", QStringLiteral("风险")),
             driverText("driver.header.source", QStringLiteral("来源")),
             driverText("driver.header.confidence", QStringLiteral("置信度")),
-            driverText("driver.header.detail", QStringLiteral("Detail"))
+            driverText("driver.header.detail", QStringLiteral("Detail")),
+            ks::i18n::sourceText(QStringLiteral("判定"))
         };
     }
 
@@ -440,6 +443,9 @@ void DriverDock::changeEvent(QEvent* event)
         ++m_driverObjectLanguageRevision;
         refreshDriverObjectQueryPresentation();
         rebuildDriverObjectEvidenceViews();
+        // 完整性与 Cross-View 两表的类别、风险、判定文字与页底摘要按当前语言重建（只读缓存，不重新查询）。
+        rebuildDriverIntegrityTable();
+        rebuildModuleCrossViewTable();
     }
     else if (event != nullptr &&
         (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange))
@@ -1375,12 +1381,11 @@ void DriverDock::initializeModuleCrossViewTab()
     ks::ui::ApplyFlatButtonTheme(m_moduleCrossViewRefreshButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
 
-    m_moduleCrossViewStatusLabel = new QLabel(
-        driverText("driver.cross_view.status.waiting", QStringLiteral("状态：等待刷新")),
-        m_moduleCrossViewPage);
+    // 提示标签只放草稿与输入提示（已填入目标、输入有误），为空时隐藏；采集状态写在页底摘要行。
+    m_moduleCrossViewStatusLabel = new QLabel(m_moduleCrossViewPage);
     m_moduleCrossViewStatusLabel->setWordWrap(true);
 
-    // 工具行按“目标 → 填入 → 刷新 → 状态”排列，与完整性页工具行顺序一致。
+    // 工具行按“目标 → 填入 → 刷新 → 提示”排列，与完整性页工具行顺序一致。
     m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewDriverNameEdit, 1);
     m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewModuleBaseEdit);
     m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewFillFromSelectionButton);
@@ -1394,7 +1399,7 @@ void DriverDock::initializeModuleCrossViewTab()
     m_moduleCrossViewTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_cross_view_table"));
     // 模块多来源视图属于核心现场证据，保留完整操作栏。
     ks::ui::SetTableActionBarMode(m_moduleCrossViewTable, ks::ui::TableActionBarMode::Full);
-    m_moduleCrossViewTable->setColumnCount(7);
+    m_moduleCrossViewTable->setColumnCount(CrossViewTableColumnCount);
     m_moduleCrossViewTable->setHorizontalHeaderLabels(driverModuleCrossViewTableHeaders());
     m_moduleCrossViewTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_moduleCrossViewTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1404,11 +1409,11 @@ void DriverDock::initializeModuleCrossViewTab()
     m_moduleCrossViewTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_moduleCrossViewTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_moduleCrossViewTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
-    installDriverTableCopyMenu(m_moduleCrossViewTable);
     m_moduleCrossViewLayout->addWidget(m_moduleCrossViewTable, 1);
 
     addNavigationPage(m_tabWidget,m_moduleCrossViewPage,"module_cross_view",QIcon(":/Icon/process_list.svg"));
-    rebuildModuleCrossViewTable();
+    // 统一列表骨架（判定列、筛选标签、说明条、摘要行、与完整性页共用的右键菜单），并按缓存首次建表。
+    DriverIntegrityVerdictPages::initializeCrossViewPage(*this);
 
     // 每次显示本页时：本页目标为空而完整性页已填写，就带入完整性页的目标，只填写不查询。
     // 复用对象页的显示观察器（只在本页收到 Show 时回调，不扫描其它控件）。
@@ -1585,11 +1590,6 @@ void DriverDock::initializeConnections()
         {
             refreshDriverIntegrityAsync(true);
         });
-    connect(m_integrityRiskOnlyCheck, &QCheckBox::toggled, this, [this]()
-        {
-            rebuildDriverIntegrityTable();
-            showSelectedDriverIntegrityDetail();
-        });
     connect(m_integrityFillFromSelectionButton, &QPushButton::clicked, this, [this]()
         {
             // 按最近一次选择的驱动服务或内核模块填入名称与基址，留在完整性页。
@@ -1603,7 +1603,7 @@ void DriverDock::initializeConnections()
     // 证据投影页：只读刷新和表内选择，不触发任何修复动作。
     connect(m_moduleCrossViewRefreshButton, &QPushButton::clicked, this, [this]()
         {
-            // 读取 Cross-View 页自己的名称框和基址框，输入问题写在本页状态栏。
+            // 读取 Cross-View 页自己的名称框和基址框，输入问题写在本页提示标签。
             refreshDriverIntegrityAsync(false, true);
         });
     connect(m_moduleCrossViewFillFromSelectionButton, &QPushButton::clicked, this, [this]()
@@ -1611,20 +1611,7 @@ void DriverDock::initializeConnections()
             // 按最近一次选择的驱动服务或内核模块填入本页目标，留在本页且不查询。
             fillModuleCrossViewTargetFromSelection();
         });
-    connect(m_moduleCrossViewTable, &QTableWidget::currentCellChanged, this, [this](int, int, int, int)
-        {
-            // 状态栏正在说明问题或写明了结果对应的驱动时，选中行不改写这段文字。
-            if (m_moduleCrossViewStatusHoldsProblem || !m_driverIntegrityResultTarget.isEmpty())
-            {
-                return;
-            }
-            if (m_moduleCrossViewStatusLabel != nullptr && m_moduleCrossViewTable != nullptr)
-            {
-                m_moduleCrossViewStatusLabel->setText(
-                    driverText("driver.cross_view.status.projected", QStringLiteral("状态：当前显示 %1 条投影证据。"))
-                    .arg(m_moduleCrossViewTable->rowCount()));
-            }
-        });
+    // 显示条数与结果范围写在页底摘要行，选中行只刷新说明条（由列表骨架连接）。
 
     // 已卸载驱动页本身仍由 DriverDock.Unloaded.cpp 唯一构建和连接。
     // 这里仅附加远端已有的 PiDDB 精确管理动作，不重复查询、过滤、详情或复制连接。

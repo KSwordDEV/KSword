@@ -33,7 +33,7 @@ namespace ks::ui::page_tours
             // ---- 内存 › 内核可执行页 ----
             {"memory", "kernel_executable", 1, "", "内核可执行页", "列出内核中可执行的内存页，以及所属模块和风险标志。"},
             {"memory", "kernel_executable", 1, "ks_memory_kernel_exec_refresh", "开始扫描", "需先加载内核驱动，点这里扫描一次。"},
-            {"memory", "kernel_executable", 1, "ks_memory_kernel_exec_table", "可执行页表", "默认只列带风险标志的页，取消勾选“仅风险项”可看全部。"},
+            {"memory", "kernel_executable", 1, "ks_memory_kernel_exec_table", "可执行页表", "默认只列带风险标志的页，点工具行末尾的“全部”标签可看全部。"},
             {"memory", "kernel_executable", 1, "ks_memory_kernel_exec_detail", "页详情", "选中一行后，在下方查看该页的完整字段。"},
             // ---- 内存 › 内核内存证据 ----
             {"memory", "kernel_evidence", 1, "", "内核内存证据", "查看内核模块代码等内存区域的权限、哈希和风险。"},

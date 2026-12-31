@@ -21,6 +21,9 @@
 #include <QStyledItemDelegate>
 #include <QTableWidgetItem>
 #include <QVariant>
+#include <QVector>
+
+#include <functional>
 
 class QPainter;
 class QTableView;
@@ -113,7 +116,7 @@ namespace ks::ui
     // - 严重度相同时按显示文字比较，让同一判定的行排在一起；
     // - 任一侧没有排序键时退回 QTableWidgetItem 的默认比较。
     // ============================================================
-    class VerdictTableItem final : public QTableWidgetItem
+    class VerdictTableItem : public QTableWidgetItem
     {
     public:
         // 默认构造：文字为空的单元格，类型沿用 QTableWidgetItem::Type。
@@ -154,4 +157,66 @@ namespace ks::ui
 
         QPointer<QTableView> m_tableView; // 所属表格：用于判断首/末可见列，绘制整行边框。
     };
+
+    // ============================================================
+    // 以下为列表骨架铺开时追加的通用接口（纯函数，不读主题、不读语言，工作线程可调用）。
+    // ============================================================
+
+    // kVerdictFilterAll / kVerdictFilterAttention / kVerdictFilterUnverifiable 作用：
+    // 各列表页与首页跳转共用的筛选 id（“全部”“需关注”“无法检查”）。
+    // 页面专有筛选 id 由页面自行定义，命名沿用小写加下划线（如 "invalid_signature"）。
+    inline constexpr char kVerdictFilterAll[] = "all";
+    inline constexpr char kVerdictFilterAttention[] = "attention";
+    inline constexpr char kVerdictFilterUnverifiable[] = "unverifiable";
+
+    // VerdictLevelSourceText 作用：返回判定等级的通用短文字中文源串（未翻译）。
+    // - NotChecked→“待检查”、Unverifiable→“无法检查”、Trusted→“可信”、
+    //   Notice→“提示”、Suspicious→“可疑”、Danger→“高危”；
+    // - 调用方式：界面线程用 ks::i18n::sourceText(返回值) 翻译；
+    //   KernelDock 工作线程用 resultTexts->sourceText(返回值) 翻译；
+    // - 页面有更具体的判定名（如“签名无效”“隐藏”）时用页面自己的文字，不必调用本函数。
+    QString VerdictLevelSourceText(VerdictLevel level);
+
+    // MakeVerdictTableItem 作用：新建一个只读的判定单元格。
+    // - 写入 DisplayRole=text、kVerdictLevelRole=int(level)、kVerdictSortRole=VerdictSeverityRank(level)，
+    //   toolTip 非空时写入 ToolTipRole；
+    // - 不访问主题与语言，可在工作线程调用（KernelResultTable 的行工厂）；
+    // - 返回：新分配的单元格，所有权交给调用方（setItem 或 KernelResultValues::setItem）。
+    VerdictTableItem* MakeVerdictTableItem(VerdictLevel level, const QString& text,
+        const QString& toolTip = QString());
+
+    // VerdictLevelOfCell 作用：读取判定单元格上的判定等级；cell 为空或没有该角色时返回 NotChecked。
+    VerdictLevel VerdictLevelOfCell(const QTableWidgetItem* cell);
+
+    // ============================================================
+    // VerdictCellFilter
+    // 作用：一个筛选标签对应的“判定单元格谓词”。
+    // - id：与 ResultFilterBar 的筛选 id 相同；
+    // - accepts：入参为该行的判定单元格（可能为空），返回 true 表示该行属于这个筛选；
+    //   accepts 为空表示接受全部行。
+    // 约定：
+    // - 谓词必须是纯函数，只按值捕获，只读单元格数据角色；
+    //   KernelResultTable 会在工作线程上对整张源表调用它来统计计数；
+    // - 页面专有筛选（如“签名无效”）读取页面写在判定单元格上的附加角色
+    //   （做法同 DriverDock 的 ModuleVerdictKindRole），不要去读别的列。
+    // ============================================================
+    struct VerdictCellFilter
+    {
+        QString id;                                                   // id：筛选 id。
+        std::function<bool(const QTableWidgetItem* verdictCell)> accepts; // accepts：行谓词，空表示全部。
+    };
+
+    // MakeAllVerdictCellFilter 作用：返回 id 为 "all"、接受全部行的筛选。
+    VerdictCellFilter MakeAllVerdictCellFilter();
+
+    // MakeAttentionVerdictCellFilter 作用：返回 id 为 "attention"、按 IsAttentionVerdict 判断的筛选。
+    VerdictCellFilter MakeAttentionVerdictCellFilter();
+
+    // MakeLevelVerdictCellFilter 作用：返回只接受指定判定等级的筛选（如 "unverifiable" 对应 Unverifiable）。
+    // 入参 id：筛选 id；level：要接受的等级。
+    VerdictCellFilter MakeLevelVerdictCellFilter(const QString& id, VerdictLevel level);
+
+    // FindVerdictCellFilter 作用：按 id 查找筛选；找不到时返回 nullptr（调用方按“全部”处理）。
+    // 返回的指针指向 filters 内部元素，filters 改变后失效。
+    const VerdictCellFilter* FindVerdictCellFilter(const QVector<VerdictCellFilter>& filters, const QString& id);
 }

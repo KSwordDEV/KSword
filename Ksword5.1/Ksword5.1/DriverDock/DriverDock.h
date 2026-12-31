@@ -40,6 +40,9 @@ namespace ks::ui { class AsyncOperation; class AsyncOperationToken; }
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 namespace ks::ui { class InlineProgressStrip; } // 页面内进度行（服务刷新、模块证据、模块 Dump）。
 namespace ks::ui { class NumericValueEdit; } // 共享数值输入框（完整性与 Cross-View 页的模块基址）。
+// 驱动完整性与 Module Cross-View 两页的列表骨架实现（友元）与页面状态，定义在 DriverDock.IntegrityVerdict.h。
+class DriverIntegrityVerdictPages;
+struct DriverIntegrityVerdictState;
 
 // Qt 前置声明：减少头文件编译耦合。
 class QCheckBox;
@@ -118,9 +121,10 @@ public:
         const QString& rawImagePath,
         const ks::ui::AsyncOperationToken& token);
 
-    // applyNavigationFilter 作用：首页体检跳到“内核模块”后清空文字搜索并切换判定筛选标签；
-    // 认识的 id：all / attention / invalid_signature / suspicious_evidence / unverifiable，不认识的 id 只跳转不筛选。
-    // 入参 pageId：页面目录 id（只处理 kernel_modules）；filterId：筛选 id。返回：是否切换到该筛选。
+    // applyNavigationFilter 作用：带筛选跳转后切换目标页的判定筛选标签，不认识的页或 id 只跳转不筛选。
+    // kernel_modules（先清空文字搜索）：all / attention / invalid_signature / suspicious_evidence / unverifiable；
+    // integrity：all / attention / flagged / unverifiable；module_cross_view：all / attention / mismatch / unverifiable。
+    // 入参 pageId：页面目录 id；filterId：筛选 id。返回：是否切换到该筛选。
     bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
 protected:
@@ -137,6 +141,8 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    // 两页列表骨架实现（DriverDock.IntegrityVerdict.h）需要读写本类的页面控件与完整性缓存。
+    friend class DriverIntegrityVerdictPages;
     static QString navigationTitle(const char* id);
     QWidget* navigationPage(const QString& id) const;
     int addNavigationPage(QTabWidget* tabs, QWidget* page, const char* id, const QIcon& icon);
@@ -484,13 +490,6 @@ private:
     // - 返回：无；本页已有任何输入时保持用户填写的内容。
     void prefillModuleCrossViewTargetFromIntegrity();
 
-    // setModuleCrossViewStatus：
-    // - 作用：写模块 Cross-View 页状态栏，出问题时用错误色标出；
-    // - 调用方式：本页输入校验、填入目标、查询开始与查询结束时调用；
-    // - 输入 text：状态文字；problem：true 表示输入或查询出了问题；
-    // - 返回：无；颜色没有变化时不重写样式表。
-    void setModuleCrossViewStatus(const QString& text, bool problem);
-
     // refreshDriverIntegrityAsync：
     // - 异步调用 ArkDriverClient::queryDriverIntegrity / queryKernelCpuIntegrity；
     // - 参数 cpuOnly 为 true 时只请求 CPU/IDT/MSR 证据；
@@ -500,13 +499,13 @@ private:
     void refreshDriverIntegrityAsync(bool cpuOnly, bool fromModuleCrossView = false);
 
     // rebuildDriverIntegrityTable：
-    // - 按当前缓存和风险过滤重绘完整性证据表；
+    // - 按当前缓存和判定筛选标签重绘完整性证据表，末尾刷新详情、计数、页底摘要与说明条；
     // - 不重新访问驱动；
     // - 返回：无。
     void rebuildDriverIntegrityTable();
 
-    // rebuildModuleCrossViewTable：
-    // - 作用：按当前 Driver Integrity 缓存重绘 Module Cross-View 证据表；
+    // rebuildModuleCrossViewTable（定义在 DriverDock.CrossViewVerdict.cpp）：
+    // - 作用：按当前 Driver Integrity 缓存与判定筛选标签重绘 Module Cross-View 证据表；
     // - 处理逻辑：只显示 ModuleView / PsLoadedModules / DriverObject / DriverSection / DeviceChain / Service 等证据；
     // - 返回：无。
     void rebuildModuleCrossViewTable();
@@ -966,9 +965,8 @@ private:
     ks::ui::NumericValueEdit* m_moduleCrossViewModuleBaseEdit = nullptr; // 本页要对比的模块基址输入框（默认十六进制，留空为 0）。
     QPushButton* m_moduleCrossViewFillFromSelectionButton = nullptr; // 从驱动列表选中项填入本页目标。
     QPushButton* m_moduleCrossViewRefreshButton = nullptr; // 刷新按钮。
-    QLabel* m_moduleCrossViewStatusLabel = nullptr;    // 状态标签。
+    QLabel* m_moduleCrossViewStatusLabel = nullptr;    // 草稿与输入提示标签（为空时隐藏）；采集状态在页底摘要行。
     QTableWidget* m_moduleCrossViewTable = nullptr;    // 模块 Cross-View 表。
-    bool m_moduleCrossViewStatusHoldsProblem = false;  // 状态栏正在显示输入或查询问题；选中表格行时不覆盖。
 
     // ========================= 页签5：驱动完整性 =========================
     QWidget* m_integrityPage = nullptr;               // 驱动完整性页容器。
@@ -979,9 +977,9 @@ private:
     QPushButton* m_integrityFillFromSelectionButton = nullptr; // 从当前选择填充 DriverObject 名称。
     QPushButton* m_integrityRefreshButton = nullptr;  // 查询 DriverObject/LDR/FastIo/CPU 证据。
     QPushButton* m_integrityCpuOnlyButton = nullptr;  // 查询 CPU entry evidence。
-    QCheckBox* m_integrityRiskOnlyCheck = nullptr;    // 仅显示风险项。
+    std::shared_ptr<DriverIntegrityVerdictState> m_integrityVerdictState; // 两页骨架控件与采集状态（筛选、说明条、摘要行、采集时间），首次建页时创建。
     QSpinBox* m_integrityMaxRowsSpin = nullptr;       // 最大返回行数。
-    QLabel* m_integrityStatusLabel = nullptr;         // 查询状态标签。
+    QLabel* m_integrityStatusLabel = nullptr;         // 草稿与输入提示标签（为空时隐藏）；采集状态在页底摘要行。
     QTableWidget* m_integrityTable = nullptr;         // 完整性证据表。
     ks::ui::StructuredFieldView* m_integrityDetailEdit = nullptr; // 完整性详情编辑器，只读展示原始 R0 明细。
     bool m_integrityQuerying = false;                 // 完整性查询中标记。

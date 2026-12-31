@@ -20,7 +20,6 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaObject>
@@ -41,8 +40,9 @@ using ksword::kernel_dock_internal::kernelText;
 
 namespace
 {
-    // 表格列：类型索引、类型名、方法、槽位地址、目标地址、归属模块、所在节、风险、状态。
-    constexpr int kColumnCount = 9;
+    // 表格列：类型索引、类型名、方法、槽位地址、目标地址、归属模块、所在节、风险、状态、判定。
+    // 判定列追加在最后（逻辑列 9），显示位置由 installVerdictPanels 移到“方法”右侧。
+    constexpr int kColumnCount = 10;
     constexpr int kColumnRisk = 7;
 
     QString buttonStyle()
@@ -56,11 +56,6 @@ namespace
             .arg(KswordTheme::TextPrimaryHex(), KswordTheme::SurfaceAltHex(), KswordTheme::BorderHex());
     }
 
-    QString statusLabelStyle(const QString& colorHex)
-    {
-        return QStringLiteral("color:%1;font-weight:600;").arg(colorHex);
-    }
-
     QTableWidgetItem* readOnlyItem(const QString& text)
     {
         auto* item = new QTableWidgetItem(text);
@@ -72,6 +67,10 @@ namespace
 KernelObjectTypeProcedureTab::KernelObjectTypeProcedureTab(QWidget* parent)
     : QWidget(parent)
 {
+    // 判定列必须是最后一个逻辑列：新增列只能插在它前面并同步这里的列数。
+    static_assert(kVerdictColumn == kColumnCount - 1);
+    // objectName：KernelDock 带筛选跳转时按名称找到本页（本类没有 Q_OBJECT，不能 qobject_cast）。
+    setObjectName(QStringLiteral("ksKernelObjectTypeProcedureTab"));
     initializeUi();
 }
 
@@ -84,23 +83,6 @@ void KernelObjectTypeProcedureTab::requestInitialRefresh()
 
     m_initialRefreshRequested = true;
     refreshAsync();
-}
-
-void KernelObjectTypeProcedureTab::changeEvent(QEvent* event)
-{
-    QWidget::changeEvent(event);
-    if (event == nullptr)
-    {
-        return;
-    }
-
-    // 单元格前景/底色是绘制路径的 QBrush，换主题后不会自己更新；只重涂已有行与状态标签，不访问驱动。
-    if (event->type() == QEvent::ApplicationPaletteChange ||
-        event->type() == QEvent::PaletteChange)
-    {
-        applyRowHighlights();
-        updateStatusLabel();
-    }
 }
 
 void KernelObjectTypeProcedureTab::initializeUi()
@@ -127,15 +109,12 @@ void KernelObjectTypeProcedureTab::initializeUi()
         kernelText("kernel.object_type_proc.filter.clear", QStringLiteral("清除筛选")),
         this);
     m_clearFilterButton->setStyleSheet(buttonStyle());
-    m_statusLabel = new QLabel(
-        kernelText("kernel.object_type_proc.loading", QStringLiteral("等待查询 ObjectType 方法指针。")),
-        this);
-    m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::TextSecondaryHex()));
-    m_statusLabel->setWordWrap(true);
     toolbar->addWidget(m_refreshButton);
     toolbar->addWidget(m_filterEdit);
     toolbar->addWidget(m_clearFilterButton);
-    toolbar->addWidget(m_statusLabel, 1);
+    // 判定筛选标签紧跟“清除筛选”，右侧留弹性空白；采集状态改由表格下方的摘要行显示。
+    toolbar->addWidget(createVerdictFilterBar());
+    toolbar->addStretch(1);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
 
@@ -166,8 +145,11 @@ void KernelObjectTypeProcedureTab::initializeUi()
         kernelText("kernel.object_type_proc.header.module", QStringLiteral("归属模块")),
         kernelText("kernel.object_type_proc.header.section", QStringLiteral("所在节")),
         kernelText("kernel.object_type_proc.header.risk", QStringLiteral("风险")),
-        kernelText("kernel.object_type_proc.header.state", QStringLiteral("状态"))});
+        kernelText("kernel.object_type_proc.header.state", QStringLiteral("状态")),
+        ks::i18n::sourceText(QStringLiteral("判定"))});
     rootLayout->addWidget(m_table, 1);
+    // 判定列委托与位置、主题切换重新着色、说明条与摘要行都由判定骨架统一安装。
+    installVerdictPanels(rootLayout);
 
     connect(m_refreshButton, &QPushButton::clicked, this, [this]() { refreshAsync(); });
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) { applyFilter(); });
@@ -195,10 +177,8 @@ void KernelObjectTypeProcedureTab::refreshAsync()
     }
     m_refreshRunning = true;
     m_refreshButton->setEnabled(false);
-    m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::TextSecondaryHex()));
-    m_statusLabel->setText(kernelText(
-        "kernel.object_type_proc.refreshing",
-        QStringLiteral("正在读取各对象类型的方法指针并核对归属模块...")));
+    // 摘要行切到“正在采集”；上一轮的表格与计数保持到新结果提交。
+    refreshVerdictSummary();
 
     // 页内进度：一次 R0 查询读取全部对象类型，没有可报告的计数，显示忙碌滑块。
     // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
@@ -295,6 +275,8 @@ void KernelObjectTypeProcedureTab::applySnapshot(Snapshot snapshot)
     m_typeCount = snapshot.typeCount;
     m_truncated = snapshot.truncated;
     m_skippedTypes = snapshot.skippedTypes;
+    // 采集时间：摘要行据此标明当前表格是哪一次查询的结果。
+    m_sampledAt = QDateTime::currentDateTime();
     populateTable();
 }
 
@@ -427,169 +409,13 @@ void KernelObjectTypeProcedureTab::populateTable()
         m_table->setItem(tableRow, 6, readOnlyItem(row.sectionName.isEmpty() ? QStringLiteral("-") : row.sectionName));
         m_table->setItem(tableRow, kColumnRisk, readOnlyItem(ks::ui::integrity::riskText(effectiveRisk(row))));
         m_table->setItem(tableRow, 8, readOnlyItem(stateText(row)));
+        // 判定单元格、整行判定底色与每格悬停说明：本行全部单元格就位后统一写入（本页填表时不开启排序）。
+        applyProcedureVerdict(tableRow, row);
     }
     m_table->resizeColumnsToContents();
-    applyRowHighlights();
+    // applyFilter 末尾会刷新筛选计数与摘要行；重新填表会清空选中，说明条随之刷新。
     applyFilter();
-    updateStatusLabel();
-}
-
-void KernelObjectTypeProcedureTab::applyRowHighlights()
-{
-    if (m_table == nullptr)
-    {
-        return;
-    }
-
-    // 表格行号与 m_rows 下标一一对应（populateTable 按序填充，本页不排序）。
-    const int rowLimit = std::min(m_table->rowCount(), static_cast<int>(m_rows.size()));
-    for (int tableRow = 0; tableRow < rowLimit; ++tableRow)
-    {
-        const ProcedureRow& row = m_rows[static_cast<std::size_t>(tableRow)];
-        const std::uint32_t risk = effectiveRisk(row);
-        // 带 HIDDEN_HOOK 的行由共享呈现单元整行 Danger 高亮，风险单元格文字以“存在隐藏行为”开头；
-        // 风险位为 0 的行不挂 tooltip，避免每格都弹一句“正常”。
-        ks::ui::integrity::applyRowHighlight(
-            m_table,
-            tableRow,
-            ks::ui::integrity::tierOf(risk),
-            risk == 0U ? QString() : rowDetailText(row));
-    }
-}
-
-void KernelObjectTypeProcedureTab::updateStatusLabel()
-{
-    if (m_statusLabel == nullptr || !m_hasResult)
-    {
-        return;
-    }
-
-    QString text;
-    QString colorHex = KswordTheme::TextSecondaryHex();
-    if (m_queryFailed)
-    {
-        text = m_unsupported
-            ? kernelText(
-                "kernel.object_type_proc.unsupported",
-                QStringLiteral("当前驱动不支持 ObjectType 方法指针查询（驱动版本较旧）。"))
-            : kernelText("kernel.object_type_proc.query_failed", QStringLiteral("查询失败：%1"))
-                .arg(m_ioMessage.isEmpty() ? QStringLiteral("-") : m_ioMessage);
-        colorHex = KswordTheme::ErrorHex();
-    }
-    else if (!layoutVerified())
-    {
-        // 布局没通过自验证：不能显示一张空表就完事，必须明说检查没有启用，且这不代表没有 Hook。
-        text = kernelText(
-            "kernel.object_type_proc.layout_unverified",
-            QStringLiteral("本机 ObjectType 方法指针布局未通过运行时自验证，检查未启用（这不代表没有 Hook）。"));
-        // 说明为什么没验证过：这条链路既不依赖 DynData 也不依赖任何导出符号，
-        // 别让人去错误的方向查。
-        QString reasonText;
-        switch (m_layoutReason)
-        {
-        case KSWORD_ARK_OBJTYPE_LAYOUT_REASON_NO_MODULE_SNAPSHOT:
-            reasonText = kernelText(
-                "kernel.object_type_proc.reason.no_module_snapshot",
-                QStringLiteral("原因：没有取到已加载模块快照，无法把任何指针归属到模块。"));
-            break;
-        case KSWORD_ARK_OBJTYPE_LAYOUT_REASON_TOO_FEW_TYPES:
-            reasonText = kernelText(
-                "kernel.object_type_proc.reason.too_few_types",
-                QStringLiteral("原因：能读到的对象类型太少，统计没有意义。"));
-            break;
-        case KSWORD_ARK_OBJTYPE_LAYOUT_REASON_NO_DOMINANT_ANCHOR:
-            reasonText = kernelText(
-                "kernel.object_type_proc.reason.no_dominant_anchor",
-                QStringLiteral("原因：没有哪个偏移上出现足够多类型共享的 ntoskrnl 内指针（找不到唯一的锚点偏移）。"));
-            break;
-        case KSWORD_ARK_OBJTYPE_LAYOUT_REASON_BLOCK_SHAPE_FAILED:
-            reasonText = kernelText(
-                "kernel.object_type_proc.reason.block_shape_failed",
-                QStringLiteral("原因：锚点找到了，但八槽方法指针块没有通过全体对象类型的一致性核对。"));
-            break;
-        case KSWORD_ARK_OBJTYPE_LAYOUT_REASON_OUT_OF_MEMORY:
-            reasonText = kernelText(
-                "kernel.object_type_proc.reason.out_of_memory",
-                QStringLiteral("原因：驱动分配验证工作区失败。"));
-            break;
-        default:
-            break;
-        }
-        if (!reasonText.isEmpty())
-        {
-            text += QStringLiteral(" ") + reasonText;
-        }
-        if (m_layoutAnchorTypes > 0U)
-        {
-            text += QStringLiteral(" ") + kernelText(
-                "kernel.object_type_proc.layout_anchors_v2",
-                QStringLiteral("参与统计的对象类型 %1 个，锚点偏移上共享同一个内核指针的类型 %2 个。"))
-                .arg(m_layoutAnchorTypes)
-                .arg(m_layoutAnchorAgree);
-        }
-        colorHex = KswordTheme::WarningHex();
-    }
-    else
-    {
-        std::uint32_t suspiciousRows = 0;
-        std::uint32_t hiddenRows = 0;
-        // 覆盖度：能给出硬判据的类型（entryFlags 带 TYPE_JUDGED）比上见过的类型总数——
-        // 与 KswordCLI 的 judged_types 是同一个口径。不在这个数里的类型不代表"干净"，
-        // 只代表本版本对它没有硬判据，只是没查出问题。
-        QSet<std::uint32_t> judgedTypeIndices;
-        QSet<std::uint32_t> seenTypeIndices;
-        for (const ProcedureRow& row : m_rows)
-        {
-            const std::uint32_t risk = effectiveRisk(row);
-            if (ks::ui::integrity::tierOf(risk) != ks::ui::integrity::Tier::Clean)
-            {
-                ++suspiciousRows;
-            }
-            if ((risk & KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK) != 0U)
-            {
-                ++hiddenRows;
-            }
-            seenTypeIndices.insert(row.typeIndex);
-            if ((row.entryFlags & KSWORD_ARK_OBJTYPE_ENTRY_FLAG_TYPE_JUDGED) != 0U)
-            {
-                judgedTypeIndices.insert(row.typeIndex);
-            }
-        }
-        text = kernelText(
-            "kernel.object_type_proc.summary_v2",
-            QStringLiteral("布局已验证（方法指针块偏移 %1，参与统计 %2 个对象类型，其中 %3 个共享锚点指针）。类型 %4 个，可疑 %5 行，存在隐藏行为 %6 行，有硬判据覆盖的类型 %7/%8。"))
-            .arg(hex32(m_procedureBlockOffset))
-            .arg(m_layoutAnchorTypes)
-            .arg(m_layoutAnchorAgree)
-            .arg(m_typeCount)
-            .arg(suspiciousRows)
-            .arg(hiddenRows)
-            .arg(judgedTypeIndices.size())
-            .arg(seenTypeIndices.size());
-        // 结果被截断或有类型被跳过时，"0 可疑" 只代表已取到的那部分干净，不能涂成绿色的
-        // "全部干净"——那会让用户把"没查完"读成"查完了、没事"。
-        const bool incomplete = m_truncated || m_skippedTypes;
-        colorHex = hiddenRows != 0U
-            ? KswordTheme::ErrorHex()
-            : (suspiciousRows != 0U || incomplete ? KswordTheme::WarningHex() : KswordTheme::SuccessHex());
-    }
-
-    if (m_truncated && !m_queryFailed)
-    {
-        text += QStringLiteral(" ") + kernelText(
-            "kernel.object_type_proc.truncated",
-            QStringLiteral("结果被截断，未取完全部对象类型。"));
-    }
-    if (m_skippedTypes && !m_queryFailed)
-    {
-        // 表槽读失败的类型没有任何行：不说明的话，"可疑 0 行"会被当成全部干净。
-        text += QStringLiteral(" ") + kernelText(
-            "kernel.object_type_proc.skipped_types",
-            QStringLiteral("部分对象类型的表槽读取失败被跳过，结果不完整。"));
-    }
-    m_statusLabel->setStyleSheet(statusLabelStyle(colorHex));
-    m_statusLabel->setText(text);
-    m_statusLabel->setToolTip(m_ioMessage);
+    refreshVerdictGuidance();
 }
 
 void KernelObjectTypeProcedureTab::applyFilter()
@@ -606,6 +432,8 @@ void KernelObjectTypeProcedureTab::applyFilter()
                 const QTableWidgetItem* item = m_table->item(row, column);
                 matched = item != nullptr && item->text().contains(filterText, Qt::CaseInsensitive);
             }
+            // 文字匹配之后再叠加判定筛选标签：两者都接受的行才显示。
+            matched = matched && verdictRowVisible(row);
             m_table->setRowHidden(row, !matched);
         }
     }
@@ -613,6 +441,8 @@ void KernelObjectTypeProcedureTab::applyFilter()
     {
         m_clearFilterButton->setEnabled(hasFilter);
     }
+    // 计数按全部行统计（不受文字搜索影响），摘要行的“显示 N 项”取本次筛选后的可见行。
+    refreshVerdictSummary();
 }
 
 QString KernelObjectTypeProcedureTab::tableRowText(QTableWidget* table, const int row, const bool includeHeader)
@@ -684,48 +514,24 @@ void KernelObjectTypeProcedureTab::showCopyMenu(const QPoint& position)
 }
 
 // buildJumpTarget：冻结一行的跳转目标。
-// 第 0 列 UserRole 保存 m_rows 下标；表头排序会打乱行号，所以按下标取记录后，
-// 再用“类型索引”“方法”“目标地址”三列的显示文字核对仍是同一条，对不上就返回空目标。
+// 行号到记录的核对交给 procedureRowAt（第 0 列下标 + 三列显示文字一致才算同一条），对不上就返回空目标。
 ks::ui::KernelAddressJumpTarget KernelObjectTypeProcedureTab::buildJumpTarget(const int tableRow) const
 {
     // target：返回值；默认 address=0、模块为空，菜单两项都会禁用并给出原因。
     ks::ui::KernelAddressJumpTarget target;
-    if (m_table == nullptr || tableRow < 0 || tableRow >= m_table->rowCount())
+    // rowRecord：与该行显示一致的记录；为空表示点在空白处或表格与数据已不一致。
+    const ProcedureRow* rowRecord = procedureRowAt(tableRow);
+    if (rowRecord == nullptr)
     {
         return target;
     }
+    const ProcedureRow& row = *rowRecord;
 
-    // typeIndexItem：保存数据下标的第 0 列；methodItem / targetItem：方法列与目标地址列，用于一致性核对。
-    const QTableWidgetItem* typeIndexItem = m_table->item(tableRow, 0);
-    const QTableWidgetItem* methodItem = m_table->item(tableRow, 2);
-    const QTableWidgetItem* targetItem = m_table->item(tableRow, 4);
-    if (typeIndexItem == nullptr || methodItem == nullptr || targetItem == nullptr)
-    {
-        return target;
-    }
-
-    // indexValid：UserRole 是否存有下标；sourceIndex：该行在 m_rows 中的下标。
-    bool indexValid = false;
-    const qulonglong sourceIndex = typeIndexItem->data(Qt::UserRole).toULongLong(&indexValid);
-    if (!indexValid || sourceIndex >= static_cast<qulonglong>(m_rows.size()))
-    {
-        return target;
-    }
-    const ProcedureRow& row = m_rows[static_cast<std::size_t>(sourceIndex)];
-
-    // 按 populateTable 的同一规则得到期望显示文字：空指针与读取失败的目标地址列为 "-"。
+    // hasTarget：空指针与读取失败没有目标地址；methodName：这一行对应的 Procedure 名。
     const bool hasTarget =
         (row.entryFlags & (KSWORD_ARK_OBJTYPE_ENTRY_FLAG_NULL_POINTER |
                            KSWORD_ARK_OBJTYPE_ENTRY_FLAG_READ_FAILED)) == 0U;
-    // expectedTargetText：这条记录在目标地址列应显示的文字；methodName：这一行对应的 Procedure 名。
-    const QString expectedTargetText = hasTarget ? hex64(row.targetAddress) : QStringLiteral("-");
     const QString methodName = methodText(row.procedureKind);
-    if (typeIndexItem->text() != QString::number(row.typeIndex) ||
-        methodItem->text() != methodName ||
-        targetItem->text() != expectedTargetText)
-    {
-        return target;
-    }
 
     // 核对通过：一行只对应一个 Procedure，地址取它的目标地址（方法指针当前指向的位置），模块取归属模块。
     target.address = hasTarget ? row.targetAddress : 0U;

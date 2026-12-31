@@ -36,6 +36,7 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -1931,9 +1932,10 @@ QVector<RegistryOptimizationPage::RegistryJumpKey> RegistryOptimizationPage::reg
     }
     const OptimizationScope& scope = item.scopeList.at(rowRef.scopeIndex);
 
-    // addKey：规范化后按不区分大小写去重，同时记下该键被哪种视图访问过。
-    QHash<QString, int> indexByFoldedPath; // indexByFoldedPath：小写折叠路径 -> keyList 下标。
-    const auto addKey = [&keyList, &indexByFoldedPath](const QString& rawPath, const bool wow64View)
+    // 同一视图内不区分大小写，两个视图里有同名键时分别保留。
+    QSet<QString> nativePaths;
+    QSet<QString> wow64Paths;
+    const auto addKey = [&keyList, &nativePaths, &wow64Paths](const QString& rawPath, const bool wow64View)
     {
         QString keyPath = rawPath.trimmed();
         while (keyPath.endsWith(QLatin1Char('\\')))
@@ -1946,23 +1948,10 @@ QVector<RegistryOptimizationPage::RegistryJumpKey> RegistryOptimizationPage::reg
         }
 
         const QString foldedPath = keyPath.toCaseFolded();
-        int keyIndex = indexByFoldedPath.value(foldedPath, -1);
-        if (keyIndex < 0)
-        {
-            RegistryJumpKey jumpKey;
-            jumpKey.keyPath = keyPath;
-            keyIndex = keyList.size();
-            keyList.push_back(jumpKey);
-            indexByFoldedPath.insert(foldedPath, keyIndex);
-        }
-        if (wow64View)
-        {
-            keyList[keyIndex].wow64View = true;
-        }
-        else
-        {
-            keyList[keyIndex].nativeView = true;
-        }
+        auto& paths = wow64View ? wow64Paths : nativePaths;
+        if (paths.contains(foldedPath)) return;
+        paths.insert(foldedPath);
+        keyList.push_back(RegistryJumpKey{keyPath, wow64View ? 32 : 0});
     };
 
     // addConditionKeys：条件里每个 RegExist(Key=...) 的键都计入。
@@ -2024,21 +2013,14 @@ void RegistryOptimizationPage::showItemContextMenu(const QPoint& localPos)
     contextMenu.setToolTipsVisible(true);
     const QIcon registryIcon(QStringLiteral(":/Icon/file_find.svg")); // registryIcon：注册表定位动作图标。
     const QString openText = QStringLiteral("在注册表页打开");          // openText：菜单项/子菜单标题。
-    const QString wow64NoteText = ks::i18n::sourceText(
-        QStringLiteral("这个键按 32 位视图访问，注册表页按默认视图打开，看到的内容可能不同。"));
-
-    // keyToolTip：菜单项悬停文字，完整路径；只在 32 位视图出现的键附加视图说明。
-    const auto keyToolTip = [&wow64NoteText](const RegistryJumpKey& jumpKey) -> QString
+    // 冻结路径和视图，避免弹出菜单后表格刷新导致目标变化。
+    const auto viewSuffix = [](const RegistryJumpKey& target) -> QString
     {
-        if (jumpKey.wow64View && !jumpKey.nativeView)
-        {
-            return jumpKey.keyPath + QLatin1Char('\n') + wow64NoteText;
-        }
-        return jumpKey.keyPath;
+        return target.viewBits == 32
+            ? ks::i18n::sourceText(QStringLiteral("（32 位视图）"))
+            : ks::i18n::sourceText(QStringLiteral("（本机视图）"));
     };
-
-    // actionPathMap：本菜单自己创建的动作 -> 冻结的键路径；共享层追加的复制/导出项不在其中。
-    QHash<QAction*, QString> actionPathMap;
+    QHash<QAction*, RegistryJumpKey> actionTargets;
     if (!hasRow)
     {
         // 空白处右键：保留菜单以便使用共享复制/导出项，本动作灰显并说明原因。
@@ -2057,8 +2039,9 @@ void RegistryOptimizationPage::showItemContextMenu(const QPoint& localPos)
     {
         // 只有一个键：直接一项，悬停显示完整路径。
         QAction* openAction = contextMenu.addAction(registryIcon, openText);
-        openAction->setToolTip(keyToolTip(keyList.front()));
-        actionPathMap.insert(openAction, keyList.front().keyPath);
+        const RegistryJumpKey& target = keyList.front();
+        openAction->setToolTip(target.keyPath + viewSuffix(target));
+        actionTargets.insert(openAction, target);
     }
     else
     {
@@ -2067,33 +2050,30 @@ void RegistryOptimizationPage::showItemContextMenu(const QPoint& localPos)
         keyMenu->setStyleSheet(KswordTheme::ContextMenuStyle());
         keyMenu->setToolTipsVisible(true);
         const QFontMetrics menuMetrics(keyMenu->font()); // menuMetrics：计算省略文字宽度。
-        const QString wow64SuffixText = ks::i18n::sourceText(QStringLiteral("（32 位视图）"));
         for (const RegistryJumpKey& jumpKey : keyList)
         {
             QString itemText = menuMetrics.elidedText(jumpKey.keyPath, Qt::ElideMiddle, 520);
-            if (jumpKey.wow64View && !jumpKey.nativeView)
-            {
-                itemText += wow64SuffixText;
-            }
+            itemText += viewSuffix(jumpKey);
             // 键名里的 & 会被菜单当成快捷键标记，需要转义成 &&。
             itemText.replace(QLatin1Char('&'), QStringLiteral("&&"));
             QAction* keyAction = keyMenu->addAction(itemText);
-            keyAction->setToolTip(keyToolTip(jumpKey));
-            actionPathMap.insert(keyAction, jumpKey.keyPath);
+            keyAction->setToolTip(jumpKey.keyPath + viewSuffix(jumpKey));
+            actionTargets.insert(keyAction, jumpKey);
         }
     }
 
     QAction* selectedAction = contextMenu.exec(m_itemTable->viewport()->mapToGlobal(localPos));
-    if (selectedAction == nullptr || !actionPathMap.contains(selectedAction))
+    if (selectedAction == nullptr || !actionTargets.contains(selectedAction))
     {
         return;
     }
 
     // 使用弹菜单时冻结的键路径跳到注册表页；跳转本身由主窗口异步完成。
-    const QString keyPath = actionPathMap.value(selectedAction);
-    if (ks::ui::RequestFocusRegistryPath(keyPath))
+    const RegistryJumpKey target = actionTargets.value(selectedAction);
+    const QString keyPath = target.keyPath + viewSuffix(target);
+    if (ks::ui::RequestFocusRegistryPath(target.keyPath, target.viewBits))
     {
-        updateStatusText(ks::i18n::sourceText(QStringLiteral("系统优化：已在注册表页打开 %1")).arg(keyPath));
+        updateStatusText(ks::i18n::sourceText(QStringLiteral("系统优化：已请求在注册表页打开 %1")).arg(keyPath));
         return;
     }
     updateStatusText(ks::i18n::sourceText(QStringLiteral("系统优化：没能跳转到注册表页，请手动打开注册表页查看 %1")).arg(keyPath));

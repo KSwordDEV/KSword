@@ -516,7 +516,7 @@ void ServiceDock::reconcileConfigReceipt()
         m_configPendingReceipt = false;
         // 配置事务未返回有效回执：按所有者收起写配置进度行（其它服务动作正在显示时不受影响）。
         ks::ui::FinishInlineProgressOwner(serviceActionProgressStrip(this), QStringLiteral("service_config"));
-        if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")));
+        showConfigReceipt(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")), ks::ui::StatusRole::Warning);
     }
     updateConfigUiState();
 }
@@ -572,9 +572,11 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
             if (kind == ConfigWriteKind::Recovery && !result.recoveryReadbackOk) errors.append(ks::i18n::sourceText(QStringLiteral("恢复配置回读失败：%1")).arg(ks::i18n::sourceText(result.recoveryReadbackError)));
             updateConfigUiState();
             if (progressPid) kPro.finish(progressPid, errors.isEmpty() && result.writeOk ? kProgressState::Success : kProgressState::Failure, "配置写入及回读结束");
-            if (m_summaryLabel) m_summaryLabel->setText(errors.isEmpty() && result.writeOk
+            const bool writeConfirmed = errors.isEmpty() && result.writeOk; // writeConfirmed：写入与最终读取都成功。
+            showConfigReceipt(writeConfirmed
                 ? ks::i18n::sourceText(QStringLiteral("服务配置已写入并完成最终回读。"))
-                : ks::i18n::sourceText(QStringLiteral("服务配置写入或回读未完整成功，请核对当前配置。")));
+                : ks::i18n::sourceText(QStringLiteral("服务配置写入或回读未完整成功，请核对当前配置。")),
+                writeConfirmed ? ks::ui::StatusRole::Success : ks::ui::StatusRole::Warning);
             if (kind == ConfigWriteKind::StartType && result.errorCode)
             {
                 const bool prompted = ks::ui::promptForPrivilegeFailure(this, QStringLiteral("修改服务启动类型"), result.errorCode);
@@ -601,7 +603,7 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
             ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
             updateConfigUiState();
             if (progressPid) kPro.finish(progressPid, kProgressState::Failure, "配置结果未知");
-            if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")));
+            showConfigReceipt(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")), ks::ui::StatusRole::Warning);
         },
         [progressPid, finishedText](ks::ui::AsyncOperationOutcome outcome) {
             if (progressPid && outcome != ks::ui::AsyncOperationOutcome::Applied) kPro.set(progressPid, finishedText.toUtf8().constData(), 0, 100.0f);
@@ -612,9 +614,9 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
         // 事务未被受理：收起刚开始的进度行。
         ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
         updateConfigUiState();
-        if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("宿主正在关闭或已有配置事务，服务配置未提交。")));
+        showConfigReceipt(ks::i18n::sourceText(QStringLiteral("宿主正在关闭或已有配置事务，服务配置未提交。")), ks::ui::StatusRole::Warning);
         return false;
     }
-    if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("正在写入服务配置并准备最终回读...")));
+    showConfigReceipt(ks::i18n::sourceText(QStringLiteral("正在写入服务配置并准备最终回读...")), ks::ui::StatusRole::Info);
     return true;
 }

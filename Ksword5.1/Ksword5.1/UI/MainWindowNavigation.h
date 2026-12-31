@@ -56,7 +56,8 @@ namespace ks::ui
     // - 作用：置顶 KSword 自己的“注册表”Dock 并定位到指定键；
     // - 入参 registryPath：注册表键路径，接受 HKEY_LOCAL_MACHINE\... 与 HKLM\... 两种写法；
     // - 返回：是否已排队跳转请求。
-    bool RequestFocusRegistryPath(const QString& registryPath);
+    // viewBits：-1 沿用当前视图，0 为本机视图，32/64 为显式视图。
+    bool RequestFocusRegistryPath(const QString& registryPath, int viewBits = -1);
 
     // RequestFocusRegisteredPage：
     // - 作用：置顶指定 Dock 并切到它在页面目录里登记的某一页；

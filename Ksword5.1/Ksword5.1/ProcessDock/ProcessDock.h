@@ -78,7 +78,7 @@ namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class Coll
 // 判定等级（定义见 UI/VerdictPresentation.h，底层类型 int）与字段文档（定义见 UI/StructuredFieldView.h）的前置声明：
 // 行结构只按值保存判定等级，页内详情函数按值返回字段文档，实现文件再包含完整定义。
 namespace ks::ui { enum class VerdictLevel : int; struct FieldDocument; }
-namespace ksword::detection { class ProcessDetectionSelector; class ProcessDetectionPane; }
+namespace ksword::detection { class ProcessDetectionSelector; class ProcessDetectionPane; struct CrossViewVerdictState; struct DeepDetectionVerdictState; }
 class QTreeWidget;
 class QTreeWidgetItem;
 class QVBoxLayout;
@@ -143,9 +143,9 @@ public:
     QWidget* activateNavigationDescriptor(const QString& id);
 
     // applyNavigationFilter 作用：首页体检跳到进程页后应用筛选，并清空目标页的文字搜索（搜索会藏掉计数里的行）；
-    // 入参 pageId：目标页 id——"list" 接受判定筛选，"deep_detection" 只接受 attention；
-    // 入参 filterId：list 页为 all / attention / untrusted / hidden / unsigned 之一；
-    //      deep_detection 页为 attention：没有检测在运行时启动与首页相同的快速视图比对，并只显示有视图差异的进程；
+    // 入参 pageId："list" 接受 all / attention / untrusted / hidden / unsigned；"deep_detection" 接受 all / attention / differences；
+    //      "cross_view" 及内层页 "cross_view.process" / "cross_view.thread" 接受 all / attention / anomaly / unverifiable；
+    // 入参 filterId：筛选 id；deep_detection 的 attention 在没有检测运行时启动与首页相同的快速视图比对；
     // 返回：页面认识并应用了该筛选为 true，否则 false 且保持原状。
     bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
@@ -402,7 +402,7 @@ private:
     // ProcessVerdictKind：
     // - 作用：判定列与页内详情显示的判定种类，由 ProcessDock.Verdict.cpp 按同一套规则得出；
     // - None 表示该行没有判定（没有映像的进程、分类标题、应用聚合行、未标出的独立检测行），单元格留空；
-    // - 其余取值依次对应“待检查 / 无法检查 / 可信 / 无签名 / 签名不可信 / 隐藏”。
+    // - 其余取值依次对应“待检查 / 无法检查 / 可信 / 无签名 / 签名不可信 / 隐藏 / 视图差异”（视图差异只用于深度检测页）。
     enum class ProcessVerdictKind : int
     {
         None = 0,     // None：没有判定，单元格留空。
@@ -411,7 +411,8 @@ private:
         Trusted,      // Trusted：签名有效且受信任（可信）。
         NoSignature,  // NoSignature：没有任何签名（无签名，提示级）。
         Untrusted,    // Untrusted：签名损坏或证书不受信任（签名不可信，可疑）。
-        Hidden        // Hidden：只在内核枚举中出现或部分视图看不到（隐藏，可疑）。
+        Hidden,       // Hidden：只在内核枚举中出现或部分视图看不到（隐藏，可疑）。
+        ViewDifference // ViewDifference：深度检测发现记录不一致但没有视图看不到它（视图差异，按内核评分定级）。
     };
 
     // ProcessVerdictGuidance：
@@ -1205,9 +1206,9 @@ private:
     // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要；
     // 显示行数直接取表格模型中的进程行与检测行，语言切换时也可单独调用。
     void refreshProcessVerdictSummary();
-    // applyDeepDetectionNavigationFilter 作用：首页“隐藏进程（快速）”跳到深度检测页时的筛选。
-    // 入参 filterId：只接受 attention；返回是否应用。
-    bool applyDeepDetectionNavigationFilter(const QString& filterId);
+    // VerdictPages 作用：Process Cross-View 与深度隐藏进程检测两页的判定骨架（筛选标签、判定列、说明条、页底摘要、首页跳转）；
+    // 定义见 ProcessDockVerdictPages.h，实现见 ProcessDock.CrossViewVerdict.cpp 与 ProcessDock.DeepDetectionVerdict.cpp。
+    struct VerdictPages;
     // refreshProcessActionFooter 作用：按当前选中进程刷新“原因 / 建议”说明条与页内详情；
     // 被标出的进程显示说明，其余情况整条隐藏（名字沿用旧动作栏，表格重建末尾也调用它）。
     void refreshProcessActionFooter();
@@ -1467,7 +1468,7 @@ private:
     QPushButton* m_listDetectionRefreshButton = nullptr;
     QWidget* m_deepDetectionShell = nullptr;
     QPointer<ksword::detection::ProcessDetectionPane> m_detectionPane;
-    QPointer<QCheckBox> m_detectionDifferencesOnlyCheck; // 深度检测页“只看视图差异”勾选框，首页带 attention 跳转时勾选。
+    std::shared_ptr<ksword::detection::DeepDetectionVerdictState> m_deepDetectionVerdict; // 深度检测页判定骨架状态（筛选标签、说明条、摘要），面板创建时生成。
     ksword::detection::ProcessObservations m_fastDetection;
     std::unordered_set<std::string> m_fastViewHiddenIdentityKeys; // 快速视图比对中部分视图看不到的缓存进程（计入隐藏）。
     int m_fastViewDetectionOnlyRows = 0;   // 表格将追加的独立检测行数量（不在缓存中的观测，计入“全部”）。
@@ -1569,8 +1570,7 @@ private:
     QHBoxLayout* m_crossViewTopLayout = nullptr; // Cross-View 顶部操作栏。
     QPushButton* m_crossViewRefreshButton = nullptr; // Cross-View 刷新按钮。
     QLineEdit* m_crossViewSearchEdit = nullptr; // Cross-View 全字段过滤框。
-    QCheckBox* m_crossViewAnomalyOnlyCheck = nullptr; // 仅显示异常记录。
-    QLabel* m_crossViewStatusLabel = nullptr; // Cross-View 查询状态。
+    std::shared_ptr<ksword::detection::CrossViewVerdictState> m_crossViewVerdict; // Cross-View 判定骨架状态（筛选标签、逐行判定、说明条、摘要）。
     QTableWidget* m_processCrossViewTable = nullptr; // 进程来源矩阵表。
     QTableWidget* m_threadCrossViewTable = nullptr; // 线程来源矩阵表。
     ks::ui::StructuredFieldView* m_crossViewDetailEdit = nullptr; // Cross-View 原生结构详情，只读。

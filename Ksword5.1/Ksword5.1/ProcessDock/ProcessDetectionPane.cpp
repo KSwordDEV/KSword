@@ -80,9 +80,10 @@ namespace ksword::detection
             int failed = 0;
             int cancelled = 0;
             bool quickViewComparison = false; // quickViewComparison：本次是否为首页同款快速视图比对。
-            int missingFromViews = 0;         // missingFromViews：至少一种进程视图看不到的观测数（与首页同一计数规则）。
             bool quickBaselineComplete = false; // quickBaselineComplete：快速比对的基准（进程快照）是否完整读取。
             int quickIncompleteViews = 0;       // quickIncompleteViews：快速比对中没有完整读取的视图数（读取失败、不可用或只读到一部分）。
+            QDateTime startedUtc;               // startedUtc：本次检测开始时间（UTC），写进页底摘要的采集时间。
+            qint64 elapsedMs = -1;              // elapsedMs：本次检测从枚举到整理结果的耗时毫秒。
         };
 
         // Build rows and the process tooltip index on the same worker as acquisition.
@@ -254,6 +255,23 @@ namespace ksword::detection
         std::function<void(const ProcessEnumeration&, const ProcessObservations&)> reportChanged;
         void setStatus(const QString& message) { status->setText(message); }
         bool cancelRequested = false;
+        // runStateChanged：运行阶段回调（页底摘要行）；lastRunState：最近一次通知的阶段，避免取消状态重复通知。
+        std::function<void(const DetectionRunSummary&)> runStateChanged;
+        DetectionRunState lastRunState = DetectionRunState::Finished;
+
+        // notifyRunState 作用：记录并通知一次运行阶段变化。
+        // 调用方式：startRun（开始）、结果写入末尾（完成）、取消与出错处理各调用一次；
+        // 入参 summary：本次运行概况；没有登记回调时只记录阶段。
+        void notifyRunState(const DetectionRunSummary& summary)
+        {
+            lastRunState = summary.state;
+            if (runStateChanged)
+            {
+                // callback：复制一份再调用，回调里重新登记也不会影响本次调用。
+                const auto callback = runStateChanged;
+                callback(summary);
+            }
+        }
 
         void showDetail()
         {
@@ -273,7 +291,7 @@ namespace ksword::detection
         }
     };
 
-    ProcessDetectionPane::ProcessDetectionPane(QTableView* processes, QCheckBox* tree, QCheckBox* differencesOnly, std::function<void()> refreshTree, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent) : QWidget(parent), m_state(std::make_unique<State>())
+    ProcessDetectionPane::ProcessDetectionPane(QTableView* processes, QCheckBox* tree, QWidget* processListFilter, QWidget* processListFooter, std::function<void()> refreshTree, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent) : QWidget(parent), m_state(std::make_unique<State>())
     {
         auto& s = *m_state;
         auto* root = new QVBoxLayout(this);
@@ -315,8 +333,11 @@ namespace ksword::detection
         });
         toolbar->addWidget(settings);
         toolbar->addWidget(tree);
-        // “只看视图差异”紧跟树形视图，同属进程列表的显示方式。
-        toolbar->addWidget(differencesOnly);
+        // 判定筛选标签紧跟树形视图（占用原“只看视图差异”的位置），同属进程列表的显示方式。
+        if (processListFilter != nullptr)
+        {
+            toolbar->addWidget(processListFilter);
+        }
         auto* search = new QLineEdit(this);
         search->setClearButtonEnabled(true);
         search->setPlaceholderText(QStringLiteral("搜索进程"));
@@ -374,6 +395,11 @@ namespace ksword::detection
             s.findings.view, s.details, this, splitter, s.tabs, s.details);
         if (host) host->setTableView(s.receipts.view);
         root->addWidget(splitter, 1);
+        // 进程列表页底区（说明条与摘要行）紧接结果区，只在“进程列表”结果页显示。
+        if (processListFooter != nullptr)
+        {
+            root->addWidget(processListFooter);
+        }
         s.evidenceCaption = new QLabel(this);
         s.evidenceCaption->hide();
         s.evidenceCaption->setWordWrap(true);
@@ -381,15 +407,24 @@ namespace ksword::detection
         s.evidenceCaption->setTextInteractionFlags(Qt::TextSelectableByMouse);
         root->addWidget(s.evidenceCaption);
         s.details->hide();
-        connect(s.tabs, &QTabWidget::currentChanged, this, [this, search, settings, tree, differencesOnly, host = QPointer<ks::ui::DetailLayoutHost>(host)] {
+        connect(s.tabs, &QTabWidget::currentChanged, this, [this, search, settings, tree,
+            filterGuard = QPointer<QWidget>(processListFilter), footerGuard = QPointer<QWidget>(processListFooter),
+            host = QPointer<ks::ui::DetailLayoutHost>(host)] {
             auto& state = *m_state;
             const bool evidence = state.tabs->currentWidget() == state.findings.view;
             const bool showDetail = state.tabs->currentWidget() != state.processes;
             if (host && showDetail) host->setTableView(evidence ? state.findings.view : state.receipts.view);
             state.details->setVisible(showDetail);
             tree->setVisible(!showDetail);
-            // “只看视图差异”只作用于进程列表结果页，其它结果页隐藏。
-            differencesOnly->setVisible(!showDetail);
+            // 判定筛选标签与页底区只作用于进程列表结果页，其它结果页隐藏。
+            if (filterGuard != nullptr)
+            {
+                filterGuard->setVisible(!showDetail);
+            }
+            if (footerGuard != nullptr)
+            {
+                footerGuard->setVisible(!showDetail);
+            }
             search->setVisible(!showDetail);
             settings->setVisible(!showDetail);
             state.evidenceCaption->setVisible(evidence);
@@ -418,6 +453,15 @@ namespace ksword::detection
             }
             if (state.cancelRequested && !running)
                 state.setStatus(state.previewGeneration != 0 ? QStringLiteral("扫描被取消，结果不完整。") : QStringLiteral("检测已取消"));
+            // 取消已经生效：通知页底摘要行一次（只从“运行中”转入，重复的状态回调不再通知）。
+            if (!running && state.cancelRequested && state.lastRunState == DetectionRunState::Running)
+            {
+                // cancelledSummary：取消时的运行概况；previewShown 区分“已有部分结果”与“什么都没显示”。
+                DetectionRunSummary cancelledSummary;
+                cancelledSummary.state = DetectionRunState::Cancelled;
+                cancelledSummary.previewShown = state.previewGeneration != 0;
+                state.notifyRunState(cancelledSummary);
+            }
         });
     }
 
@@ -512,7 +556,7 @@ namespace ksword::detection
 
     void ProcessDetectionPane::showProcessList()
     {
-        // 结果页切换会同步工具行显隐（树形视图、只看视图差异、搜索框只在进程列表页显示）。
+        // 结果页切换会同步工具行显隐（树形视图、判定筛选标签、搜索框与页底区只在进程列表页显示）。
         if (m_state->tabs != nullptr && m_state->processes != nullptr)
         {
             m_state->tabs->setCurrentWidget(m_state->processes);
@@ -532,13 +576,18 @@ namespace ksword::detection
             bool kernel;
             bool captureDump;
             bool includeUserPages;
-            bool quickViewComparison; // quickViewComparison：是否为快速视图比对，完成后状态行先写差异计数。
+            bool quickViewComparison; // quickViewComparison：是否为快速视图比对，完成后页底摘要行按快速比对的规则写结论。
         };
         s.cancelRequested = false;
         s.previewGeneration = 0;
         s.setStatus(ks::i18n::sourceText(QStringLiteral("正在枚举进程")));
         // 共享进度行开始新一轮：总量未知时显示忙碌滑块，方法开始运行后改为“已完成方法数/方法总数”。
         s.strip->start(QStringLiteral("正在枚举进程"), 0);
+        // 页底摘要行进入“正在采集”；运行中的预览结果只更新筛选计数。
+        DetectionRunSummary runningSummary;
+        runningSummary.state = DetectionRunState::Running;
+        runningSummary.quick = quickViewComparison;
+        s.notifyRunState(runningSummary);
         const auto publish = [this, dispatcher = s.progressDispatcher](const ks::ui::AsyncOperationToken& token,
                 int done, int total, QString step, quint64 part = 0, quint64 parts = 0, QString unit = {}) {
             if (token.isCanceled()) return;
@@ -581,6 +630,9 @@ namespace ksword::detection
                 captureDump, includeUserPages, quickViewComparison},
             [publish, preview, previewQueued](const Request& request, const ks::ui::AsyncOperationToken& token) {
                 const auto started = QDateTime::currentDateTimeUtc();
+                // runClock：本次检测从枚举到整理结果的耗时，写进页底摘要。
+                QElapsedTimer runClock;
+                runClock.start();
                 ScanResult initial;
                 initial.startedUtc = started;
                 const auto initialSample = summarizeProcesses(initial);
@@ -646,17 +698,9 @@ namespace ksword::detection
                 result->quickViewComparison = request.quickViewComparison;
                 if (request.quickViewComparison)
                 {
-                    // 与首页“隐藏进程（快速）”同一计数：逐条观测，至少一种视图看不到即计一条。
-                    for (auto row = result->observations.rows.cbegin(); row != result->observations.rows.cend(); ++row)
-                    {
-                        if (row.value().missing)
-                        {
-                            ++result->missingFromViews;
-                        }
-                    }
-
                     // 与首页同一规则逐个核对视图读取状态：进程快照是比对基准，它不完整时没有比对结果；
-                    // 其它视图没有完整读取时，比对只覆盖一部分进程，状态行要如实写“检查不完整”。
+                    // 其它视图没有完整读取时，比对只覆盖一部分进程，页底摘要行要如实写“采集不完整”。
+                    // 差异数量由进程列表按行判定计数（隐藏的进程即至少一种视图看不到的进程）。
                     for (const MethodReport& methodReport : scan.reports)
                     {
                         if ((methodReport.method & request.methods.sources) == 0)
@@ -684,6 +728,9 @@ namespace ksword::detection
                         request.language.sourceText(QStringLiteral("临时转储目录清理失败：%1")).arg(dumpDirectory->path());
                 result->dumpNotice = std::move(dumpNotice);
                 result->base = std::move(base);
+                // 采集时间与耗时：页底摘要行据此写“什么时候采集、用了多久”。
+                result->startedUtc = started;
+                result->elapsedMs = runClock.elapsed();
                 return result;
             },
             [this](const std::shared_ptr<DisplaySnapshot>& result, std::uint64_t generation) {
@@ -707,45 +754,8 @@ namespace ksword::detection
                         .arg(result->failed).arg(result->cancelled);
                     if (!result->dumpNotice.isEmpty())
                         status += QLatin1Char('\n') + ks::i18n::sourceText(result->dumpNotice);
-                    if (result->quickViewComparison)
-                    {
-                        // 快速视图比对：结论在前，结论与数字和首页“隐藏进程（快速）”同一规则；
-                        // 各方法完成 / 失败 / 取消的统计仍在下一行。
-                        // headlineSeparator：结论与原因之间的分隔符，与列表摘要一致。
-                        const QString headlineSeparator = QStringLiteral(" · ");
-                        QString headline;
-                        if (!result->observations.usable || !result->quickBaselineComplete)
-                        {
-                            // 没有完整的进程快照：没有比对基准，不能写“未发现视图差异”，如实写检查失败。
-                            headline = ks::i18n::sourceText(QStringLiteral("检查失败")) + headlineSeparator
-                                + ks::i18n::sourceText(QStringLiteral("进程快照不完整，无法比对"));
-                        }
-                        else
-                        {
-                            if (result->missingFromViews > 0)
-                            {
-                                headline = ks::i18n::sourceText(QStringLiteral("%1 个进程只在部分视图出现"))
-                                    .arg(result->missingFromViews);
-                            }
-                            else if (result->quickIncompleteViews > 0)
-                            {
-                                // 有视图没有完整读取：不显示干净结论。
-                                headline = ks::i18n::sourceText(QStringLiteral("检查不完整"));
-                            }
-                            else
-                            {
-                                headline = ks::i18n::sourceText(QStringLiteral("未发现视图差异"));
-                            }
-                            // 不完整的原因：几种视图没有完整读取。
-                            if (result->quickIncompleteViews > 0)
-                            {
-                                headline += headlineSeparator
-                                    + ks::i18n::sourceText(QStringLiteral("%1 种视图读取不完整"))
-                                        .arg(result->quickIncompleteViews);
-                            }
-                        }
-                        status = headline + QLatin1Char('\n') + status;
-                    }
+                    // 状态行只保留各方法完成 / 失败 / 取消统计与转储说明；
+                    // 快速视图比对的结论（差异数量、检查是否完整）改由进程列表的页底摘要行显示。
                     state.setStatus(status);
                     if (result->usable == 0) state.tabs->setCurrentWidget(state.receipts.view);
                     state.showDetail();
@@ -753,6 +763,23 @@ namespace ksword::detection
                         state.reportChanged(*result->base, result->observations);
                     // 结果已应用：收起进度行（控制器状态回调随后也会收起，重复调用无副作用）。
                     state.strip->finish();
+
+                    // finishedSummary：本次运行概况，交给页底摘要行（结果行已经写入，计数与显示行数可以读取）。
+                    DetectionRunSummary finishedSummary;
+                    finishedSummary.state = DetectionRunState::Finished;
+                    finishedSummary.startedUtc = result->startedUtc;
+                    finishedSummary.elapsedMs = result->elapsedMs;
+                    finishedSummary.complete = result->complete;
+                    finishedSummary.partial = result->usable - result->complete;
+                    finishedSummary.unavailable = result->unavailable;
+                    finishedSummary.failed = result->failed;
+                    finishedSummary.cancelled = result->cancelled;
+                    finishedSummary.usable = result->usable > 0;
+                    finishedSummary.quick = result->quickViewComparison;
+                    // 快速比对以进程快照为基准：基准不完整或没有可用观测时没有比对结果。
+                    finishedSummary.quickComparable = result->observations.usable && result->quickBaselineComplete;
+                    finishedSummary.quickIncompleteViews = result->quickIncompleteViews;
+                    state.notifyRunState(finishedSummary);
                 };
                 if (ks::ui::ResultTableHost::deferGroupIfBlocked(this, QStringLiteral("process-detection-apply"),
                     {ks::ui::ResultTableHost::ensure(m_state->processes), m_state->findings.host, m_state->receipts.host}, [guard, generation, apply] {
@@ -762,11 +789,23 @@ namespace ksword::detection
                 apply();
                 return true;
             },
-            [this](std::exception_ptr) { m_state->setStatus(QStringLiteral("检测中断，请重试。")); });
+            [this](std::exception_ptr) {
+                m_state->setStatus(QStringLiteral("检测中断，请重试。"));
+                // failedSummary：检测中途出错，页底摘要行写“采集失败”。
+                DetectionRunSummary failedSummary;
+                failedSummary.state = DetectionRunState::Failed;
+                m_state->notifyRunState(failedSummary);
+            });
     }
 
     void ProcessDetectionPane::setReportChanged(std::function<void(const ProcessEnumeration&, const ProcessObservations&)> callback)
     {
         m_state->reportChanged = std::move(callback);
+    }
+
+    void ProcessDetectionPane::setRunStateChanged(std::function<void(const DetectionRunSummary&)> callback)
+    {
+        // 输入：运行阶段回调；处理：替换已登记的回调（之后的阶段变化才通知）；返回：无。
+        m_state->runStateChanged = std::move(callback);
     }
 }

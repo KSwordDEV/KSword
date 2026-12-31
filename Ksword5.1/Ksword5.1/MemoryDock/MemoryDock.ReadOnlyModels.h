@@ -81,7 +81,8 @@ public:
     }
     Qt::ItemFlags flags(const QModelIndex& index) const override { return index.isValid() ? Qt::ItemIsEnabled | Qt::ItemIsSelectable : Qt::NoItemFlags; }
     void sort(int column, Qt::SortOrder order) override { if (requestSort) { requestSort(column, order); } }
-    void refreshColors(int first, int last) { if (first >= 0 && last >= first && last < rowCount()) { emit dataChanged(index(first, 0), index(last, columnCount() - 1), {Qt::ForegroundRole}); } }
+    // refreshColors：主题切换后通知视图重绘 first..last 行；前景色与判定整行淡底色都在 data() 里按当前主题取值。
+    void refreshColors(int first, int last) { if (first >= 0 && last >= first && last < rowCount()) { emit dataChanged(index(first, 0), index(last, columnCount() - 1), {Qt::ForegroundRole, Qt::BackgroundRole}); } }
     void refreshHeaders() { if (!headers.isEmpty()) { emit headerDataChanged(Qt::Horizontal, 0, headers.size() - 1); } }
 private:
     QStringList headers;

@@ -10,12 +10,16 @@
 //   页面目录登记为“当前”的最深一层页面；Dock 内容仍是惰性占位时有限次数重试；
 // - 条件：用户走完过首次运行引导（跳过的、老用户不自动弹出）、首次引导不再待弹出、没有其他引导在显示、
 //   刚结束的引导已过冷却、此刻安全且用户不忙、该页有引导且尚未看过当前版本；
-// - 重看：“选项 › 本页引导”（Shift+F1）调用 startCurrentPageTour(true)，任何用户都能用。
-// 约束：只读已创建的 Dock 内容与页面目录值，不创建惰性 Dock、不切换页签；浮动 Dock 不在主窗口里，跳过。
+// - 重看：“选项 › 本页引导”（Shift+F1）调用 startCurrentPageTour(true)，任何用户都能用；
+//   “选项 › 列表页引导”调用 replayListPageTour，当前页不是列表页时先打开进程列表再重看。
+// 约束：自动检查只读已创建的 Dock 内容与页面目录值，不创建惰性 Dock、不切换页签；浮动 Dock 不在主窗口里，跳过。
+//       只有菜单里的“列表页引导”会主动打开进程列表。
 // ============================================================
 
+#include "Internationalization/LanguageManager.h"
 #include "UI/PageNavigationCatalog.h"
 #include "UI/PageTour.h"
+#include "UI/PageTourListSteps.h"
 
 #include "include/ads/DockAreaWidget.h"
 #include "include/ads/DockManager.h"
@@ -24,6 +28,7 @@
 
 #include <QApplication>
 #include <QList>
+#include <QMessageBox>
 #include <QPointer>
 #include <QStackedWidget>
 #include <QStringList>
@@ -511,4 +516,64 @@ bool MainWindow::currentPageHasTour()
         return false;
     }
     return ks::ui::FindPageTour(key, pageId) != nullptr;
+}
+
+void MainWindow::replayListPageTour()
+{
+    // 输入：无；处理：当前页带可见的列表筛选标签时直接重看本页引导（CreatePageTour 会追加列表步骤）；
+    // 否则经页面导航打开进程列表，等菜单关闭和布局完成后再重看；仍找不到列表时提示用户；返回：无。
+    if (!m_featureTourState || m_shutdownWaiting || m_shutdownCleanupReady || isAnyFeatureTourRunning())
+    {
+        return;
+    }
+
+    // currentListPageVisible：用户正在看的页面里是否有可见的列表筛选标签（只读已创建的内容）。
+    const auto currentListPageVisible = [this]() -> bool
+    {
+        QString key;                // key：当前 Dock 的布局键（此处只为满足传出参数）。
+        QString pageId;             // pageId：当前页 id（此处只为满足传出参数）。
+        QWidget* content = nullptr; // content：当前 Dock 已创建的内容控件。
+        if (!resolveCurrentTourPage(nullptr, &key, &pageId, &content, nullptr))
+        {
+            return false;
+        }
+        return ks::ui::FindVisibleListFilterBar(content) != nullptr;
+    };
+    if (currentListPageVisible() && startCurrentPageTour(true))
+    {
+        return;
+    }
+
+    // 与功能目录走同一条页面导航，不改当前筛选；导航后把进程 Dock 记为最近切到前面的 Dock，
+    // 焦点仍留在别的 Dock 时由它决定“当前页”，因此稍后把焦点移到进程页内容上。
+    const QPointer<MainWindow> guard(this); // guard：导航过程中主窗口被销毁时停止后续操作。
+    navigateToPageTarget(QStringLiteral("process"), QStringLiteral("list"), QString());
+    if (guard.isNull())
+    {
+        return;
+    }
+    if (m_featureTourState)
+    {
+        m_featureTourState->lastActivatedDock = m_dockProcess;
+    }
+    QTimer::singleShot(tour::kPageTourCheckDelayMs, this, [this, currentListPageVisible]()
+        {
+            if (!m_featureTourState || m_shutdownWaiting || m_shutdownCleanupReady || isAnyFeatureTourRunning()
+                || !isActiveWindow() || QApplication::activeModalWidget() != nullptr
+                || QApplication::activePopupWidget() != nullptr)
+            {
+                return;
+            }
+            // 焦点还停在其他 Dock 里时，把它移到进程页内容上，让“当前页”落在刚打开的进程列表。
+            if (m_processWidget != nullptr && dockOfWidget(QApplication::focusWidget()) != m_dockProcess)
+            {
+                m_processWidget->setFocus(Qt::OtherFocusReason);
+            }
+            if (currentListPageVisible() && startCurrentPageTour(true))
+            {
+                return;
+            }
+            QMessageBox::information(this, ks::i18n::sourceText(QStringLiteral("列表页引导")),
+                ks::i18n::sourceText(QStringLiteral("请先在主窗口中打开进程列表、启动项或驱动列表，再重播引导。")));
+        });
 }

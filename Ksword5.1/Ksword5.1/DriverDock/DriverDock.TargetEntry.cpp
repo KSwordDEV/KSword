@@ -1,5 +1,6 @@
 #include "DriverDock.Internal.h"
 #include "../UI/NumericValueEdit.h" // 模块基址框为共享数值输入框，这里写入/读取其文字。
+#include "DriverDock.IntegrityVerdict.h"
 
 // ============================================================
 // DriverDock.TargetEntry.cpp
@@ -195,16 +196,15 @@ void DriverDock::prefillIntegrityTarget(
     m_integrityDriverNameEdit->setText(trimmedDriverObjectName);
     m_integrityModuleBaseEdit->setText(baseText);
 
-    // 清掉上一次查询结果留下的颜色，再提示下一步操作。
-    if (m_integrityStatusLabel != nullptr)
-    {
-        m_integrityStatusLabel->setStyleSheet(QString());
-        m_integrityStatusLabel->setText(
-            driverText(
-                "driver.integrity.status.target_filled",
-                QStringLiteral("状态：已填入 %1，点击查询按钮开始检查。"))
-            .arg(targetLabel.trimmed()));
-    }
+    // 草稿提示：写明已填入的目标并提示下一步；表格结果属于哪个驱动由页底摘要行写明。
+    DriverIntegrityVerdictPages::setHint(
+        *this,
+        DriverIntegrityVerdictPage::Integrity,
+        driverText(
+            "driver.integrity.status.target_filled",
+            QStringLiteral("状态：已填入 %1，点击查询按钮开始检查。"))
+        .arg(targetLabel.trimmed()),
+        ks::ui::StatusRole::Info);
 
     kLogEvent fillEvent;
     info << fillEvent
@@ -315,21 +315,20 @@ bool DriverDock::resolveDriverTargetFromSelection(
 void DriverDock::fillIntegrityTargetFromSelection()
 {
     // 输入：无，目标由 resolveDriverTargetFromSelection 按最近一次选择推导。
-    // 处理：取到目标时写入完整性页；两张表都取不到时清掉旧结果颜色并提示先选中一行。
-    // 返回：无；结果写入完整性页输入框与状态栏。
+    // 处理：取到目标时写入完整性页；两张表都取不到时在提示标签里提示先选中一行。
+    // 返回：无；结果写入完整性页输入框与提示标签。
     QString driverObjectName;      // driverObjectName：推导出的驱动对象名，可能为空。
     std::uint64_t moduleBase = 0U; // moduleBase：推导出的模块基址，0 表示清空基址框。
-    QString targetLabel;           // targetLabel：状态栏显示的目标名。
+    QString targetLabel;           // targetLabel：提示标签里显示的目标名。
     if (!resolveDriverTargetFromSelection(&driverObjectName, &moduleBase, &targetLabel))
     {
-        if (m_integrityStatusLabel == nullptr)
-        {
-            return;
-        }
-        m_integrityStatusLabel->setStyleSheet(QString());
-        m_integrityStatusLabel->setText(driverText(
-            "driver.integrity.status.select_driver",
-            QStringLiteral("状态：请先在驱动服务或内核模块列表中选中一行。")));
+        DriverIntegrityVerdictPages::setHint(
+            *this,
+            DriverIntegrityVerdictPage::Integrity,
+            driverText(
+                "driver.integrity.status.select_driver",
+                QStringLiteral("状态：请先在驱动服务或内核模块列表中选中一行。")),
+            ks::ui::StatusRole::Warning);
         return;
     }
     prefillIntegrityTarget(driverObjectName, moduleBase, targetLabel, false);
@@ -350,11 +349,13 @@ void DriverDock::fillModuleCrossViewTargetFromSelection()
     QString targetLabel;           // targetLabel：状态栏显示的目标名。
     if (!resolveDriverTargetFromSelection(&driverObjectName, &moduleBase, &targetLabel))
     {
-        setModuleCrossViewStatus(
+        DriverIntegrityVerdictPages::setHint(
+            *this,
+            DriverIntegrityVerdictPage::CrossView,
             driverText(
                 "driver.cross_view.status.select_driver",
                 QStringLiteral("状态：没有选中的驱动。请先在驱动服务或内核模块列表中选中一行，再点填入按钮。")),
-            true);
+            ks::ui::StatusRole::Warning);
         return;
     }
 
@@ -374,7 +375,8 @@ void DriverDock::fillModuleCrossViewTargetFromSelection()
             "driver.cross_view.status.target_filled_keep_result",
             QStringLiteral("状态：已填入 %1，点击刷新开始对比。表格里仍是 %2 的结果，刷新后才会更新。"))
             .arg(targetLabel.trimmed(), m_driverIntegrityResultTarget);
-    setModuleCrossViewStatus(filledStatusText, false);
+    DriverIntegrityVerdictPages::setHint(
+        *this, DriverIntegrityVerdictPage::CrossView, filledStatusText, ks::ui::StatusRole::Info);
 }
 
 void DriverDock::prefillModuleCrossViewTargetFromIntegrity()
@@ -418,7 +420,8 @@ void DriverDock::prefillModuleCrossViewTargetFromIntegrity()
             "driver.cross_view.status.target_from_integrity_keep_result",
             QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。表格里仍是 %1 的结果，刷新后才会更新。"))
             .arg(m_driverIntegrityResultTarget);
-    setModuleCrossViewStatus(broughtStatusText, false);
+    DriverIntegrityVerdictPages::setHint(
+        *this, DriverIntegrityVerdictPage::CrossView, broughtStatusText, ks::ui::StatusRole::Info);
 }
 
 bool DriverDock::prefillObjectDriverName(

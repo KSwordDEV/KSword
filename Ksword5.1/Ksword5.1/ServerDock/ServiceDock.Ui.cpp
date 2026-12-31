@@ -42,7 +42,9 @@ namespace
             QStringLiteral("启动类型"),
             QStringLiteral("PID"),
             QStringLiteral("账户"),
-            QStringLiteral("风险")
+            QStringLiteral("风险"),
+            // 判定列：逻辑列在最后，委托与显示位置在 initializeServiceVerdictUi 中设置。
+            QStringLiteral("判定")
             });
         tableWidget->setSelectionBehavior(QAbstractItemView::SelectRows);
         tableWidget->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -164,13 +166,6 @@ void ServiceDock::initializeToolbar()
     m_autoStartOnlyButton->setFixedHeight(28);
     m_autoStartOnlyButton->setToolTip(QStringLiteral("仅显示自动启动服务"));
 
-    m_riskOnlyButton = new QToolButton(m_toolbarWidget);
-    m_riskOnlyButton->setCheckable(true);
-    m_riskOnlyButton->setText(QStringLiteral("风险"));
-    m_riskOnlyButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    m_riskOnlyButton->setFixedHeight(28);
-    m_riskOnlyButton->setToolTip(QStringLiteral("仅显示带风险标签的服务"));
-
     // 文本过滤与排序：
     // - 关键词覆盖服务名/显示名/描述/路径/账户；
     // - 排序模式用于快速调整关注视角。
@@ -210,9 +205,11 @@ void ServiceDock::initializeToolbar()
     KswordTheme::ApplyCompactIconButtonMetrics(m_applyStartTypeButton);
     m_applyStartTypeButton->setToolTip(QStringLiteral("应用当前启动类型修改"));
 
-    m_summaryLabel = new QLabel(QStringLiteral("状态：等待首次刷新"), m_toolbarWidget);
-    m_summaryLabel->setWordWrap(true);
-    m_summaryLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    // 配置写入回执：只显示右侧属性页写入配置的结果，采集状态改由页底摘要行显示；没有回执时隐藏。
+    m_configReceiptLabel = new QLabel(m_toolbarWidget);
+    m_configReceiptLabel->setWordWrap(true);
+    m_configReceiptLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_configReceiptLabel->setVisible(false);
 
     m_toolbarLayout->addWidget(m_refreshAllButton);
     m_toolbarLayout->addWidget(m_refreshCurrentButton);
@@ -224,19 +221,18 @@ void ServiceDock::initializeToolbar()
     m_toolbarLayout->addWidget(makeVerticalSeparator(m_toolbarWidget));
     m_toolbarLayout->addWidget(m_runningOnlyButton);
     m_toolbarLayout->addWidget(m_autoStartOnlyButton);
-    m_toolbarLayout->addWidget(m_riskOnlyButton);
     m_toolbarLayout->addWidget(m_filterEdit, 1);
     m_toolbarLayout->addWidget(m_sortCombo);
     m_toolbarLayout->addWidget(m_startTypeCombo);
     m_toolbarLayout->addWidget(m_applyStartTypeButton);
-    m_toolbarLayout->addWidget(m_summaryLabel, 1);
+    m_toolbarLayout->addWidget(m_configReceiptLabel, 1);
     ks::ui::NormalizeToolbarRow(m_toolbarLayout);
     // 服务控制与筛选维持单行，通过可辨认底面与既有细分隔线表达操作分组。
     ks::ui::StylePrimaryToolbar(m_toolbarWidget);
     m_toolbarLayout->setContentsMargins(6, 3, 6, 3);
     for (QToolButton* button : {m_refreshAllButton, m_refreshCurrentButton,
         m_startButton, m_pauseButton, m_continueButton, m_applyStartTypeButton,
-        m_runningOnlyButton, m_autoStartOnlyButton, m_riskOnlyButton})
+        m_runningOnlyButton, m_autoStartOnlyButton})
     {
         ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Neutral,
             ks::ui::FlatButtonAppearance::Solid);
@@ -254,6 +250,8 @@ void ServiceDock::initializeContent()
     QVBoxLayout* leftPanelLayout = new QVBoxLayout(leftPanelWidget);
     leftPanelLayout->setContentsMargins(0, 0, 0, 0);
     leftPanelLayout->setSpacing(4);
+    // 记下左侧面板布局：判定说明条稍后加在表格下方。
+    m_serviceListPanelLayout = leftPanelLayout;
 
     m_serviceTable = createServiceTable(leftPanelWidget);
     // 逐页引导目标：服务列表
@@ -322,10 +320,6 @@ void ServiceDock::initializeConnections()
             applyServiceTableFilter();
         });
     connect(m_autoStartOnlyButton, &QToolButton::toggled, this, [this](const bool)
-        {
-            applyServiceTableFilter();
-        });
-    connect(m_riskOnlyButton, &QToolButton::toggled, this, [this](const bool)
         {
             applyServiceTableFilter();
         });
@@ -437,35 +431,10 @@ void ServiceDock::rebuildServiceTable(const bool preserveDetailEdits)
         assignCell(ServiceColumn::Account, entry.accountText);
         assignCell(ServiceColumn::Risk, entry.riskSummaryText);
 
-        // 基础高亮策略：
-        // - 运行中：绿色弱高亮；
-        // - 自动启动：蓝色弱高亮；
-        // - Pending：橙色弱高亮。
-        QColor rowColor;
-        if (entry.currentState == SERVICE_RUNNING)
-        {
-            rowColor = KswordTheme::WithAlpha(KswordTheme::SuccessColor(), 70);
-        }
-        else if (isServiceStatePending(entry.currentState))
-        {
-            rowColor = KswordTheme::WithAlpha(KswordTheme::WarningColor(), 70);
-        }
-        else if (entry.startTypeValue == SERVICE_AUTO_START)
-        {
-            rowColor = KswordTheme::WithAlpha(
-                KswordTheme::AccentColor(KswordTheme::AccentRole::Blue), 45);
-        }
-        if (entry.hasRisk)
-        {
-            rowColor = KswordTheme::WithAlpha(KswordTheme::ErrorColor(), 68);
-        }
-
-        const QBrush background = rowColor.isValid() ? QBrush(rowColor) : QBrush();
-        for (int columnIndex = 0; columnIndex < toServiceColumn(ServiceColumn::Count); ++columnIndex)
-        {
-            auto* rowItem = m_serviceTable->item(rowIndex, columnIndex);
-            if (rowItem && rowItem->background() != background) rowItem->setBackground(background);
-        }
+        // 判定列与整行底色：先写判定单元格，整行底色才能覆盖到它。
+        // 疑似隐藏、可疑失败命令、签名不可信用判定淡底色；其余行保留运行中 / 过渡态 / 自动启动底色。
+        const ks::ui::VerdictLevel verdictLevel = stampServiceVerdictCell(rowIndex, entry);
+        applyServiceRowBackground(rowIndex, entry, verdictLevel);
     }
 
     m_serviceTable->setProperty("service_preset_sort", true);
@@ -538,6 +507,8 @@ void ServiceDock::applyServiceTableFilter()
     const bool sameSelection = !previous.isEmpty() && previous.compare(selectedServiceName(), Qt::CaseInsensitive) == 0;
     syncToolbarStateWithSelection(sameSelection);
     if (!sameSelection) updateDetailViewsFromSelection();
+    // 筛选期间屏蔽了选中信号：当前行可能已换或被筛掉，按最终选中行刷新说明条。
+    refreshServiceGuidance();
 }
 
 bool ServiceDock::entryMatchesCurrentFilter(const ServiceEntry& entry) const
@@ -556,9 +527,8 @@ bool ServiceDock::entryMatchesCurrentFilter(const ServiceEntry& entry) const
         return false;
     }
 
-    if ((m_riskOnlyButton != nullptr)
-        && m_riskOnlyButton->isChecked()
-        && !entry.hasRisk)
+    // 判定筛选标签按服务记录计算（不读单元格），依存页“转到”对任何服务都能判断是否被筛掉。
+    if (!serviceMatchesVerdictFilter(entry))
     {
         return false;
     }
@@ -625,58 +595,6 @@ bool ServiceDock::serviceLessThan(const ServiceEntry& left, const ServiceEntry& 
     }
 
     return QString::compare(left.serviceNameText, right.serviceNameText, Qt::CaseInsensitive) < 0;
-}
-
-void ServiceDock::updateSummaryText()
-{
-    if (m_summaryLabel == nullptr)
-    {
-        return;
-    }
-
-    int runningCount = 0;
-    int autoStartCount = 0;
-    int riskCount = 0;
-    int registryOnlyCount = 0;
-    int scmOnlyCount = 0;
-    for (const ServiceEntry& entry : m_serviceList)
-    {
-        if (entry.currentState == SERVICE_RUNNING)
-        {
-            ++runningCount;
-        }
-        if (entry.startTypeValue == SERVICE_AUTO_START)
-        {
-            ++autoStartCount;
-        }
-        if (entry.hasRisk)
-        {
-            ++riskCount;
-        }
-        if (entry.registryScanCompleted
-            && !entry.scmRecordPresent
-            && entry.registryKeyPresent)
-        {
-            ++registryOnlyCount;
-        }
-        if (entry.registryScanCompleted
-            && entry.scmRecordPresent
-            && !entry.registryKeyPresent)
-        {
-            ++scmOnlyCount;
-        }
-    }
-
-    const int visibleCount = m_visibleServiceCount;
-    m_summaryLabel->setText(
-        QStringLiteral("状态：总计 %1，运行中 %2，自动启动 %3，风险 %4，幽灵 %5，SCM 异常 %6，当前可见 %7")
-        .arg(m_serviceList.size())
-        .arg(runningCount)
-        .arg(autoStartCount)
-        .arg(riskCount)
-        .arg(registryOnlyCount)
-        .arg(scmOnlyCount)
-        .arg(visibleCount));
 }
 
 QString ServiceDock::selectedServiceName() const
@@ -846,6 +764,8 @@ void ServiceDock::onServiceSelectionChanged()
 {
     updateDetailViewsFromSelection();
     syncToolbarStateWithSelection();
+    // 说明条跟随当前选中的服务；可信或未选中时整条隐藏。
+    refreshServiceGuidance();
 }
 
 ks::ui::FieldDocument ServiceDock::buildAuditTabText(const ServiceEntry& entry, const int visibleCount, const std::function<bool()>& shouldStop)

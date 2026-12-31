@@ -9,13 +9,16 @@
 #include "../UI/DetailLayoutRegistry.h"
 /* 统一入口：这一页不需要知道 GPA、EPT 叶或 ruleId。 */
 #include "../UI/HvmWatchDialog.h"
+#include "../UI/VerdictPresentation.h" // 判定等级、判定文字颜色与判定角色。
+#include "../UI/VerdictTableSupport.h" // VerdictRowRoleData：自定义模型 data() 里的判定整行淡底色与判定角色。
 
 #include "../UI/InlineProgressStrip.h"     // 内核可执行页扫描的页内进度行。
 #include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MemoryDock.h 成员。
 
-#include <QColor>      // QColor：风险行前景色着色使用。
+#include <QColor>      // QColor：风险标志列判定文字颜色。
 #include <QPixmap>
 
+#include <chrono>      // std::chrono::steady_clock：记录扫描耗时，写进页底摘要行。
 #include <memory>
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/TableRowFilterSupport.h"
@@ -39,6 +42,7 @@ namespace
         ModuleBase,
         ModulePath,
         RiskFlags,
+        Verdict, // 判定列：逻辑列追加在最后（保存的列号不变），显示时移到 VA 右侧。
         Count
     };
 
@@ -159,63 +163,19 @@ namespace
     QString riskFlagsText(const std::uint32_t flags)
     {
         // 输入：KernelExecutableMemoryRisk* 位集合。
-        // 处理：把风险位映射为面向分析人员的短标签。
-        // 返回：无风险时返回“正常”，否则返回用竖线分隔的风险标签。
+        // 处理：标签与判定骨架共用一份（KernelExecutableRiskFlagSources），表格、详情与说明条写法一致；
+        //       “非模块执行”“页首读取失败”两位以前没有文字，只带这两位的行风险列是空的。
+        // 返回：无风险时返回“正常”；只有未识别的位时返回原始十六进制；否则返回用竖线分隔的风险标签。
         if (flags == 0U)
         {
             return QStringLiteral("正常");
         }
-
-        QStringList parts;
-        if (flags & ksword::ark::KernelExecutableMemoryRiskWritableExecutable)
+        const QStringList parts = ksword::memory_dock::KernelExecutableRiskFlagSources(flags);
+        if (parts.isEmpty())
         {
-            parts << QStringLiteral("WX");
-        }
-        if (flags & ksword::ark::KernelExecutableMemoryRiskModuleNonTextExecutable)
-        {
-            parts << QStringLiteral("非.text可执行");
-        }
-        if (flags & ksword::ark::KernelExecutableMemoryRiskSectionWritable)
-        {
-            parts << QStringLiteral("节可写");
-        }
-        if (flags & ksword::ark::KernelExecutableMemoryRiskLargePage)
-        {
-            parts << QStringLiteral("大页");
-        }
-        // 代码节页的正常状态是只读可执行；下面两项是把 RX 改成 RW 之后留下的痕迹。
-        if (flags & ksword::ark::KernelExecutableMemoryRiskCodePageNotExecutable)
-        {
-            parts << QStringLiteral("代码页不可执行");
-        }
-        if (flags & ksword::ark::KernelExecutableMemoryRiskCodePageWritable)
-        {
-            parts << QStringLiteral("代码页可写");
+            return QStringLiteral("0x%1").arg(flags, 8, 16, QChar('0'));
         }
         return parts.join(QStringLiteral(" | "));
-    }
-
-    QColor kernelExecutableRiskColor(const std::uint32_t flags)
-    {
-        // 输入：KernelExecutableMemoryRisk* 位集合。
-        // 处理：把“可写又可执行”这一类可直接落 shellcode 的风险判为错误级，其余风险位判为警告级。
-        // 返回：无风险时返回无效 QColor（调用方据此跳过着色），否则返回该行文字应使用的前景色。
-        // 说明：这里刻意使用 ErrorColor()/WarningColor() 快照函数——逐行着色发生在每次填表时，
-        //       主题切换会触发重新刷新填表，颜色天然跟随，属于快照 token 的合法用法。
-        if (flags == 0U)
-        {
-            return QColor();
-        }
-
-        constexpr std::uint32_t severeRiskMask =
-            ksword::ark::KernelExecutableMemoryRiskWritableExecutable |
-            ksword::ark::KernelExecutableMemoryRiskSectionWritable |
-            ksword::ark::KernelExecutableMemoryRiskCodePageWritable;
-        if ((flags & severeRiskMask) != 0U)
-        {
-            return KswordTheme::ErrorColor();
-        }
-        return KswordTheme::WarningColor();
     }
 
     QString ownerKindText(const std::uint32_t ownerKind)
@@ -446,14 +406,6 @@ namespace
         return document;
     }
 
-    QString kernelExecutableStatusStyle(const QString& colorText)
-    {
-        // 输入：颜色字符串。
-        // 处理：统一生成状态标签样式。
-        // 返回：可直接 setStyleSheet 的 CSS 文本。
-        return QStringLiteral("color:%1; font-weight:700;").arg(colorText);
-    }
-
     // kernelExecutableProgressKey 作用：返回内核可执行页扫描进度行的登记名。
     // 说明：登记名沿用原进度条的对象名 kernelExecutableScanProgress，登记对象以此为对象名，
     //       页面上原有的对象标识得以保留。
@@ -472,6 +424,41 @@ namespace
             strip->finish();
         }
     }
+}
+
+QString ksword::memory_dock::KernelExecutableGuidanceReason(const ksword::ark::KernelExecutableMemoryPageEntry& entry)
+{
+    // 输入：说明条当前行对应的扫描记录（界面线程）。
+    // 处理：第一行写驱动标出的风险标志，第二行分别写权限与 Owner（含模块路径），全部是已采集的字段。
+    // 返回：已翻译的两行原因文字。
+    // riskParts：逐个翻译风险标签；组合后的整串不是词条，不能整串查翻译。
+    QStringList riskParts;
+    const QStringList riskSources = KernelExecutableRiskFlagSources(entry.riskFlags);
+    for (const QString& riskSource : riskSources)
+    {
+        riskParts << ks::i18n::sourceText(riskSource);
+    }
+    if (riskParts.isEmpty())
+    {
+        riskParts << riskFlagsText(entry.riskFlags);
+    }
+    // fieldText：“名称：值”统一写法，复用同一个词条。
+    const QString fieldText = ks::i18n::sourceText(QStringLiteral("%1：%2"));
+    const QString riskLine = fieldText.arg(ks::i18n::sourceText(QStringLiteral("风险标志")), riskParts.join(QStringLiteral(" | ")));
+
+    // ownerText：Owner 分类，模块路径非空时接在分类后面。
+    QString ownerText = ks::i18n::sourceText(ownerKindText(entry.ownerKind));
+    // modulePath：所属模块的完整路径；非模块页为空，此时只写分类。
+    const QString modulePath = wideToQString(entry.modulePath).trimmed();
+    if (!modulePath.isEmpty())
+    {
+        ownerText += QLatin1Char(' ') + modulePath;
+    }
+    // ownerLine：权限与 Owner 各带自己的名称，与内核内存证据页的写法一致。
+    const QString ownerLine = fieldText.arg(ks::i18n::sourceText(QStringLiteral("权限")), permissionText(entry.permissionFlags))
+        + QStringLiteral(" · ")
+        + fieldText.arg(ks::i18n::sourceText(QStringLiteral("Owner")), ownerText);
+    return riskLine + QLatin1Char('\n') + ownerLine;
 }
 
 void MemoryDock::initializeKernelExecutableMemoryScanTab()
@@ -502,13 +489,8 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     m_kernelExecutableRefreshButton->setToolTip(QStringLiteral("扫描内核可执行内存"));
     m_kernelExecutableRefreshButton->setStyleSheet(buildBlueButtonStyle());
 
-    m_kernelExecutableRiskOnlyCheck = new QCheckBox(QStringLiteral("仅风险项"), m_tabKernelExecutableMemory);
-    m_kernelExecutableRiskOnlyCheck->setChecked(true);
-    m_kernelExecutableRiskOnlyCheck->setToolTip(QStringLiteral("只显示风险标志非零的可执行页，取消勾选可查看全部扫描结果"));
-    m_kernelExecutableRiskOnlyCheck->setStyleSheet(QStringLiteral(
-        "QCheckBox { color:%1; font-weight:600; }")
-        .arg(KswordTheme::TextPrimaryHex()));
-
+    // 旧“仅风险项”勾选已换成工具行末尾的判定筛选标签（默认“风险项”，同一批行），由 EvidenceVerdictPanel 创建。
+    // 旧工具行忙碌进度条已换成工具行下方的页内进度行（见下方 InstallInlineProgressStrip）。
     m_kernelExecutableModuleFilterEdit = new QLineEdit(m_tabKernelExecutableMemory);
     m_kernelExecutableModuleFilterEdit->setClearButtonEnabled(true);
     m_kernelExecutableModuleFilterEdit->setPlaceholderText(QStringLiteral("按模块路径过滤，如 ntoskrnl.exe / drivers\\xxx.sys"));
@@ -516,15 +498,9 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     m_kernelExecutableModuleFilterEdit->setStyleSheet(buildBlueInputStyle());
     ks::ui::StyleSearchField(m_kernelExecutableModuleFilterEdit);
 
-    m_kernelExecutableStatusLabel = new QLabel(QStringLiteral("状态：等待刷新"), m_tabKernelExecutableMemory);
-    m_kernelExecutableStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_kernelExecutableStatusLabel->setToolTip(QStringLiteral("显示最近一次内核可执行页扫描的统计结果"));
-    m_kernelExecutableStatusLabel->setStyleSheet(kernelExecutableStatusStyle(KswordTheme::TextSecondaryHex()));
-
+    // 工具行：[刷新][模块过滤（伸缩）][判定筛选标签]；采集状态统一写在表格下方的摘要行。
     toolLayout->addWidget(m_kernelExecutableRefreshButton, 0);
-    toolLayout->addWidget(m_kernelExecutableRiskOnlyCheck, 0);
     toolLayout->addWidget(m_kernelExecutableModuleFilterEdit, 1);
-    toolLayout->addWidget(m_kernelExecutableStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(toolLayout);
     tabLayout->addLayout(toolLayout);
 
@@ -548,7 +524,8 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
         QStringLiteral("Owner"),
         QStringLiteral("模块基址"),
         QStringLiteral("模块路径"),
-        QStringLiteral("风险标志")
+        QStringLiteral("风险标志"),
+        QStringLiteral("判定")
         });
     m_kernelExecutableTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_kernelExecutableTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -588,6 +565,17 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 
+    // 判定骨架：判定列移到 VA 右侧，筛选标签追加在工具行末尾，说明条与摘要行放在结果区下方。
+    ksword::memory_dock::EvidenceVerdictPanel::initialize(
+        *this,
+        ksword::memory_dock::EvidencePage::KernelExecutable,
+        m_tabKernelExecutableMemory,
+        m_kernelExecutableTable,
+        kernelExecutableColumnIndex(KernelExecutableColumn::Verdict),
+        toolLayout,
+        -1,
+        tabLayout);
+
     m_tabWidget->addTab(m_tabKernelExecutableMemory, QStringLiteral("内核可执行页"));
 }
 
@@ -601,16 +589,12 @@ void MemoryDock::refreshKernelExecutableMemoryScanAsync()
         return;
     }
 
-    // 扫描期间禁用刷新入口，避免重复下发 IOCTL；进度条和状态标签同步进入“扫描中”表现。
+    // 扫描期间禁用刷新入口，避免重复下发 IOCTL；进度条和页底摘要行同步进入“采集中”表现。
     if (m_kernelExecutableRefreshButton != nullptr)
     {
         m_kernelExecutableRefreshButton->setEnabled(false);
     }
-    if (m_kernelExecutableStatusLabel != nullptr)
-    {
-        m_kernelExecutableStatusLabel->setText(QStringLiteral("状态：正在扫描内核可执行页…"));
-        m_kernelExecutableStatusLabel->setStyleSheet(kernelExecutableStatusStyle(KswordTheme::PrimaryBlueHex));
-    }
+    ksword::memory_dock::EvidenceVerdictPanel::beginCollecting(*this, ksword::memory_dock::EvidencePage::KernelExecutable);
     // 页内进度行：总量未知，显示忙碌滑块；短扫描在 400ms 内结束时不会出现。
     if (ks::ui::InlineProgressStrip* const strip =
             ks::ui::FindInlineProgressStrip(m_tabKernelExecutableMemory, kernelExecutableProgressKey()))
@@ -627,18 +611,31 @@ void MemoryDock::refreshKernelExecutableMemoryScanAsync()
             return;
         }
 
+        // scanStart：扫描开始时刻，用于摘要行的“用时”。
+        const auto scanStart = std::chrono::steady_clock::now();
         const ksword::ark::DriverClient driverClient;
         ksword::ark::KernelExecutableMemoryScanResult scanResult = driverClient.scanKernelExecutableMemory(
             KSWORD_ARK_KERNEL_EXEC_SCAN_FLAG_INCLUDE_ALL,
             4096U,
             std::wstring());
+        // scanElapsedMs：本次扫描耗时（毫秒），写进摘要行的用时。
+        const qint64 scanElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - scanStart).count();
+
+        // verdictTally：判定计数在扫描线程按整份结果算好（纯函数），界面线程只读，不随文字搜索变化。
+        ksword::memory_dock::EvidenceVerdictTally verdictTally =
+            ksword::memory_dock::MakeEvidenceVerdictTally(ksword::memory_dock::EvidencePage::KernelExecutable);
+        for (const ksword::ark::KernelExecutableMemoryPageEntry& scanEntry : scanResult.entries)
+        {
+            ksword::memory_dock::AccumulateKernelExecutableTally(verdictTally, scanEntry.riskFlags);
+        }
 
         const auto resultSnapshot = ks::memory_detail::ValueStorage<ksword::ark::KernelExecutableMemoryScanResult>(std::move(scanResult));
         QMetaObject::invokeMethod(
             qApp,
-            [guardThis, ticket, resultSnapshot]() {
+            [guardThis, ticket, resultSnapshot, verdictTally, scanElapsedMs]() {
                 if (guardThis == nullptr || ticket != guardThis->m_kernelExecutableRefreshTicket.load()) return;
-                auto commitSnapshot = [guardThis, ticket, resultSnapshot]()
+                auto commitSnapshot = [guardThis, ticket, resultSnapshot, verdictTally, scanElapsedMs]()
                 {
                     if (guardThis == nullptr ||
                         ticket < guardThis->m_kernelExecutableRefreshTicket.load())
@@ -658,24 +655,22 @@ void MemoryDock::refreshKernelExecutableMemoryScanAsync()
                     const ksword::ark::KernelExecutableMemoryScanResult& snapshot = *resultSnapshot;
                     if (!snapshot.io.ok)
                     {
-                        guardThis->m_extraStatusTemplates[0].clear();
                         guardThis->m_kernelExecutableCache = ks::memory_detail::ValueStorage<std::vector<ksword::ark::KernelExecutableMemoryPageEntry>>();
                         guardThis->m_kernelExecutableVisibleCount = 0U;
                         guardThis->rebuildKernelExecutableMemoryScanTable();
 
-                        const QString unsupportedText = snapshot.unsupported
-                            ? QStringLiteral("不支持/驱动版本过旧")
-                            : QStringLiteral("扫描失败");
-                        if (guardThis->m_kernelExecutableStatusLabel != nullptr)
+                        // 摘要行写失败原因：驱动不支持时提示更新驱动，其余写驱动接口返回的说明。
+                        QString failureText = kernelExecutableIoMessageText(snapshot.io.message);
+                        if (snapshot.unsupported)
                         {
-                            guardThis->m_kernelExecutableStatusLabel->setText(
-                                QStringLiteral("状态：%1").arg(unsupportedText));
-                            guardThis->m_kernelExecutableStatusLabel->setStyleSheet(
-                                kernelExecutableStatusStyle(
-                                    snapshot.unsupported
-                                        ? KswordTheme::ErrorColor().name(QColor::HexRgb)
-                                        : KswordTheme::TextSecondaryColorHex()));
+                            failureText = QStringLiteral("当前驱动不支持内核可执行内存扫描，请更新为匹配版本。");
                         }
+                        ksword::memory_dock::EvidenceVerdictPanel::commitFailure(
+                            *guardThis,
+                            ksword::memory_dock::EvidencePage::KernelExecutable,
+                            failureText,
+                            QStringList(),
+                            false);
                         if (guardThis->m_kernelExecutableDetailEditor != nullptr)
                         {
                             ks::ui::FieldDocument diagnostic;
@@ -695,18 +690,40 @@ void MemoryDock::refreshKernelExecutableMemoryScanAsync()
 
                     guardThis->m_extraDiagnosticDocuments[0] = {};
                     guardThis->m_kernelExecutableCache = std::shared_ptr<const std::vector<ksword::ark::KernelExecutableMemoryPageEntry>>(resultSnapshot, &snapshot.entries);
-                    if (guardThis->m_kernelExecutableStatusLabel != nullptr)
+
+                    // partialFacts：驱动汇总状态与数量，摘要行据此判断结果是否不完整、悬停说明写总数与模块数。
+                    ksword::memory_dock::EvidencePartialFacts partialFacts;
+                    partialFacts.driverStatus = snapshot.status;
+                    partialFacts.driverTotal = snapshot.totalCount;
+                    partialFacts.driverReturned = snapshot.returnedCount;
+                    partialFacts.entryCount = snapshot.entries.size();
+                    partialFacts.moduleCount = snapshot.moduleCount;
+                    // driverFailed：驱动接口调用成功，但驱动报告查询失败且一行都没返回。
+                    const bool driverFailed = snapshot.entries.empty()
+                        && (snapshot.status == KSWORD_ARK_KERNEL_EXEC_SCAN_STATUS_QUERY_FAILED
+                            || snapshot.status == KSWORD_ARK_KERNEL_EXEC_SCAN_STATUS_INVALID_RANGE
+                            || snapshot.status == KSWORD_ARK_KERNEL_EXEC_SCAN_STATUS_IRQL_REJECTED);
+                    if (driverFailed)
                     {
-                        guardThis->m_extraStatusTemplates[0] = (QStringLiteral("状态：总计 %1，显示 %2，模块 %3")
-                            .arg(snapshot.totalCount)
-                            .arg(QString::fromLatin1("__KS_VISIBLE__"))
-                            .arg(snapshot.moduleCount)).replace(QString::fromLatin1("__KS_VISIBLE__"), QStringLiteral("%1"));
-                        guardThis->m_kernelExecutableStatusLabel->setText(ks::i18n::packedSourceText(QStringLiteral("Updating memory table...")));
-                        guardThis->m_kernelExecutableStatusLabel->setStyleSheet(
-                            kernelExecutableStatusStyle(
-                                snapshot.entries.empty()
-                                    ? KswordTheme::ErrorColor().name(QColor::HexRgb)
-                                    : KswordTheme::SuccessColor().name(QColor::HexRgb)));
+                        // statusHex：驱动最后一个 NTSTATUS 的 8 位十六进制写法，填入失败原因的 %1。
+                        const QString statusHex = QStringLiteral("%1")
+                            .arg(static_cast<qulonglong>(static_cast<unsigned long>(snapshot.lastStatus)), 8, 16, QChar('0'))
+                            .toUpper();
+                        ksword::memory_dock::EvidenceVerdictPanel::commitFailure(
+                            *guardThis,
+                            ksword::memory_dock::EvidencePage::KernelExecutable,
+                            QStringLiteral("驱动未能完成扫描（0x%1）"),
+                            QStringList{ statusHex },
+                            false);
+                    }
+                    else
+                    {
+                        ksword::memory_dock::EvidenceVerdictPanel::commitResult(
+                            *guardThis,
+                            ksword::memory_dock::EvidencePage::KernelExecutable,
+                            verdictTally,
+                            scanElapsedMs,
+                            partialFacts);
                     }
                     guardThis->rebuildKernelExecutableMemoryScanTable();
                     guardThis->showKernelExecutableMemoryDetailByCurrentRow();
@@ -786,23 +803,62 @@ void MemoryDock::captureKernelExecutableProjection(CoreProjectionData& data) con
 {
     const auto source = m_kernelExecutableCache;
     data.extraSource = source; data.extraCount = source->size();
-    data.statusTemplate = m_extraStatusTemplates[0];
     data.filter = m_kernelExecutableModuleFilterEdit ? m_kernelExecutableModuleFilterEdit->text().trimmed() : QString();
-    data.extraRisk = m_kernelExecutableRiskOnlyCheck && m_kernelExecutableRiskOnlyCheck->isChecked();
-    data.extraDiagnostic = source->empty() ? QStringLiteral("内核可执行页扫描当前没有缓存行；可能是驱动未返回结果、扫描失败或尚未刷新。") : QStringLiteral("当前过滤条件隐藏了全部 %1 条内核可执行页记录；请清空模块过滤或关闭“仅风险项”。").arg(source->size());
-    data.extraMatches = [source, filter = data.filter, risk = data.extraRisk](std::size_t row) { const auto& entry = (*source)[row]; return (!risk || (entry.riskFlags != 0U)) && (entryMatchesModuleFilter(entry, filter)); };
+    // verdictFilter：判定筛选 id（默认“风险项”，与旧勾选同一批行）；后台投影按它叠加筛选，换标签会重新投影。
+    data.verdictFilter = ksword::memory_dock::EvidenceVerdictPanel::currentFilterId(*this, ksword::memory_dock::EvidencePage::KernelExecutable);
+    data.extraDiagnostic = source->empty() ? QStringLiteral("内核可执行页扫描当前没有缓存行；可能是驱动未返回结果、扫描失败或尚未刷新。") : ksword::memory_dock::EvidenceFilterHidAllSourceText().arg(source->size());
+    data.extraMatches = [source, filter = data.filter, verdictFilter = data.verdictFilter](std::size_t row) {
+        // 后台投影线程：只用纯函数判断判定筛选，再叠加模块路径过滤。
+        const auto& entry = (*source)[row];
+        return ksword::memory_dock::KernelExecutableMatchesFilter(entry.riskFlags, verdictFilter)
+            && entryMatchesModuleFilter(entry, filter);
+    };
     data.extraKey = [source](std::size_t row) { const auto& entry = (*source)[row]; return QString::number(entry.virtualAddress); };
     data.extraCell = [source, language = data.language, diagnostic = data.extraDiagnostic](std::size_t row, int column, int role) -> QVariant {
         if (row == SIZE_MAX) {
             if (role == Qt::UserRole + 2) { return diagnostic; }
             if (role != Qt::DisplayRole && role != Qt::ToolTipRole) { return {}; }
-            const auto columns = QStringList{QStringLiteral("<无可执行页证据>"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("诊断"),QStringLiteral("N/A"),QStringLiteral("N/A"),diagnostic};
+            const auto columns = QStringList{QStringLiteral("<无可执行页证据>"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("诊断"),QStringLiteral("N/A"),QStringLiteral("N/A"),diagnostic,QStringLiteral("N/A")};
             return column >= 0 && column < columns.size() ? QVariant(language.sourceText(columns[column])) : QVariant();
         }
         const auto& entry = (*source)[row];
         if (role == Qt::UserRole + 1 && column == 0) { return QVariant::fromValue<qulonglong>(row); }
         if (role == Qt::UserRole && column == 0) { return QVariant::fromValue<qulonglong>(entry.virtualAddress); }
-        if (role == Qt::ForegroundRole) { const auto color = kernelExecutableRiskColor(entry.riskFlags); return color.isValid() ? QVariant(QBrush(color)) : QVariant(); }
+        // verdictKind/verdictLevel：按风险位即时算出的判定（纯函数）；后台投影线程只会取 NumericSortRole。
+        const auto verdictKind = ksword::memory_dock::ClassifyKernelExecutablePage(entry.riskFlags);
+        const ks::ui::VerdictLevel verdictLevel = ksword::memory_dock::KernelExecutableVerdictLevel(verdictKind);
+        // 整行淡底色：绘制时按当前主题取色，换主题后重绘即跟随。
+        if (role == Qt::BackgroundRole)
+        {
+            return ks::ui::VerdictRowRoleData(verdictLevel, Qt::BackgroundRole);
+        }
+        if (role == Qt::ForegroundRole)
+        {
+            // 旧版整行红/橙文字改为整行淡底色，风险标志列保留可疑/高危的着色文字。
+            if (column == kernelExecutableColumnIndex(KernelExecutableColumn::RiskFlags)
+                && ks::ui::IsAttentionVerdict(verdictLevel))
+            {
+                return QVariant(QBrush(ks::ui::VerdictTextColor(verdictLevel)));
+            }
+            return {};
+        }
+        if (column == kernelExecutableColumnIndex(KernelExecutableColumn::Verdict))
+        {
+            // 判定列：等级角色给着色委托，排序键给后台投影，文字按投影时的语言快照翻译。
+            if (role == ks::ui::kVerdictLevelRole || role == ks::ui::kVerdictSortRole)
+            {
+                return ks::ui::VerdictRowRoleData(verdictLevel, role);
+            }
+            if (role == ks::ui::NumericSortRole)
+            {
+                return QVariant::fromValue<qulonglong>(ksword::memory_dock::KernelExecutableVerdictSortKey(verdictKind));
+            }
+            if (role == Qt::DisplayRole || role == Qt::ToolTipRole)
+            {
+                return QVariant(language.sourceText(ksword::memory_dock::KernelExecutableVerdictSourceText(verdictKind)));
+            }
+            return {};
+        }
         const bool numeric = role == ks::ui::NumericSortRole;
         if (role != Qt::DisplayRole && role != Qt::ToolTipRole && !numeric) { return {}; }
         switch (column) {

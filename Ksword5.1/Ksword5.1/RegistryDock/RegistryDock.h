@@ -81,7 +81,7 @@ public:
     // - 调用方式：MainWindow::focusRegistryDockAtPath 转调，页面不直接持有本对象；
     // - 入参 registryPath：注册表键路径，接受 HKEY_LOCAL_MACHINE\... 与 HKLM\... 两种写法；
     // - 返回：无；路径无效时沿用 navigateToPath 的提示。
-    void focusRegistryPath(const QString& registryPath);
+    void focusRegistryPath(const QString& registryPath, int viewBits = -1);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -200,7 +200,8 @@ private:
     void openRelatedItemForValue(const QString& keyPath, const QString& valueName, const RegistryAccessContext& context);
 
     // ===================== 导航与刷新 =====================
-    void navigateToPath(const QString& registryPath, bool recordHistory);
+    // viewBits=-1 沿用当前视图。后退和前进仅在草稿检查通过后提交历史索引。
+    void navigateToPath(const QString& registryPath, bool recordHistory, int viewBits = -1, int historyIndex = -1);
     void refreshCurrentKey(bool keepSelection);
     void refreshValueTable();
     void updateStatusBar(const QString& messageText);
@@ -340,7 +341,12 @@ private:
 
     // ===================== 导航状态 =====================
     QString m_currentPath;                       // 当前选中注册表路径。
-    std::vector<QString> m_navigationHistory;    // 导航历史。
+    struct NavigationLocation
+    {
+        QString path;
+        int viewBits = 0;
+    };
+    std::vector<NavigationLocation> m_navigationHistory; // 一个键的 32 位和本机视图是不同位置。
     int m_navigationIndex = -1;                  // 当前历史索引。
 
     // ===================== 搜索线程状态 =====================

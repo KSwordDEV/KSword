@@ -18,7 +18,7 @@
 #include "../UI/InlineProgressStrip.h"  // 页内细进度行（设置取消回调与说明）。
 #include "../UI/InlineProgressRun.h"    // 按槽位创建/查找页内进度行。
 #include "ProcessCreatePage.h"          // “创建进程”参数页（独立模块）。
-#include "ProcessDetectionPane.h"
+#include "ProcessDockVerdictPages.h" // 深度检测页判定骨架（同时带入 ProcessDetectionPane.h）。
 #include "ProcessDetectionSelector.h"
 #include "../ksword/string/string.h"
 #include "ProcessResearchCatalog.h"
@@ -6287,11 +6287,11 @@ void ProcessDock::ensureDetectionPane()
     QSortFilterProxyModel* proxy = nullptr;
     auto* table = createProcessTable(m_deepDetectionShell, model, proxy);
     for (int i = 0; i < toColumnIndex(TableColumn::Count); ++i) table->setColumnHidden(i, true);
-    for (auto column : {TableColumn::Name, TableColumn::Pid, TableColumn::DetectionResult,
+    for (auto column : {TableColumn::Name, TableColumn::Verdict, TableColumn::Pid, TableColumn::DetectionResult,
             TableColumn::DetectionMethods, TableColumn::StartTime, TableColumn::ParentPid})
         table->setColumnHidden(toColumnIndex(column), false);
     QList<int> snapshotColumns;
-    for (auto column : {TableColumn::Name, TableColumn::Pid, TableColumn::ParentPid, TableColumn::DetectionResult,
+    for (auto column : {TableColumn::Name, TableColumn::Verdict, TableColumn::Pid, TableColumn::ParentPid, TableColumn::DetectionResult,
             TableColumn::DetectionMethods, TableColumn::StartTime, TableColumn::ThreadCount, TableColumn::SessionId})
         snapshotColumns.append(toColumnIndex(column));
     ks::ui::SetTableColumnAutoFitEnabled(table, false);
@@ -6300,7 +6300,7 @@ void ProcessDock::ensureDetectionPane()
     const int unit = table->fontMetrics().horizontalAdvance(QLatin1Char('0'));
     int visual = 0;
     for (const auto& [column, characters] : {
-            std::pair{TableColumn::Name, 25}, {TableColumn::Pid, 9}, {TableColumn::ParentPid, 10},
+            std::pair{TableColumn::Name, 25}, {TableColumn::Verdict, 10}, {TableColumn::Pid, 9}, {TableColumn::ParentPid, 10},
             {TableColumn::StartTime, 23}, {TableColumn::DetectionResult, 30}, {TableColumn::DetectionMethods, 42}})
     {
         const int logical = toColumnIndex(column);
@@ -6341,36 +6341,22 @@ void ProcessDock::ensureDetectionPane()
     };
     auto* tree = new QCheckBox(ks::i18n::sourceText(QStringLiteral("树形视图")), m_deepDetectionShell);
     tree->setChecked(true);
-    // differencesOnly：只显示有视图差异的进程（疑似隐藏或检测记录不一致）；
-    // 首页“隐藏进程（快速）”带 attention 跳转到本页时自动勾选，行数与首页计数一致。
-    auto* differencesOnly = new QCheckBox(ks::i18n::sourceText(QStringLiteral("只看视图差异")), m_deepDetectionShell);
-    differencesOnly->setToolTip(ks::i18n::sourceText(QStringLiteral("只显示至少一种进程视图看不到的进程")));
-    m_detectionDifferencesOnlyCheck = differencesOnly;
     struct SnapshotView {
         std::vector<ProcessTableRow> rows;
         std::unordered_set<std::string> collapsed;
     };
     auto snapshot = std::make_shared<SnapshotView>();
-    auto render = [table, model, proxy, tree, differencesOnly, snapshot] {
-        // differenceFilter：是否只看视图差异；筛选时按扁平列表显示，避免父进程被筛掉后树形缩进错位。
-        const bool differenceFilter = differencesOnly->isChecked();
-        const bool grouped = !differenceFilter && tree->isChecked() && proxy->filterRegularExpression().pattern().isEmpty();
+    auto render = [this, table, model, proxy, tree, snapshot] {
+        // verdictFilter：是否选中了“全部”以外的判定筛选；筛选时按扁平列表显示，避免父进程被筛掉后树形缩进错位。
+        const bool verdictFilter = VerdictPages::deepDetectionFilterActive(*this);
+        const bool grouped = !verdictFilter && tree->isChecked() && proxy->filterRegularExpression().pattern().isEmpty();
         if (grouped == table->isSortingEnabled()) {
             table->setSortingEnabled(!grouped);
             if (grouped) proxy->sort(-1);
         }
-        if (!grouped && differenceFilter) {
-            // differenceRows：疑似隐藏或检测记录不一致的行（与首页“只在部分视图出现”同一来源）。
-            std::vector<ProcessTableRow> differenceRows;
-            differenceRows.reserve(snapshot->rows.size());
-            for (const auto& row : snapshot->rows)
-            {
-                if (row.suspectedHidden || row.detectionDifference)
-                {
-                    differenceRows.push_back(row);
-                }
-            }
-            model->setRows(std::move(differenceRows));
+        if (!grouped && verdictFilter) {
+            // 判定筛选（需关注 / 差异）：规则与标签计数同一来源，见 ProcessDock.DeepDetectionVerdict.cpp。
+            model->setRows(VerdictPages::filterDeepDetectionRows(*this, snapshot->rows));
             return;
         }
         if (!grouped) {
@@ -6403,8 +6389,6 @@ void ProcessDock::ensureDetectionPane()
         model->setRows(std::move(visible));
     };
     connect(tree, &QCheckBox::toggled, table, render);
-    // 勾选或取消“只看视图差异”：按同一份检测快照重新显示，不重新扫描。
-    connect(differencesOnly, &QCheckBox::toggled, table, render);
     connect(table, &QTableView::clicked, table, [snapshot, render, model, proxy](const QModelIndex& index) {
         if (index.column() != toColumnIndex(TableColumn::Name)) return;
         const auto* row = model->rowAt(proxy->mapToSource(index).row());
@@ -6412,7 +6396,8 @@ void ProcessDock::ensureDetectionPane()
         if (!snapshot->collapsed.erase(row->identityKey)) snapshot->collapsed.insert(row->identityKey);
         render();
     });
-    m_detectionPane = new ksword::detection::ProcessDetectionPane(table, tree, differencesOnly, render, snapshotColumns, enumerate, m_deepDetectionShell);
+    // 检测面板与进程列表判定骨架（筛选标签、说明条、页底摘要）：切换筛选按同一份检测快照重新显示，不重新扫描。
+    m_detectionPane = VerdictPages::createDeepDetectionPane(*this, table, model, proxy, tree, render, snapshotColumns, enumerate);
     layout->addWidget(m_detectionPane);
     m_detectionPane->setReportChanged([this, snapshot, render](const ksword::detection::ProcessEnumeration& base, const ksword::detection::ProcessObservations& sample) {
         std::vector<ProcessTableRow> rows;
@@ -6437,6 +6422,7 @@ void ProcessDock::ensureDetectionPane()
             row.detectionSample = sample.sampled;
         }
         mergeDetectionRows(rows, true, &sample);
+        VerdictPages::stampDeepDetectionRows(*this, rows, sample); // 判定列与筛选计数（内核不一致记录按风险中心评分）。
         snapshot->rows = std::move(rows);
         render();
     });

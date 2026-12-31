@@ -170,22 +170,23 @@ namespace ks::ui
     }
 
     // RequestFocusRegistryPath：见头文件说明。
-    bool RequestFocusRegistryPath(const QString& registryPath)
+    bool RequestFocusRegistryPath(const QString& registryPath, const int viewBits)
     {
         // normalizedPath：去掉首尾空白后的注册表路径；根键缩写由注册表页自己识别。
         const QString normalizedPath = registryPath.trimmed();
-        if (normalizedPath.isEmpty())
+        if (normalizedPath.isEmpty() || (viewBits != -1 && viewBits != 0 && viewBits != 32 && viewBits != 64))
         {
             return false;
         }
         return invokeOnMainWindow("focusRegistryDockAtPath",
-            [&normalizedPath](QWidget* candidate)
+            [&normalizedPath, viewBits](QWidget* candidate)
             {
                 return QMetaObject::invokeMethod(
                     candidate,
                     "focusRegistryDockAtPath",
                     Qt::QueuedConnection,
-                    Q_ARG(QString, normalizedPath));
+                    Q_ARG(QString, normalizedPath),
+                    Q_ARG(int, viewBits));
             });
     }
 

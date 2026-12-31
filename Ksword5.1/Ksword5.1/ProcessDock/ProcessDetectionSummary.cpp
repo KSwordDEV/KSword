@@ -65,6 +65,8 @@ namespace ksword::detection
                 if (processList && (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_ACTIVE_LIST))
                     hit.missingFromKernelList = true;
                 if (hit.image.isEmpty()) hit.image = QString::fromStdString(row.imageName);
+                // 保留这条内核记录的可比较异常位与置信度，进程页据此给出与风险中心一致的判定等级。
+                hit.kernelMismatches.append(qMakePair(static_cast<quint32>(flags), static_cast<quint32>(row.confidence)));
                 const auto description = QStringLiteral("内核记录不一致");
                 if (!hit.findings.contains(description)) hit.findings.append(description);
                 const auto method = QStringLiteral("内核交叉检查");

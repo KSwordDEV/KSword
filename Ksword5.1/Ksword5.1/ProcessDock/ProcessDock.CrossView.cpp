@@ -1,6 +1,7 @@
 #include "ProcessDock.h"
 #include "ProcessProgressStrips.h"     // 来源矩阵查询的页内进度轮次句柄与后台阶段投递。
 #include "../UI/InlineProgressRun.h"   // 按槽位创建/查找页内进度行。
+#include "ProcessDockVerdictPages.h" // 判定筛选标签、判定列、说明条与页底摘要（ProcessDock.CrossViewVerdict.cpp）。
 #include "../UI/TableContextMenu.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/VisibleTableWidget.h"
@@ -22,13 +23,11 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QAction>
-#include <QCheckBox>
 #include <QClipboard>
 #include <QEvent>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QHeaderView>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaObject>
@@ -51,6 +50,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <sstream>
 
@@ -345,6 +345,7 @@ namespace
         Anomaly,
         Confidence,
         Detail,
+        Verdict, // 判定：逻辑列追加在最后（保留旧列号），显示时紧跟“进程”列。
         Count
     };
 
@@ -366,62 +367,11 @@ namespace
             .toUpper();
     }
 
-    QString sourceYesNo(const std::uint32_t sourceMask, const std::uint32_t bit)
-    {
-        // 输入：来源矩阵 sourceMask 和目标 bit。
-        // 处理：映射为勾选文本。
-        // 返回：是/否。
-        return (sourceMask & bit) ? QStringLiteral("是") : QStringLiteral("-");
-    }
-
-    QString anomalyText(const std::uint32_t flags)
-    {
-        // 输入：KSWORD_ARK_CROSSVIEW_ANOMALY_* 位集合。
-        // 处理：转换为短标签，便于 ProcessDock/MonitorDock 使用一致语义。
-        // 返回：异常文本；无异常返回“正常”。
-        if (flags == 0U)
-        {
-            return QStringLiteral("正常");
-        }
-        QStringList parts;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_CID_ONLY) parts << QStringLiteral("仅单源");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_ACTIVE_ONLY) parts << QStringLiteral("Active-only");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_ACTIVE_LIST) parts << QStringLiteral("缺活跃源");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_CID_TABLE) parts << QStringLiteral("缺辅助源");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_ORPHAN) parts << QStringLiteral("孤儿线程");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_NOT_IN_PROCESS_LIST) parts << QStringLiteral("线程进程缺失");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_START_ADDRESS_OUTSIDE_MODULE) parts << QStringLiteral("入口出模块");
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_DANGLING_OBJECT) parts << QStringLiteral("悬空对象");
-        return parts.join(QStringLiteral(" | "));
-    }
-
-    // friendlyDriverDetail：
-    // - 输入 rawDetail：R0 返回的原始 detail 字段；
-    // - 处理：把常见协议/IO 字符串转换成人类可读说明；
-    // - 返回：表格末列可直接展示的短说明。
-    QString friendlyDriverDetail(const QString& rawDetail)
-    {
-        const QString trimmedText = rawDetail.trimmed();
-        if (trimmedText.isEmpty())
-        {
-            return QStringLiteral("驱动未返回额外说明");
-        }
-        if (trimmedText.contains(QStringLiteral("DeviceIoControl"), Qt::CaseInsensitive))
-        {
-            return QStringLiteral("驱动调用失败或协议版本不匹配");
-        }
-        if (trimmedText.contains(QStringLiteral("unsupported"), Qt::CaseInsensitive) ||
-            trimmedText.contains(QStringLiteral("not supported"), Qt::CaseInsensitive))
-        {
-            return QStringLiteral("当前驱动不支持该 cross-view 查询");
-        }
-        if (trimmedText.contains(QStringLiteral("capability"), Qt::CaseInsensitive) ||
-            trimmedText.contains(QStringLiteral("DynData"), Qt::CaseInsensitive))
-        {
-            return QStringLiteral("动态偏移能力未完全满足，请查看详情区的 capability/DynData 信息");
-        }
-        return trimmedText.left(180);
-    }
+    // 来源勾选（sourceYesNo）、异常标签（anomalyText）与驱动说明（friendlyDriverDetail）三个文字函数
+    // 与判定说明条、页底摘要共用，定义移到 ProcessDock.CrossViewVerdict.cpp（ProcessCrossViewVerdict.h 声明）。
+    using ksword::detection::cross_view_text::anomalyText;
+    using ksword::detection::cross_view_text::friendlyDriverDetail;
+    using ksword::detection::cross_view_text::sourceYesNo;
 
     // crossViewTableDetail：
     // - 输入 isThread/sourceMask/anomalyFlags/confidence/rawDetail：当前 cross-view 行关键信息；
@@ -540,7 +490,8 @@ namespace
         // - 返回：可放入详情区或表格末列的人读文本。
         if (cacheCount > 0U)
         {
-            return QStringLiteral("%1：当前过滤条件隐藏了全部 %2 条缓存记录；请清空过滤或关闭“仅异常”。")
+            // 判定筛选（默认“异常”）与文字搜索都会藏行：干净的机器上“异常”页常为空，提示切到“全部”。
+            return ks::i18n::sourceText(QStringLiteral("%1：当前筛选与搜索隐藏了全部 %2 条记录；请切换到“全部”或清空搜索。"))
                 .arg(titleText)
                 .arg(static_cast<qulonglong>(cacheCount));
         }
@@ -751,19 +702,11 @@ void ProcessDock::initializeCrossViewPage()
     // 搜索位于两张内层 Tab 表格之外，需显式登记，保留既有过滤文本和连接。
     ks::ui::StyleSearchField(m_crossViewSearchEdit);
 
-    m_crossViewAnomalyOnlyCheck = new QCheckBox(QStringLiteral("仅异常"), m_crossViewPage);
-    // 逐页引导目标：“仅异常”筛选复选框。
-    m_crossViewAnomalyOnlyCheck->setProperty("ks_tour_target", QStringLiteral("ks_process_cross_view_anomaly_only"));
-    m_crossViewAnomalyOnlyCheck->setChecked(true);
-
-    m_crossViewStatusLabel = new QLabel(QStringLiteral("状态：等待刷新"), m_crossViewPage);
-    m_crossViewStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_crossViewStatusLabel->setStyleSheet(QStringLiteral("color:%1; font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
-
     m_crossViewTopLayout->addWidget(m_crossViewRefreshButton);
-    m_crossViewTopLayout->addWidget(m_crossViewAnomalyOnlyCheck);
+    // 判定筛选标签（全部 / 需关注 / 异常 / 无法检查）占用原“仅异常”勾选框的位置，默认“异常”；
+    // 采集状态改由页底摘要行显示，工具行不再放状态文字。
+    m_crossViewTopLayout->addWidget(VerdictPages::createCrossViewFilterBar(*this));
     m_crossViewTopLayout->addWidget(m_crossViewSearchEdit, 1);
-    m_crossViewTopLayout->addWidget(m_crossViewStatusLabel);
     ks::ui::NormalizeToolbarRow(m_crossViewTopLayout);
     crossViewResultsLayout->addWidget(crossViewToolbar);
 
@@ -796,7 +739,8 @@ void ProcessDock::initializeCrossViewPage()
             QStringLiteral("Active/ThreadList"),
             QStringLiteral("异常"),
             QStringLiteral("置信度"),
-            QStringLiteral("说明")
+            QStringLiteral("说明"),
+            QStringLiteral("判定")
             });
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -870,6 +814,9 @@ void ProcessDock::initializeCrossViewPage()
         }
         showCrossViewDetailForCurrentRow(index == 1);
     });
+    // 判定列委托与显示位置、主题切换重新着色、结果区下方的说明条与页底摘要行。
+    VerdictPages::initializeCrossViewTables(*this, innerTabs,
+        columnIndex(CrossViewColumn::Verdict), columnIndex(CrossViewColumn::Process));
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 
@@ -890,8 +837,6 @@ void ProcessDock::initializeCrossViewConnections()
     connect(m_crossViewFilterTimer, &QTimer::timeout, this, &ProcessDock::invalidateCrossViewTables);
     connect(m_crossViewSearchEdit, &QLineEdit::textChanged, m_crossViewFilterTimer,
         [this]() { m_crossViewFilterTimer->start(); });
-    connect(m_crossViewAnomalyOnlyCheck, &QCheckBox::toggled, this,
-        [this]() { invalidateCrossViewTables(); });
     connect(m_processCrossViewTable, &QTableWidget::currentCellChanged, this, [this](int, int, int, int) {
         showCrossViewDetailForCurrentRow(false);
     });
@@ -915,11 +860,8 @@ void ProcessDock::refreshCrossViewAsync()
     {
         m_crossViewRefreshButton->setEnabled(false);
     }
-    if (m_crossViewStatusLabel != nullptr)
-    {
-        m_crossViewStatusLabel->setText(QStringLiteral("状态：查询中..."));
-        m_crossViewStatusLabel->setStyleSheet(QStringLiteral("color:%1; font-weight:700;").arg(KswordTheme::PrimaryBlueHex));
-    }
+    // 页底摘要行显示“正在采集”（查询中标记已置位）。
+    VerdictPages::refreshCrossView(*this);
 
     // 页内进度：两次 R0 查询（进程、线程）按阶段显示；单次查询不能中断，不提供取消。
     const process_progress_strips::StripRun crossViewStripRun = process_progress_strips::BeginStripRun(
@@ -932,15 +874,21 @@ void ProcessDock::refreshCrossViewAsync()
         // crossViewProgress：后台按“进程 / 线程”两个阶段投递进度。
         process_progress_strips::StripProgressRelay crossViewProgress(crossViewStripRun, 2);
         crossViewProgress.stage(0, QStringLiteral("正在查询进程来源"));
+        QElapsedTimer queryClock; // queryClock：两次驱动查询的总耗时，写进页底摘要。
+        queryClock.start();
         const ksword::ark::DriverClient client;
         ksword::ark::ProcessCrossViewResult processResult = client.queryProcessCrossView();
         crossViewProgress.stage(1, QStringLiteral("正在查询线程来源"));
         ksword::ark::ThreadCrossViewResult threadResult = client.queryThreadCrossView();
+        // 逐行判定在后台完成：与风险中心同一条链（可比较异常位 → ArkRiskScore），判定按下标与缓存行对应。
+        ksword::detection::CrossViewVerdictSnapshot verdicts =
+            ksword::detection::ClassifyCrossViewSnapshot(processResult, threadResult, queryClock.elapsed());
 
-        using Snapshot = std::pair<ksword::ark::ProcessCrossViewResult, ksword::ark::ThreadCrossViewResult>;
+        using Snapshot = std::tuple<ksword::ark::ProcessCrossViewResult, ksword::ark::ThreadCrossViewResult,
+            ksword::detection::CrossViewVerdictSnapshot>;
         // 回调/菜单屏障可以复制闭包，但不再深复制两份完整证据；只在 GUI 消费一次。
         const auto pendingSnapshot = std::make_shared<std::optional<Snapshot>>(
-            std::in_place, std::move(processResult), std::move(threadResult));
+            std::in_place, std::move(processResult), std::move(threadResult), std::move(verdicts));
         QMetaObject::invokeMethod(qApp, [guardThis, ticket, pendingSnapshot, crossViewStripRun]() mutable {
             // 查询已结束：收起本轮进度行（菜单屏障只延后表格提交）。
             process_progress_strips::FinishStripRun(crossViewStripRun);
@@ -957,8 +905,8 @@ void ProcessDock::refreshCrossViewAsync()
                 }
                 Snapshot snapshot = std::move(pendingSnapshot->value());
                 pendingSnapshot->reset();
-                auto& processSnapshot = snapshot.first;
-                auto& threadSnapshot = snapshot.second;
+                auto& processSnapshot = std::get<0>(snapshot);
+                auto& threadSnapshot = std::get<1>(snapshot);
 
                 guardThis->m_crossViewRefreshInProgress = false;
                 if (guardThis->m_crossViewRefreshButton != nullptr)
@@ -971,44 +919,12 @@ void ProcessDock::refreshCrossViewAsync()
                 guardThis->m_threadCrossViewCache = std::move(threadSnapshot.entries);
                 guardThis->m_lastProcessCrossViewResult = std::move(processSnapshot);
                 guardThis->m_lastThreadCrossViewResult = std::move(threadSnapshot);
-                const auto& processMetadata = guardThis->m_lastProcessCrossViewResult;
-                const auto& threadMetadata = guardThis->m_lastThreadCrossViewResult;
+                // 逐行判定与缓存在同一步替换，投影分片读到的判定和缓存行始终属于同一次刷新。
+                VerdictPages::acceptCrossViewVerdicts(*guardThis, std::move(std::get<2>(snapshot)));
                 guardThis->invalidateCrossViewTables();
 
-                QString statusText;
-                if (!processMetadata.io.ok || !threadMetadata.io.ok)
-                {
-                    // 将底层 IO 诊断转换为用户可读说明：
-                    // - 输入：ArkDriverClient 的 unsupported 标记和 io.message；
-                    // - 处理：保留“未集成/驱动过旧”的明确语义，其余交给 friendlyDriverDetail 归一化；
-                    // - 返回：状态栏短文本，不直接暴露 DeviceIoControl 等底层字符串。
-                    const QString processMessageText = processMetadata.unsupported
-                        ? QStringLiteral("进程未集成/驱动过旧")
-                        : friendlyDriverDetail(narrowToQString(processMetadata.io.message));
-                    const QString threadMessageText = threadMetadata.unsupported
-                        ? QStringLiteral("线程未集成/驱动过旧")
-                        : friendlyDriverDetail(narrowToQString(threadMetadata.io.message));
-                    statusText = QStringLiteral("状态：%1 / %2")
-                        .arg(processMessageText)
-                        .arg(threadMessageText);
-                    guardThis->m_crossViewStatusLabel->setStyleSheet(
-                        QStringLiteral("color:%1; font-weight:700;")
-                            .arg(KswordTheme::ErrorColor().name(QColor::HexRgb)));
-                }
-                else
-                {
-                    statusText = QStringLiteral("状态：进程 %1/%2，线程 %3/%4，missingCaps=0x%5/0x%6")
-                        .arg(guardThis->m_processCrossViewCache.size())
-                        .arg(processMetadata.totalCount)
-                        .arg(guardThis->m_threadCrossViewCache.size())
-                        .arg(threadMetadata.totalCount)
-                        .arg(static_cast<qulonglong>(processMetadata.missingCapabilityMask), 0, 16)
-                        .arg(static_cast<qulonglong>(threadMetadata.missingCapabilityMask), 0, 16);
-                    guardThis->m_crossViewStatusLabel->setStyleSheet(
-                        QStringLiteral("color:%1; font-weight:700;")
-                            .arg(KswordTheme::SuccessColor().name(QColor::HexRgb)));
-                }
-                guardThis->m_crossViewStatusLabel->setText(statusText);
+                // 采集结果（失败原因、计数、不完整原因、采集时间）由页底摘要行显示，只描述当前显示的矩阵。
+                VerdictPages::refreshCrossView(*guardThis);
                 guardThis->showCrossViewDetailForCurrentRow(guardThis->m_crossViewDetailEdit != nullptr
                     && guardThis->m_crossViewDetailEdit->property("ks_cross_view_thread_selected").toBool());
             };
@@ -1076,7 +992,7 @@ void ProcessDock::rebuildCrossViewTables()
     ks::ui::DetailLayoutRegistry::prepareDataRebuild(m_crossViewDetailEdit);
     // 两份规范证据仍完整保留；隐藏表只留下 dirty，不为不可见页生成 item。
     const QString filter = m_crossViewSearchEdit != nullptr ? m_crossViewSearchEdit->text().trimmed() : QString();
-    const bool anomalyOnly = m_crossViewAnomalyOnlyCheck != nullptr && m_crossViewAnomalyOnlyCheck->isChecked();
+    const QString verdictFilter = VerdictPages::crossViewFilterId(*this); // 本轮投影冻结的判定筛选 id。
 
     if (rebuildProcess)
     {
@@ -1101,10 +1017,10 @@ void ProcessDock::rebuildCrossViewTables()
                     return guardThis != nullptr && guardThis->m_crossViewProjectionRevision == revision
                         && guardThis->m_processCrossViewProjectionDirty;
                 },
-                [guardThis, filter, anomalyOnly](const std::size_t cacheIndex)
+                [guardThis, filter, verdictFilter](const std::size_t cacheIndex)
                 {
                     const auto& row = guardThis->m_processCrossViewCache[cacheIndex];
-                    if (anomalyOnly && row.anomalyFlags == 0U)
+                    if (!VerdictPages::crossViewRowAccepted(*guardThis, false, cacheIndex, verdictFilter))
                     {
                         return false;
                     }
@@ -1136,6 +1052,7 @@ void ProcessDock::rebuildCrossViewTables()
                         tableRow,
                         columnIndex(CrossViewColumn::Detail),
                         textItem(crossViewTableDetail(false, row.sourceMask, row.anomalyFlags, row.confidence, narrowToQString(row.detail))));
+                    VerdictPages::applyCrossViewVerdictCell(*guardThis, false, cacheIndex, tableRow); // 判定列与高危/可疑整行淡底色，放在最后。
                 },
                 [guardThis]()
                 {
@@ -1160,6 +1077,7 @@ void ProcessDock::rebuildCrossViewTables()
                     guardThis->m_processCrossViewProjectionDirty = false;
                     guardThis->m_processCrossViewProjectionJob = nullptr;
                     guardThis->showCrossViewDetailForCurrentRow(false);
+                    VerdictPages::refreshCrossView(*guardThis); // 投影完成：显示行数与说明条按新表格刷新。
                 });
             m_processCrossViewProjectionJob = job;
             job->schedule();
@@ -1189,10 +1107,10 @@ void ProcessDock::rebuildCrossViewTables()
                     return guardThis != nullptr && guardThis->m_crossViewProjectionRevision == revision
                         && guardThis->m_threadCrossViewProjectionDirty;
                 },
-                [guardThis, filter, anomalyOnly](const std::size_t cacheIndex)
+                [guardThis, filter, verdictFilter](const std::size_t cacheIndex)
                 {
                     const auto& row = guardThis->m_threadCrossViewCache[cacheIndex];
-                    if (anomalyOnly && row.anomalyFlags == 0U)
+                    if (!VerdictPages::crossViewRowAccepted(*guardThis, true, cacheIndex, verdictFilter))
                     {
                         return false;
                     }
@@ -1227,6 +1145,7 @@ void ProcessDock::rebuildCrossViewTables()
                         tableRow,
                         columnIndex(CrossViewColumn::Detail),
                         textItem(crossViewTableDetail(true, row.sourceMask, row.anomalyFlags, row.confidence, narrowToQString(row.detail))));
+                    VerdictPages::applyCrossViewVerdictCell(*guardThis, true, cacheIndex, tableRow); // 判定列与高危/可疑整行淡底色，放在最后。
                 },
                 [guardThis]()
                 {
@@ -1251,6 +1170,7 @@ void ProcessDock::rebuildCrossViewTables()
                     guardThis->m_threadCrossViewProjectionDirty = false;
                     guardThis->m_threadCrossViewProjectionJob = nullptr;
                     guardThis->showCrossViewDetailForCurrentRow(true);
+                    VerdictPages::refreshCrossView(*guardThis); // 投影完成：显示行数与说明条按新表格刷新。
                 });
             m_threadCrossViewProjectionJob = job;
             job->schedule();

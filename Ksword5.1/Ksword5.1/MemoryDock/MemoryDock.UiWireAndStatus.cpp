@@ -1198,10 +1198,6 @@ void MemoryDock::initializeKernelExecutableConnections()
         refreshKernelExecutableMemoryScanAsync();
         });
 
-    connect(m_kernelExecutableRiskOnlyCheck, &QCheckBox::toggled, this, [this]() {
-        rebuildKernelExecutableMemoryScanTable();
-        });
-
     connect(m_kernelExecutableModuleFilterEdit, &QLineEdit::textChanged, this, [this]() {
         rebuildKernelExecutableMemoryScanTable();
         });
@@ -1225,18 +1221,6 @@ void MemoryDock::initializeKernelEvidenceConnections()
             << "[MemoryDock] 内核内存证据点击刷新。"
             << eol;
         refreshKernelMemoryEvidenceAsync();
-        });
-
-    connect(m_kernelMemoryEvidenceRiskOnlyCheck, &QCheckBox::toggled, this, [this]() {
-        rebuildKernelMemoryEvidenceTable();
-        });
-
-    connect(m_kernelMemoryEvidenceIncludeNonModuleCheck, &QCheckBox::toggled, this, [this]() {
-        if (m_kernelMemoryEvidenceStatusLabel != nullptr)
-        {
-            m_kernelMemoryEvidenceStatusLabel->setText(QStringLiteral(
-                "状态：非模块执行范围仅在填写起止地址后参与下一次刷新。"));
-        }
         });
 
     connect(m_kernelMemoryEvidenceFilterEdit, &QLineEdit::textChanged, this, [this]() {
@@ -1290,13 +1274,6 @@ void MemoryDock::initializeProcessEvidenceConnections()
             << eol;
         refreshProcessMemoryEvidenceAsync();
         });
-
-    connect(m_processMemoryEvidenceRiskOnlyCheck, &QCheckBox::toggled, this, [this]() {
-        rebuildProcessMemoryEvidenceTable();
-        });
-
-
-
 
     connect(m_processMemoryEvidenceFilterEdit, &QLineEdit::textChanged, this, [this]() {
         rebuildProcessMemoryEvidenceTable();

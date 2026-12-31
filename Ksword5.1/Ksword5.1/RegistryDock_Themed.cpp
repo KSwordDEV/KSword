@@ -659,19 +659,14 @@ void RegistryDock::initializeUi()
 
 void RegistryDock::initializeConnections()
 {
-    connect(m_backButton, &QPushButton::clicked, this, [this]() {
-        if (m_navigationIndex <= 0 || m_navigationHistory.empty()) return;
-        m_navigationIndex -= 1;
-        navigateToPath(m_navigationHistory[static_cast<std::size_t>(m_navigationIndex)], false);
-    });
-
-    connect(m_forwardButton, &QPushButton::clicked, this, [this]() {
-        if (m_navigationHistory.empty()) return;
-        const int nextIndex = m_navigationIndex + 1;
-        if (nextIndex < 0 || nextIndex >= static_cast<int>(m_navigationHistory.size())) return;
-        m_navigationIndex = nextIndex;
-        navigateToPath(m_navigationHistory[static_cast<std::size_t>(m_navigationIndex)], false);
-    });
+    const auto navigateHistory = [this](int offset) {
+        const int index = m_navigationIndex + offset;
+        if (index < 0 || index >= static_cast<int>(m_navigationHistory.size())) return;
+        const NavigationLocation target = m_navigationHistory[static_cast<std::size_t>(index)];
+        navigateToPath(target.path, false, target.viewBits, index);
+    };
+    connect(m_backButton, &QPushButton::clicked, this, [navigateHistory]() { navigateHistory(-1); });
+    connect(m_forwardButton, &QPushButton::clicked, this, [navigateHistory]() { navigateHistory(1); });
 
     connect(m_refreshButton, &QPushButton::clicked, this, [this]() { refreshCurrentKey(true); });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this]() { navigateToPath(m_pathEdit->text(), true); });
@@ -953,13 +948,15 @@ void RegistryDock::updateStatusBar(const QString& message)
     m_summaryStatusLabel->setToolTip(m_summaryStatusLabel->text());
 }
 
-void RegistryDock::focusRegistryPath(const QString& registryPath)
+void RegistryDock::focusRegistryPath(const QString& registryPath, const int viewBits)
 {
-    // 跳转请求来自其它页面，记入历史，用户可以用“后退”回到原来浏览的位置。
-    navigateToPath(registryPath, true);
+    // 从系统优化页跳转时，置顶 Dock 后仍要切回编辑页和键值表。
+    m_registryTabWidget->setCurrentWidget(m_registryEditorPage);
+    m_rightTabWidget->setCurrentWidget(m_valueTable);
+    navigateToPath(registryPath, true, viewBits);
 }
 
-void RegistryDock::navigateToPath(const QString& path, bool recordHistory)
+void RegistryDock::navigateToPath(const QString& path, bool recordHistory, int viewBits, int historyIndex)
 {
     {
         kLogEvent event;
@@ -980,11 +977,27 @@ void RegistryDock::navigateToPath(const QString& path, bool recordHistory)
         return;
     }
 
-    if (!preserveEditorDraft())
+    const int targetView = viewBits == -1 ? m_viewBits : viewBits;
+    const bool changeView = targetView != m_viewBits;
+    const int comboIndex = m_viewCombo->findData(targetView);
+    if (comboIndex < 0 || (changeView && (m_applyingChanges || !m_viewCombo->isEnabled()))
+        || !preserveEditorDraft())
     {
+        const QSignalBlocker blockedView(m_viewCombo);
+        m_viewCombo->setCurrentIndex(m_viewCombo->findData(m_viewBits));
         selectTreeItemByPath(m_currentPath);
         if (m_locationTabs) { QSignalBlocker blocked(m_locationTabs); m_locationTabs->setCurrentIndex(m_activeLocationIndex); }
         return;
+    }
+    if (changeView)
+    {
+        // 与手动切换视图共用一次导航，不在新视图中先加载旧地址。
+        stopSearch(true);
+        const QSignalBlocker blockedView(m_viewCombo);
+        m_viewBits = targetView;
+        m_viewCombo->setCurrentIndex(comboIndex);
+        m_searchResultTable->setRowCount(0);
+        initializeRootItems();
     }
     m_activeLocationIndex = m_locationTabs ? m_locationTabs->currentIndex() : 0;
     ++m_editorGeneration;
@@ -998,8 +1011,8 @@ void RegistryDock::navigateToPath(const QString& path, bool recordHistory)
         const int tab = m_locationTabs->currentIndex();
         const int slash = normalized.lastIndexOf('\\');
         m_locationTabs->setTabText(tab, slash < 0 ? normalized : normalized.mid(slash + 1));
-        m_locationTabs->setTabData(tab, normalized);
-        m_locationTabs->setTabToolTip(tab, normalized);
+        m_locationTabs->setTabData(tab, QVariantList{normalized, m_viewBits});
+        m_locationTabs->setTabToolTip(tab, normalized + QLatin1Char('\n') + m_viewCombo->currentText());
     }
 
     if (recordHistory)
@@ -1008,17 +1021,28 @@ void RegistryDock::navigateToPath(const QString& path, bool recordHistory)
         {
             m_navigationHistory.erase(m_navigationHistory.begin() + m_navigationIndex + 1, m_navigationHistory.end());
         }
-        if (m_navigationHistory.empty() || m_navigationHistory.back().compare(normalized, Qt::CaseInsensitive) != 0)
+        if (m_navigationHistory.empty() || m_navigationHistory.back().viewBits != m_viewBits
+            || m_navigationHistory.back().path.compare(normalized, Qt::CaseInsensitive) != 0)
         {
-            m_navigationHistory.push_back(normalized);
+            m_navigationHistory.push_back({normalized, m_viewBits});
         }
         m_navigationIndex = static_cast<int>(m_navigationHistory.size()) - 1;
+    }
+    else if (historyIndex >= 0)
+    {
+        m_navigationIndex = historyIndex;
+    }
+    else if (changeView && m_navigationIndex >= 0)
+    {
+        // 下拉框直接切换视图时同步当前位置，不额外压入历史。
+        m_navigationHistory[static_cast<std::size_t>(m_navigationIndex)].viewBits = m_viewBits;
     }
 
     if (m_navigationHistory.size() > 100) m_navigationHistory.erase(m_navigationHistory.begin(), m_navigationHistory.end() - 100);
     m_navigationIndex = std::min(m_navigationIndex, static_cast<int>(m_navigationHistory.size()) - 1);
     QStringList completions = m_favoritePaths;
-    for (const auto& item : m_navigationHistory) if (!completions.contains(item)) completions.append(item);
+    for (const auto& item : m_navigationHistory)
+        if (!completions.contains(item.path)) completions.append(item.path);
     // 回车导航可能仍在 QCompleter::eventFilter 内，必须保留补全器及其弹窗。
     auto* completer = m_pathEdit->completer(); // 路径栏持有并复用的补全器。
     if (completer == nullptr)

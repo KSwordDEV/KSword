@@ -85,6 +85,10 @@ namespace service_dock_detail
     // - kServiceNameRole：在首列 item 上保存服务短名，供选择映射。
     inline constexpr int kServiceNameRole = Qt::UserRole;
 
+    // kServiceSourceIndexRole：首列 item 上保存该行在 m_serviceList 中的下标（rebuildServiceTable 写入 Qt::UserRole + 91）。
+    // 只在列表没有待重建（m_serviceRowsDirty 为 false）时可信：列表替换后要等重建才会更新。
+    inline constexpr int kServiceSourceIndexRole = Qt::UserRole + 91;
+
     // 依存页相关服务列表的数据角色：
     // - kDependencyNameRole：列表项上冻结的服务短名（服务组为去掉 + 的组名）；
     // - kDependencyKindRole：列表项上冻结的类别，取值见 DependencyJumpKind。

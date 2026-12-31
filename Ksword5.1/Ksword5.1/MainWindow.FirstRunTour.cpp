@@ -6,6 +6,7 @@
 // 作用：首次运行引导（tourId "firstRun"）的主窗口侧接线。
 // - initFeatureTours：创建引导状态、首次运行引导对象；非救援实例另装事件中继、
 //   自动弹出定时器与逐页引导检测钩子（逐页引导的实现见 MainWindow.PageTour.cpp 与 UI/PageTour）；
+//   并在“选项”菜单“新手引导”之后登记“列表页引导”重播项（实现见 MainWindow.PageTour.cpp 的 replayListPageTour）；
 // - 自动弹出：只给真正首次使用的新用户（启动时无布局文件且无侧栏设置，与侧栏默认展开同一判定），
 //   并且“尚未看过 + 此刻安全 + 用户不忙”时开始；资格登记进设置，首次使用期间重启后仍有效，
 //   走完或跳过后清除；老用户升级后不自动弹出。不安全就等下一次窗口激活，
@@ -25,6 +26,7 @@
 
 #include "UI/CommandExecutionPopup.h"
 #include "UI/FeatureNavigator.h"
+#include "Internationalization/LanguageManager.h"
 #include "UI/GlobalUiSearch.h"
 #include "UI/MouselessNavigation.h"
 #include "UI/PageTour.h"
@@ -33,7 +35,9 @@
 #include "include/ads/DockAreaTitleBar.h"
 #include "include/ads/DockAreaWidget.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QMenu>
 #include <QEvent>
 #include <QLineEdit>
 #include <QList>
@@ -172,6 +176,26 @@ void MainWindow::initFeatureTours()
     const std::weak_ptr<MainWindowFeatureTourState> weakState = m_featureTourState;
     MainWindowFeatureTourState& state = *m_featureTourState;
     state.clock.start();
+
+    // ---- “选项 › 列表页引导”：只在引导初始化时登记一次，紧跟“新手引导”；重播列表时不改首次引导设置 ----
+    // 实现见 MainWindow.PageTour.cpp 的 replayListPageTour（重看当前列表页的逐页引导，含列表三步）。
+    if (m_optionsMenu != nullptr)
+    {
+        const auto actions = m_optionsMenu->actions(); // actions：“选项”菜单现有动作，用于定位插入点。
+        QAction* const firstRunAction = m_optionsMenu->findChild<QAction*>(QStringLiteral("ksMenuFeatureTourAction")); // firstRunAction：“新手引导”动作。
+        const qsizetype index = actions.indexOf(firstRunAction); // index：“新手引导”在菜单里的位置，找不到为 -1。
+        QAction* const before = index >= 0 && index + 1 < actions.size() ? actions.at(index + 1) : nullptr; // before：新动作插在它前面，空表示追加到末尾。
+        auto* const listTourAction = new QAction(m_optionsMenu); // listTourAction：“列表页引导”菜单动作（菜单为父对象）。
+        listTourAction->setObjectName(QStringLiteral("ksMenuListPageTourAction"));
+        ks::i18n::LanguageManager::instance().bindText(listTourAction,
+            QStringLiteral("menu.list_page_tour"), QStringLiteral("列表页引导"));
+        m_optionsMenu->insertAction(before, listTourAction);
+        // 等菜单收起后再开始，避免菜单弹层挡住光圈。
+        connect(listTourAction, &QAction::triggered, this, [this]()
+            {
+                QTimer::singleShot(0, this, &MainWindow::replayListPageTour);
+            });
+    }
 
     // ---- 首次运行引导对象：主窗口为宿主，组件自动避开自绘标题栏；救援实例不写进度 ----
     const bool rescueDesktop = qApp != nullptr && qApp->property("ksword_rescue_desktop").toBool();

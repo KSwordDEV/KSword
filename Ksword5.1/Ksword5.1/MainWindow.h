@@ -214,7 +214,8 @@ public slots:
     // - 置顶 KSword 自己的“注册表”Dock 并定位到指定键；
     // - 供启动项、服务、监控页的“打开注册表位置 / 转到注册表”调用。
     // 入参 registryPath：注册表键路径，根键可以写全称或缩写。
-    void focusRegistryDockAtPath(const QString& registryPath);
+    // viewBits：-1 保持注册表页的当前视图，0/32/64 指定目标视图。
+    void focusRegistryDockAtPath(const QString& registryPath, int viewBits = -1);
 
     // focusRegisteredPage 作用：
     // - 置顶指定 Dock 并切到页面目录里登记的某一页；
@@ -1072,6 +1073,9 @@ private:
     void hookPageTourNavigationSignals(QWidget* content);
     // currentPageHasTour：当前页是否有逐页引导（“本页引导”菜单项据此启用或禁用）。
     bool currentPageHasTour();
+    // replayListPageTour：“选项 › 列表页引导”手动重播：当前页是列表页时重看本页引导（含列表步骤），
+    // 否则先打开进程列表再重看；仍找不到列表时提示用户。
+    void replayListPageTour();
     // m_featureTourState：新手引导运行状态；保持为最后一个成员，析构时最先释放，异步回调随之失效。
     std::shared_ptr<MainWindowFeatureTourState> m_featureTourState;
 };

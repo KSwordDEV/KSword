@@ -131,8 +131,7 @@ private:
     struct RegistryJumpKey
     {
         QString keyPath;          // keyPath：配置里的键路径（已去掉首尾空白与末尾反斜杠）。
-        bool nativeView = false;  // nativeView：至少有一处按默认视图访问这个键。
-        bool wow64View = false;   // wow64View：至少有一处按 32 位视图（Wow64=True）访问这个键。
+        int viewBits = 0;    // 同一路径的本机与 32 位视图是两个独立的跳转目标。
     };
 
 private:
