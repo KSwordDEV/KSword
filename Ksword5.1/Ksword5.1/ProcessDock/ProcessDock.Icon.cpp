@@ -2,6 +2,7 @@
 #include "../UI/FlatTableModel.h"
 
 #include <QImage>
+#include <QItemSelectionModel>
 #include <QMetaObject>
 #include <QPixmap>
 #include <QRunnable>
@@ -192,6 +193,20 @@ void ProcessDock::applyProcessIconExtractionResult(
     // 只要求视口重绘引用该路径的名称单元格，其他行会在进入视口后自然读取新缓存。
     refreshProcessTableRowsForIcon(imagePath);
     scheduleMetricAreaRefresh();
+
+    // 页内详情的摘要头显示当前行图标：当前行正好是这个映像时重新生成摘要，把占位图换成真实图标。
+    // 字段文档没有变化，refreshProcessListDetail 只提交摘要；其它行的图标回传不触发详情刷新。
+    if (m_processTable != nullptr && m_processTable->selectionModel() != nullptr)
+    {
+        // currentRow：表格当前（焦点）行；与详情显示的是同一行。
+        const ProcessTableRow* const currentRow =
+            processTableRowForViewIndex(m_processTable->selectionModel()->currentIndex());
+        if (currentRow != nullptr &&
+            QString::fromStdString(currentRow->record.imagePath).trimmed() == imagePath)
+        {
+            refreshProcessListDetail(currentProcessVerdictGuidance());
+        }
+    }
 }
 
 void ProcessDock::refreshProcessTableRowsForIcon(const QString& imagePath)

@@ -13,6 +13,7 @@
 #include "UiAnimationGate.h"
 
 #include <QEvent>
+#include <QPointer>
 #include <QScreen>
 #include <QTimer>
 #include <QWidget>
@@ -225,13 +226,23 @@ namespace ks::ui
         }
         const std::function<void()> frame = m_frame;               // frame：本次要调用的帧回调。
         const std::function<void()> bandFinished = m_bandFinished; // bandFinished：本次要调用的色带结束回调。
+        // alive：回调里的同步布局可能删除所属控件连同本对象（如详情宿主），回调返回后先确认本对象仍存活。
+        const QPointer<FeatureNavigatorMotion> alive(this);
         if (frame)
         {
             frame();
+            if (alive.isNull())
+            {
+                return;
+            }
         }
         if (bandWasActive && bandFinished)
         {
             bandFinished();
+            if (alive.isNull())
+            {
+                return;
+            }
         }
         m_finishing = false;
     }
@@ -346,13 +357,23 @@ namespace ks::ui
         // ---- 帧回调；色带本帧到达且回调里没有重新启动它时，再调色带结束回调 ----
         const std::function<void()> frame = m_frame;               // frame：本帧要调用的帧回调。
         const std::function<void()> bandFinished = m_bandFinished; // bandFinished：本帧可能调用的色带结束回调。
+        // alive：回调里的同步布局可能删除本对象，回调返回后先确认仍存活，再读写成员与计时器。
+        const QPointer<FeatureNavigatorMotion> alive(this);
         if (frame)
         {
             frame();
+            if (alive.isNull())
+            {
+                return;
+            }
         }
         if (bandArrived && !m_band.active && bandFinished)
         {
             bandFinished();
+            if (alive.isNull())
+            {
+                return;
+            }
         }
 
         // ---- 没有活动通道即停表；仍在运行时按当前屏幕刷新率更新间隔 ----

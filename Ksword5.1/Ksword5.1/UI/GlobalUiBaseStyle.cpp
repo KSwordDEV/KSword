@@ -232,6 +232,16 @@ namespace ks::ui
             // 不再自己持有 styleSheet，颜色随本样式块整体重建跟随主题。
             "__STATUS_ROLE_RULES__"
 
+            // ---------- 采集摘要覆盖层 ----------
+            // 摘要行浮在表格底部（CollectionSummaryOverlay）时只在这里统一文字内边距；
+            // 选择器带专用属性，不影响其它标签。底色由覆盖层在绘制时按数据面层级自绘：
+            // 主窗口透明模式下祖先样式表会把 Dock 内 QFrame 的底色清成透明，应用级规则压不过它。
+            "QLabel[ksword_summary_overlay=\"true\"]{"
+            "  background:transparent;"
+            "  border:none;"
+            "  padding:2px 8px;"
+            "}"
+
             "__END_MARKER__\n");
 
         // 步进与下拉箭头共用主题前景派生链；SVG 缓存弥补 QSS 本身不能为图片着色。

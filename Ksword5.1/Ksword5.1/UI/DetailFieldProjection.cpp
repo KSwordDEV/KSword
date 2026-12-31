@@ -453,8 +453,8 @@ namespace
                                 const int nameHeight = field.note ? 0 : qMax(lineHeight, metrics.boundingRect(
                                     QRect(0, 0, qMax(1, nameWidth), INT_MAX / 8),
                                     Qt::TextWordWrap | Qt::TextWrapAnywhere, field.name).height());
-                                const int valueHeight = qMax(lineHeight, metrics.boundingRect(
-                                    QRect(0, 0, valueWidth, INT_MAX / 8), Qt::TextWordWrap, field.value).height() + 1);
+                                const int valueHeight = qMax(lineHeight, ks::ui::detail_cards::MeasureValueTextHeight(
+                                    renderFont, valueWidth, field.value) + 1); // 与值标签同一换行规则：词边界优先，放不下时任意位置断开。
                                 geometry.columns[column].set(position, qMax(nameHeight, valueHeight) + 6);
                             }
                         }
@@ -462,8 +462,7 @@ namespace
                         values->sectionsHeight.set(section, visible ? geometry.height() + 14 : 0);
                     }
                 }
-                // Every final release, including a dropped queued callback, is
-                // dispatched to a worker. The GUI never frees a large value tree.
+                // Every final release, including a dropped queued callback, is dispatched to a worker. The GUI never frees a large value tree.
                 auto published = ks::ui::detail_cards::workerOwned(std::move(values), [](std::function<void()> action)
                     { QThreadPool::globalInstance()->start(std::move(action)); });
                 gate->post([this, published = std::move(published), canceled, revision, translationRevision,
@@ -481,6 +480,7 @@ namespace
                     m_documentRevision = revision; m_language = language; m_query = query;
                     m_renderWidth = width; m_renderFont = renderFont;
                     m_renderedTranslationRevision = translationRevision; m_snapshotReady = true;
+                    setProperty(ks::ui::kDetailProjectionRevisionProperty, revision); // 公布已接纳的文档代次：卡片详情据此在更新卡片前同步切换摘要头。
                     m_body->show();
                     materialize();
                     if (m_dirty) scheduleRefresh();
@@ -525,7 +525,7 @@ namespace
             // 标签直接归最终表单面板；addRow不再把新标签从卡片重挂而触发整支样式失效。
             QWidget* pane = field.column == 0 ? card.firstPane.data()
                 : field.column == 1 ? card.secondPane.data() : card.notesPane.data(); // 此字段的最终父控件。
-            auto* value = new QLabel(pane ? pane : card.widget.data());
+            auto* value = new ks::ui::detail_cards::ValueLabel(pane ? pane : card.widget.data()); // 长路径/哈希窄宽度下可任意位置换行。
             row.value = value;
             value->setTextFormat(Qt::PlainText); value->setWordWrap(true); value->setMinimumWidth(0);
             value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -905,13 +905,13 @@ namespace
             else m_loading->hide();
         }
 
-        // 输入是当前宿主链，返回实际画布颜色；独立详情不能穿过顶层窗口继承 owner 的参数表面。
+        // 输入是当前宿主链，返回实际画布颜色；独立详情不能穿过顶层窗口继承 owner 的参数表面；主工作区里的卡片详情视图与参数表面同用数据面色。
         QColor projectionCanvasColor() const
         {
             QWidget* topLevel = window(); // Qt 的窗口父对象仍可指向另一窗口中的业务控件。
             for (QWidget* ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget())
             {
-                if (ancestor->property("ksword_parameter_surface").toBool())
+                if (ancestor->property("ksword_parameter_surface").toBool() || ks::ui::IsMainSurfaceDetailPane(ancestor))
                 {
                     return ks::ui::MainWindowSurfaceColors().content;
                 }

@@ -1,4 +1,6 @@
 ﻿#include "./DetailPresentation.h"
+#include "./DetailFieldProjectionWidgets.h"
+#include "./MainSurfaceStyle.h"
 #include "./ParameterWorkspace.h"
 #include "ThemeBinding.h"
 #include "../theme.h"
@@ -114,51 +116,127 @@ namespace
         bool m_applying = false; // 隔离自身定宽产生的布局事件。
         quint64 m_scheduleRevision = 0; // 首显同步更新使此前排队请求失效。
     };
+
+    // CreateSummaryIcon 作用：创建摘要头左侧的固定边长图标位。
+    // 调用方式：创建摘要头时（有图标）或首次更新出图标时调用；返回的标签尚未加入布局。
+    // 传入：header 为摘要头；size 为图标逻辑边长（像素）。
+    QLabel* CreateSummaryIcon(QWidget* header, int size)
+    {
+        auto* image = new QLabel(header); // 图标位，按 objectName 供更新函数查找。
+        image->setObjectName(QLatin1String("ksword_detail_summary_icon"));
+        image->setFixedSize(size, size);
+        return image;
+    }
+
+    // ApplySummaryIcon 作用：把对象图标按摘要头约定的边长写入图标位，并记下图标身份。
+    // 调用方式：创建或更新摘要头图标时调用；同一图标再次写入时直接返回，不重新生成位图。
+    // 传入：image 为图标位；icon 为非空图标；size 为图标逻辑边长（像素）。
+    void ApplySummaryIcon(QLabel* image, const QIcon& icon, int size)
+    {
+        const qint64 key = icon.cacheKey(); // 图标身份；同一 QIcon 的副本保持不变。
+        if (image->property("ksword_detail_summary_icon_key").toLongLong() == key && !image->pixmap().isNull())
+        {
+            return;
+        }
+        image->setPixmap(icon.pixmap(size, size));
+        image->setProperty("ksword_detail_summary_icon_key", key);
+    }
 }
 
 namespace ks::ui
 {
-    QWidget* CreateDetailSummaryHeader(QWidget* parent, const QString& title,
-        const QString& subtitle, const QIcon& icon)
+    // IsMainSurfaceDetailPane 作用：见头文件声明；只看 widget 自身的卡片标记与所属顶层窗口。
+    // 调用方式：投影取画布色时逐层调用、DetailCanvasColor 沿祖先查找时调用。
+    // 传入：widget 可为空。返回：widget 是主工作区窗口（主窗口、ADS 浮动窗、右侧详情面板）里的卡片详情视图时为 true。
+    bool IsMainSurfaceDetailPane(const QWidget* widget)
     {
+        if (!widget || !widget->property(kDetailCardPaneProperty).toBool())
+        {
+            return false;
+        }
+        // 主窗口（含透明背景模式）、ADS 浮动窗和右侧详情面板的顶层都带这一标记；独立详情窗口不带。
+        return widget->window()->property("ksword_main_surface_hierarchy").isValid();
+    }
+
+    // DetailCanvasColor 作用：见头文件声明；返回摘要头与卡片画布共用的底色。
+    // 调用方式：主题回调与绘制时调用，不缓存。传入：widget 可为空。返回：主工作区数据面色或 WindowColor。
+    QColor DetailCanvasColor(const QWidget* widget)
+    {
+        // 沿父链查找卡片详情视图，到所属顶层窗口为止，不跨窗口推测别处的表面。
+        for (const QWidget* current = widget; current; current = current->parentWidget())
+        {
+            if (IsMainSurfaceDetailPane(current))
+            {
+                // 主工作区数据面色：与表格、右侧详情面板同一层，主题种子变化时实时求值。
+                return MainWindowSurfaceColors().content;
+            }
+            if (current->isWindow())
+            {
+                break;
+            }
+        }
+        return KswordTheme::WindowColor();
+    }
+
+    // CreateDetailSummaryHeader 作用：创建全宽对象摘要头（图标、标题、副标题），右侧可继续添加业务控件。
+    // 调用方式：详情窗口或卡片详情视图创建时调用一次；之后用 UpdateDetailSummaryHeader 更新内容。
+    // 传入：parent 父控件；title/subtitle 已翻译文字；icon 可为空；headerStyle 尺寸档位。返回：摘要头控件。
+    QWidget* CreateDetailSummaryHeader(QWidget* parent, const QString& title,
+        const QString& subtitle, const QIcon& icon, const DetailSummaryHeaderStyle headerStyle)
+    {
+        const bool compact = headerStyle == DetailSummaryHeaderStyle::Compact; // 列表页详情区使用紧凑尺寸。
+        const int iconSize = compact ? 32 : 48; // 图标边长；更新函数懒建图标位时沿用同一尺寸。
         auto* header = new QWidget(parent);
         header->setProperty("ksword_detail_header", true);
+        header->setProperty("ksword_detail_header_icon_size", iconSize);
         header->setAttribute(Qt::WA_StyledBackground);
         header->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
         auto* row = new QHBoxLayout(header);
-        row->setContentsMargins(20, 16, 20, 16);
-        row->setSpacing(14);
+        if (compact)
+        {
+            row->setContentsMargins(16, 10, 16, 10);
+            row->setSpacing(12);
+        }
+        else
+        {
+            row->setContentsMargins(20, 16, 20, 16);
+            row->setSpacing(14);
+        }
         if (!icon.isNull())
         {
-            auto* image = new QLabel(header);
-            image->setFixedSize(48, 48);
-            image->setPixmap(icon.pixmap(48, 48));
+            // 图标位固定在布局第 0 项；FileDock 等调用方在异步取到图标后按此位置替换位图。
+            QLabel* image = CreateSummaryIcon(header, iconSize);
+            ApplySummaryIcon(image, icon, iconSize);
             row->addWidget(image, 0, Qt::AlignTop);
         }
         auto* identity = new QWidget(header);
         identity->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         auto* text = new QVBoxLayout(identity);
         text->setContentsMargins(0, 0, 0, 0);
-        text->setSpacing(4);
-        auto* name = new QLabel(title, identity);
+        text->setSpacing(compact ? 2 : 4);
+        // 标题与副标题都可能是无空格的长文件名/路径：使用可任意位置换行的值标签，窄窗下不被裁掉。
+        auto* name = new ks::ui::detail_cards::ValueLabel(identity);
         name->setObjectName(QLatin1String("ksword_detail_summary_title"));
         name->setWordWrap(true);
         name->setTextFormat(Qt::PlainText);
         name->setTextInteractionFlags(Qt::TextSelectableByMouse);
         name->setProperty("ks_i18n_preserve_data_text", true);
-        QFont heading = name->font();
+        name->setText(title);
+        QFont heading = name->font(); // 标题字体：加粗并按尺寸档位适度放大。
         heading.setBold(true);
         if (heading.pixelSize() > 0)
         {
-            heading.setPixelSize(qMax(18, heading.pixelSize() + 3));
+            heading.setPixelSize(compact ? qMax(15, heading.pixelSize() + 1) : qMax(18, heading.pixelSize() + 3));
         }
         else
         {
-            heading.setPointSizeF(qMax(12.0, heading.pointSizeF() + 2.0));
+            heading.setPointSizeF(compact ? qMax(11.0, heading.pointSizeF() + 1.0) : qMax(12.0, heading.pointSizeF() + 2.0));
         }
         name->setFont(heading);
         text->addWidget(name);
-        auto* description = new QLabel(subtitle, identity);
+        auto* description = new ks::ui::detail_cards::ValueLabel(identity);
+        description->setObjectName(QLatin1String("ksword_detail_summary_subtitle"));
+        description->setText(subtitle);
         description->setTextFormat(Qt::PlainText);
         description->setTextInteractionFlags(Qt::TextSelectableByMouse);
         description->setWordWrap(true);
@@ -175,11 +253,13 @@ namespace ks::ui
             {
                 return;
             }
+            // 画布底色：主工作区里的卡片详情与卡片画布同用数据面色，详情窗口仍是 WindowColor（取值与原来相同）。
+            const QColor canvas = DetailCanvasColor(safe.data());
             const QString style = QStringLiteral(
                 "QWidget[ksword_detail_header=\"true\"]{background:%1;color:%2;border:0;border-bottom:1px solid %3;}"
                 "QLabel{background:transparent;color:%2;border:0;}")
-                .arg(KswordTheme::WindowColorHex(), KswordTheme::TextPrimaryHex(),
-                    KswordTheme::BlendColors(KswordTheme::WindowColor(), KswordTheme::BorderColor(), 70).name());
+                .arg(KswordTheme::ThemeColorName(canvas), KswordTheme::TextPrimaryHex(),
+                    KswordTheme::BlendColors(canvas, KswordTheme::BorderColor(), 70).name());
             if (safe->styleSheet() != style)
             {
                 safe->setStyleSheet(style);
@@ -195,6 +275,67 @@ namespace ks::ui
             }
         });
         return header;
+    }
+
+    // UpdateDetailSummaryHeader 作用：更新 CreateDetailSummaryHeader 创建的摘要头（契约见头文件声明）。
+    // 调用方式：对象切换或异步图标就绪时调用；header 不是摘要头时直接返回。
+    // 传入：title/subtitle 已翻译文字（副标题为空时隐藏该行）；icon 为空时隐藏图标位。无返回值。
+    void UpdateDetailSummaryHeader(QWidget* header, const QString& title,
+        const QString& subtitle, const QIcon& icon)
+    {
+        if (!header || !header->property("ksword_detail_header").toBool())
+        {
+            return;
+        }
+        // 标题与副标题只在文字变化时写入，无变化的周期刷新不触发重新排版。
+        if (auto* name = header->findChild<QLabel*>(QLatin1String("ksword_detail_summary_title"))) // name：标题标签。
+        {
+            if (name->text() != title)
+            {
+                name->setText(title);
+            }
+        }
+        if (auto* description = header->findChild<QLabel*>(QLatin1String("ksword_detail_summary_subtitle"))) // description：副标题标签。
+        {
+            if (description->text() != subtitle)
+            {
+                description->setText(subtitle);
+            }
+            const bool hideDescription = subtitle.isEmpty(); // 没有副标题时不占行高。
+            if (description->isHidden() != hideDescription)
+            {
+                description->setVisible(!hideDescription);
+            }
+        }
+
+        // 图标位按需创建：首次出现图标时插到最左侧；图标为空时只隐藏，不删除控件。
+        QLabel* image = header->findChild<QLabel*>(QLatin1String("ksword_detail_summary_icon"),
+            Qt::FindDirectChildrenOnly); // 已有图标位；从未有过图标时为空。
+        if (icon.isNull())
+        {
+            if (image && !image->isHidden())
+            {
+                image->hide();
+            }
+            return;
+        }
+        const int storedSize = header->property("ksword_detail_header_icon_size").toInt(); // 创建时记录的图标边长。
+        const int size = storedSize > 0 ? storedSize : 48; // 旧版摘要头没有记录时按标准尺寸。
+        if (!image)
+        {
+            auto* row = qobject_cast<QHBoxLayout*>(header->layout()); // 摘要头的横向主布局。
+            if (!row)
+            {
+                return;
+            }
+            image = CreateSummaryIcon(header, size);
+            row->insertWidget(0, image, 0, Qt::AlignTop);
+        }
+        ApplySummaryIcon(image, icon, size);
+        if (image->isHidden())
+        {
+            image->show();
+        }
     }
 
     QWidget* CreateDetailCard(const QString& title, QWidget* parent)

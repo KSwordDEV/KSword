@@ -8,6 +8,8 @@
   "text_direction": "ltr",
   "fallback": "zh-CN",
   "translations": {
+    "detail.layout.side.close.tooltip": "Close side details and show them below",
+    "detail.layout.side.reopen.tooltip": "Show details on the right",
     "menu.page_tour": "Page tour",
     "minidump.status.parse_cancelled": "Parsing stopped. Parse again or choose another file.",
     "menu.feature_tour": "Feature tour",
@@ -8170,6 +8172,12 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "右侧详情面板状态": "Right-side detail panel state",
+    "关闭、收起或展开右侧详情时": "When you close, collapse or expand the right-side details",
+    "右侧详情面板重新出现": "The right-side detail panel appears again",
+    "已对比内核进程": "Kernel processes compared",
+    "关闭右侧详情，改在下方显示": "Close side details and show them below",
+    "在右侧显示详情": "Show details on the right",
     "默认只列带风险标志的页，点工具行末尾的“全部”标签可看全部。": "Only pages with risk flags are listed by default. Click the All tag at the end of the toolbar to see everything.",
     "停止扫描，已显示的部分结果保留": "Stop the scan; partial results already shown are kept",
     "停止筛选，已完成的进程保留结果": "Stop screening; processes already screened keep their results",
@@ -14858,6 +14866,8 @@
     "Ctrl+C": "Ctrl+C",
     "Ctrl+F": "Ctrl+F",
     "Ctrl+H": "Ctrl+H",
+    "Ctrl+I": "Ctrl+I",
+    "Ctrl+Shift+I": "Ctrl+Shift+I",
     "Ctrl+N": "Ctrl+N",
     "Ctrl+O": "Ctrl+O",
     "Ctrl+Shift+S": "Ctrl+Shift+S",
@@ -21427,6 +21437,7 @@
     "下方折叠（默认）": "Bottom, collapsed (default)",
     "展开当前行详情": "Expand current-row details",
     "展开或收起当前行详情": "Expand or collapse current-row details",
+    "在列表与详情之间切换焦点": "Move focus between list and details",
     "收起当前行详情": "Collapse current-row details",
     "独立窗口": "Separate window",
     "统一设置表格当前行详情的显示位置；点击应用后立即生效。": "Choose one global location for details of the current table row. Changes take effect when you click Apply.",

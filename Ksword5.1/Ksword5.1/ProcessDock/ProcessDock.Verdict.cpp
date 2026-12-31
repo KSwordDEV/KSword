@@ -3,8 +3,8 @@
 // ============================================================
 // ProcessDock.Verdict.cpp
 // 作用：进程›进程列表接入统一列表骨架——带计数的判定筛选标签
-//      （全部 / 需关注 / 签名不可信 / 隐藏 / 无签名）、被标出进程的“原因 / 建议”说明条与页底摘要行，
-//      以及首页体检跳转时的筛选。
+//      （全部 / 需关注 / 签名不可信 / 隐藏 / 无签名）、被标出进程的“原因 / 建议”说明条、
+//      浮在进程表底部的摘要覆盖层（带 ⓘ 图标），以及首页体检跳转时的筛选。
 // 判定规则（只读已采集的缓存与快速视图比对结果，不新增查询）：
 // - 无签名（unsigned）：映像没有任何签名，也不在系统签名目录中；等级 Notice，不计入需关注；
 // - 签名不可信（untrusted）：有签名，但签名损坏或证书不受信任；等级 Suspicious；
@@ -18,9 +18,10 @@
 //      下一轮复用时不会带过来，单独依赖它会让计数在下一次刷新后掉回 0。
 //      监视视图默认不校验签名；当前筛选需要签名结论时，刷新会补做签名校验（结果按进程身份缓存）。
 // 摘要行：常规枚举失败写“采集失败”；签名未校验完、内核对比关闭 / 失败 / 不完整时写“采集不完整”及原因。
+//      摘要行的 toolTip 放 ⓘ 图标显示的诊断细节：签名校验 已校验/需校验，以及内核对比是否正常完成。
 // 说明：选中“全部”以外的筛选时，列表与搜索一样切到扁平视图。周期刷新不登记任务卡片。
 //      处置动作只走原右键菜单，说明条不放按钮。
-//      签名按轮次补齐期间，摘要行下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
+//      签名按轮次补齐期间，说明条下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
 // 首页跳转：list 页切判定筛选；deep_detection 页与 Process Cross-View 页（含两张内层页）分派给
 //      ProcessDock::VerdictPages（ProcessDockVerdictPages.h），deep_detection 的 attention 仍启动与首页相同的快速视图比对。
 //      所有跳转都先清空目标页的文字搜索。
@@ -30,6 +31,7 @@
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
@@ -143,6 +145,20 @@ namespace
         return ks::ui::VerdictLevel::NotChecked;
     }
 
+    // applySummaryDiagnostics 作用：把诊断细节写进摘要行的 toolTip，覆盖层末尾的 ⓘ 图标悬停时显示在完整摘要下方。
+    // 调用方式：applySummaryDiagnostics(m_processSummaryLine, 多行诊断文字)；没有诊断时传空串清除。
+    // 入参 line：进程页摘要行，可为空（为空时不做任何事）；text：已翻译的多行纯文本。
+    // 说明：摘要行对鼠标透明，自身不会弹出这段提示；
+    //      与当前值相同时不重写，避免每轮表格重建都发出 ToolTipChange。
+    void applySummaryDiagnostics(ks::ui::CollectionSummaryLine* line, const QString& text)
+    {
+        if (line == nullptr || line->toolTip() == text)
+        {
+            return;
+        }
+        line->setToolTip(text);
+    }
+
     // hiddenProcessAdvice 作用：隐藏进程（只在内核枚举中出现或部分视图看不到）的处理建议。
     // 返回：已翻译的建议文字。
     QString hiddenProcessAdvice()
@@ -191,12 +207,18 @@ void ProcessDock::initializeProcessVerdictUi()
     });
     m_controlLayout->addWidget(m_processVerdictFilterBar);
 
-    // 说明条与摘要行放在进程表格下方；说明条默认隐藏，只在选中被标出的进程时出现。
+    // 说明条放在进程表格下方；默认隐藏，只在选中被标出的进程时出现。
     m_processGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_processListPage);
-    m_processSummaryLine = new ks::ui::CollectionSummaryLine(m_processListPage);
-    m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));
     m_processPageLayout->addWidget(m_processGuidanceStrip, 0);
-    m_processPageLayout->addWidget(m_processSummaryLine, 0);
+
+    // 摘要行不再单独占一行布局高度：改为浮在进程表视口底部的覆盖层（UI/CollectionSummaryOverlay），
+    // 指针碰到摘要文字时淡出，下面的行照常可点；末尾的 ⓘ 图标悬停显示完整摘要与 toolTip 里的诊断细节。
+    // 覆盖层挂在表格本身上（不挂视口、不进页面布局）：GPU 开关替换视口时摘要行照常保留。
+    // 摘要行对鼠标透明，点击落到下面的表格视口（空白处照常清空选择）；ⓘ 图标是表格子控件，点击不清空选择。
+    // 先写空闲文字再接入，覆盖层首次布局即按文字定宽。
+    m_processSummaryLine = new ks::ui::CollectionSummaryLine(m_processTable);
+    m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));
+    ks::ui::AttachCollectionSummaryOverlay(m_processSummaryLine, m_processTable);
 
     connect(m_processVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
         // 筛选变化：沿用原有重建流程，计数与摘要在重建末尾刷新。
@@ -487,24 +509,29 @@ void ProcessDock::refreshProcessVerdictSummary()
         {kFilterUnsigned, unsignedCount}
     });
 
-    // 签名校验进度：摘要行下方显示“签名校验 已校验/需校验”，只在已校验数增长时出现，
+    // 签名校验进度：说明条下方显示“签名校验 已校验/需校验”，只在已校验数增长时出现，
     // 全部完成或连续几个刷新周期没有进展时收起；周期刷新不登记 kPro 任务。
+    // 锚点是说明条：摘要行已改为表格上的覆盖层，不在页面布局里；说明条隐藏时仍留在布局中（只是不占高度），
+    // 进度行因此紧跟在表格区域与说明条之后，排在批量动作进度行之前。
     process_progress_strips::UpdateSignatureFillProgress(
         m_processListPage,
         m_processPageLayout,
-        m_processSummaryLine,
+        m_processGuidanceStrip,
         signatureCheckable - pendingSignatures,
         signatureCheckable,
         refreshIntervalMillisecondsFromInput());
 
     // 实时列表：最近一轮常规枚举一个进程都没返回时如实写失败，不显示成“尚未刷新”。
+    // 失败与尚无结果时没有可信的诊断细节，同时清掉上一轮留下的 toolTip。
     if (liveView && m_processEnumerationFailed)
     {
+        applySummaryDiagnostics(m_processSummaryLine, QString());
         m_processSummaryLine->setFailed(ks::i18n::sourceText(QStringLiteral("进程枚举没有返回结果，请刷新重试")));
         return;
     }
     if (total == 0)
     {
+        applySummaryDiagnostics(m_processSummaryLine, QString());
         m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));
         return;
     }
@@ -572,6 +599,23 @@ void ProcessDock::refreshProcessVerdictSummary()
     {
         summary.partialReason = partialReasons.join(QStringLiteral(" · "));
     }
+
+    // diagnosticLines：ⓘ 图标显示的诊断细节，只放摘要正文里没有的信息，一项一行。
+    QStringList diagnosticLines;
+    // 签名校验覆盖度：写成“签名校验（已校验/需校验）”，与说明条下方的页内进度同一写法。
+    if (signatureCheckable > 0)
+    {
+        diagnosticLines << ks::ui::CollectionSummaryLine::formatStageProgress(
+            ks::i18n::sourceText(QStringLiteral("签名校验")),
+            signatureCheckable - pendingSignatures,
+            signatureCheckable);
+    }
+    // 内核对比正常完成时写明；关闭、失败或不完整的原因已写在摘要正文里，这里不重复。
+    if (liveView && m_processKernelCompareEnabled && m_processKernelQuerySucceeded && m_processKernelEnumerationComplete)
+    {
+        diagnosticLines << ks::i18n::sourceText(QStringLiteral("已对比内核进程"));
+    }
+    applySummaryDiagnostics(m_processSummaryLine, diagnosticLines.join(QLatin1Char('\n')));
     m_processSummaryLine->setSummary(summary);
 }
 

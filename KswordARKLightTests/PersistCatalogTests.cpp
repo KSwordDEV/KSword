@@ -2,7 +2,7 @@
 //
 // 清单是这个页面唯一的白名单：页面不做任何按名字猜测的扫描，删除接口也只接受清单里的位置。
 // 清单写错不会报错，只会安静地删错东西或漏掉东西，所以这里守住几条不变式：
-// - ID 唯一且与设计清单（83 项盘点 + 空父级 + 5 项补充 = 89 项）一一对应；
+// - ID 唯一且与设计清单（83 项盘点 + 空父级 + 6 项补充 = 90 项）一一对应；
 // - 每个位置模板以根标记开头，且没有任何位置等于根本身（HKCU\Software\Ksword、主程序目录、%TEMP% 等）；
 // - 共享位置只看不改、位置不固定的条目从不删除、退出时回写的条目不能立即删除；
 // - 大体积条目不进退出队列（唯一例外在本文件里点名登记）；
@@ -44,9 +44,10 @@ namespace flag = ks::persist::flag;
 // kSuiteName：套件名，与 scripts/ksword-expected-suites.json 的登记名一致。
 constexpr const wchar_t* kSuiteName = L"PERSIST catalog";
 
-// kExpectedIds：设计清单的全部 ID（persist-inventory.json 的 83 项、empty_containers、补充的 5 项）。
+// kExpectedIds：设计清单的全部 ID（persist-inventory.json 的 83 项、empty_containers、补充的 6 项）。
+// 补充项之一 qs_detail_layout：列表页右侧详情面板的收起 / 关闭状态（DetailLayout 设置组）。
 constexpr const char* kExpectedIds[] = {
-    "qs_navigator", "qs_guides", "qs_mouseless_tutorial", "qs_safety_confirm", "qs_safety_kvm",
+    "qs_navigator", "qs_detail_layout", "qs_guides", "qs_mouseless_tutorial", "qs_safety_confirm", "qs_safety_kvm",
     "qs_privacy_online_scan", "qs_plugin_marketplace", "qs_process_columns", "qs_process_gpu",
     "qs_registry_favorites", "qs_handle_filter", "qs_hvm_watch_labels", "qs_memwb", "qs_ghidra_dir",
     "qt_qtproject_dialogs", "reg_https_proxy_recovery", "reg_process_affinity", "reg_url_binding_backups",
@@ -70,7 +71,7 @@ constexpr const char* kExpectedIds[] = {
     "sys_autostart_run_values", "sys_autostart_startup_shortcuts", "sys_autostart_signin_tasks",
     "sys_autostart_task_folder", "cfg_taskbar_layout_ini",
 };
-static_assert(std::size(kExpectedIds) == 89, "the design catalog has 89 entries");
+static_assert(std::size(kExpectedIds) == 90, "the design catalog has 90 entries");
 
 // RootMarker：位置模板的根标记与对应的 Root 值。
 struct RootMarker {
@@ -437,7 +438,7 @@ bool HasNonAsciiText(const char* text) {
 // TestIdentity：ID、数量、查找与排序（12 条）。
 void TestIdentity(KswordTests::Suite& suite) {
     const std::vector<EntryDef>& entries = Catalog();
-    suite.expect(entries.size() == std::size(kExpectedIds), L"catalog has exactly 89 entries");
+    suite.expect(entries.size() == std::size(kExpectedIds), L"catalog has exactly 90 entries");
 
     ExpectEveryEntry(suite, L"id is lowercase ascii with digits and underscores", [](const EntryDef& entry) {
         if (entry.id == nullptr || *entry.id == '\0') {

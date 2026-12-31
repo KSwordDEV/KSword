@@ -5629,6 +5629,18 @@
     <ClInclude Include="ProcessDock\ProcessDockVerdictPages.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\DetailCardPane.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DetailSidePanel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\CollectionSummaryOverlayLayout.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\CollectionSummaryOverlay.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -6053,6 +6065,27 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailCardPane.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.Adaptive.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.Keyboard.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.Motion.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailSidePanel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\CollectionSummaryOverlay.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

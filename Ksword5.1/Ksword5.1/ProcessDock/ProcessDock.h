@@ -1203,7 +1203,7 @@ private:
     // refreshFastViewVerdictIndex 作用：重建表格前，按最新缓存与快速视图比对结果重算
     // “部分视图看不到”的缓存进程集合，以及表格将追加的独立检测行数量（计数与筛选共用）。
     void refreshFastViewVerdictIndex();
-    // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要；
+    // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与表格底部的采集摘要；
     // 显示行数直接取表格模型中的进程行与检测行，语言切换时也可单独调用。
     void refreshProcessVerdictSummary();
     // VerdictPages 作用：Process Cross-View 与深度隐藏进程检测两页的判定骨架（筛选标签、判定列、说明条、页底摘要、首页跳转）；
@@ -1445,7 +1445,7 @@ private:
     ks::ui::FlowLayout* m_controlLayout = nullptr;
     ks::ui::ResultFilterBar* m_processVerdictFilterBar = nullptr;   // 进程判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* m_processGuidanceStrip = nullptr; // 选中被标出进程时显示的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_processSummaryLine = nullptr;  // 进程列表页底摘要行。
+    ks::ui::CollectionSummaryLine* m_processSummaryLine = nullptr;  // 进程列表采集摘要，浮在进程表底部（覆盖层，末尾带 ⓘ）。
     QDialog* m_processSettingsDialog = nullptr; // 进程列表设置窗口，非模态复用已有设置控件。
     QVBoxLayout* m_processSettingsLayout = nullptr; // 设置窗口单列布局。
     QCheckBox* m_processGpuEnabledCheck = nullptr; // 显式、持久化的进程列表 GPU 加速偏好。
