@@ -89,7 +89,9 @@ jobs:
             if [[ "$changed" == '__all__' ]]; then
               return 0
             fi
-            printf '%s\n' "$changed" | grep -Eq "$1"
+            # 用 here-string 喂给 grep：管道写法在改动清单很长时，grep -q 命中即退出，
+            # printf 收到 Broken pipe，pipefail 会把“命中”判成失败，导致项目被误跳过。
+            grep -Eq -- "$1" <<< "$changed"
           }
 
           common='(^tools/|^scripts/|^shared/|^third_party/|^\.deps/|^\.github/workflows/|^.*\.sln$|(^|/)(Directory\.Build\..*|.*\.props|.*\.targets)$)'
