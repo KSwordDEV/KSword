@@ -1,6 +1,8 @@
 #include "../UI/KeyboardItemActivation.h"
 #include "KernelNavigationCatalog.h"
 #include "KernelDock.h"
+#include "KernelDockVerdictUi.h"
+#include "KernelCallbackVerdict.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -82,6 +84,7 @@
 #pragma comment(lib, "Version.lib")
 
 using ksword::kernel_dock_internal::kernelText;
+using ksword::kernel_dock_internal::ShowKernelActionFeedback; // 操作回执写入工具栏回执标签，空文字时隐藏标签。
 
 namespace
 {
@@ -193,11 +196,6 @@ namespace
     QString callbackEnumSelectionStyle()
     {
         return QString();
-    }
-
-    QString callbackEnumStatusLabelStyle(const QString& colorHex)
-    {
-        return QStringLiteral("color:%1;font-weight:600;").arg(colorHex);
     }
 
     // callbackEnumProgressKey 作用：返回回调遍历页进度行的登记名。
@@ -1199,7 +1197,8 @@ namespace
 
     bool callbackEnumIsVisibleSuccess(const KernelCallbackEnumEntry& entry)
     {
-        return entry.status == KSWORD_ARK_CALLBACK_ENUM_STATUS_OK;
+        // R0 标出的归属不符（SUSPICIOUS）是查询成功的结论，排在“以下项查询失败/当前不支持”分隔行之上。
+        return entry.status == KSWORD_ARK_CALLBACK_ENUM_STATUS_OK || entry.status == KSWORD_ARK_CALLBACK_ENUM_STATUS_SUSPICIOUS;
     }
 
     bool callbackEnumReadSourceIndex(
@@ -1514,7 +1513,7 @@ namespace
         {
             if (owner && statusLabel != nullptr)
             {
-                statusLabel->setText(kernelText("kernel.callback.enum.remove.safe.cancelled", QStringLiteral("状态：已取消安全移除")));
+                ShowKernelActionFeedback(statusLabel, kernelText("kernel.callback.enum.remove.safe.cancelled", QStringLiteral("状态：已取消安全移除")));
             }
             return;
         }
@@ -1542,9 +1541,9 @@ namespace
                 {
                     if (statusLabel != nullptr)
                     {
-                        statusLabel->setText(
+                        ShowKernelActionFeedback(statusLabel,
                             kernelText("kernel.callback.enum.remove.safe.io_failed", QStringLiteral("状态：安全移除失败，Win32=%1"))
-                            .arg(static_cast<qulonglong>(removeResult.io.win32Error)));
+                            .arg(static_cast<qulonglong>(removeResult.io.win32Error)), ks::ui::StatusRole::Error);
                     }
                     if (!owner) return true;
                     QMessageBox::warning(
@@ -1559,7 +1558,7 @@ namespace
                 {
                     if (statusLabel != nullptr)
                     {
-                        statusLabel->setText(kernelText("kernel.callback.enum.remove.safe.completed", QStringLiteral("状态：安全移除完成")));
+                        ShowKernelActionFeedback(statusLabel, kernelText("kernel.callback.enum.remove.safe.completed", QStringLiteral("状态：安全移除完成")), ks::ui::StatusRole::Success);
                     }
                     if (owner && removed) removed();
                     return true;
@@ -1568,9 +1567,9 @@ namespace
                 {
                     if (statusLabel != nullptr)
                     {
-                        statusLabel->setText(
+                        ShowKernelActionFeedback(statusLabel,
                             kernelText("kernel.callback.enum.remove.safe.driver_failed", QStringLiteral("状态：驱动返回失败，NTSTATUS=%1"))
-                            .arg(callbackEnumNtStatusText(removeResult.response.ntstatus)));
+                            .arg(callbackEnumNtStatusText(removeResult.response.ntstatus)), ks::ui::StatusRole::Error);
                     }
                     if (!owner) return true;
                     QMessageBox::warning(
@@ -1583,7 +1582,7 @@ namespace
                 return true;
             },
             [owner, status = QPointer<QLabel>(statusLabel)](std::exception_ptr) {
-                if (owner && status) status->setText(kernelText("kernel.driver_editor.status.background_failed", QStringLiteral("状态：后台查询失败，请刷新后重试。")));
+                if (owner && status) ShowKernelActionFeedback(status.data(), kernelText("kernel.driver_editor.status.background_failed", QStringLiteral("状态：后台查询失败，请刷新后重试。")), ks::ui::StatusRole::Error);
             });
     }
 
@@ -1861,6 +1860,7 @@ namespace
         FileVersion,
         FileDescription,
         Altitude,
+        Verdict, // 判定：逻辑列追加在最后，显示时移到“注册类型”右侧。
         Count
     };
 
@@ -1896,6 +1896,8 @@ namespace
             return kernelText("kernel.callback.enum.header.file_description", QStringLiteral("文件描述"));
         case CallbackEnumColumn::Altitude:
             return QStringLiteral("Altitude");
+        case CallbackEnumColumn::Verdict:
+            return ksword::kernel_dock_internal::kernelSourceText(QStringLiteral("判定"));
         default:
             return kernelText("kernel.callback.enum.header.unknown", QStringLiteral("未知列"));
         }
@@ -2008,6 +2010,8 @@ namespace
             return callbackEnumSafeText(entry.fileDescriptionText);
         case CallbackEnumColumn::Altitude:
             return callbackEnumSafeText(entry.altitudeText);
+        case CallbackEnumColumn::Verdict:
+            return ksword::kernel_callback_verdict::CallbackEnumVerdictText(entry);
         default:
             return QString();
         }
@@ -2285,8 +2289,8 @@ void KernelDock::initializeCallbackEnumTab()
     m_callbackEnumFilterEdit->setClearButtonEnabled(true);
     // 本地输入框样式不再覆盖共享搜索背景与占位文字。
 
-    m_callbackEnumStatusLabel = new QLabel(kernelText("kernel.callback.enum.status.waiting", QStringLiteral("状态：等待刷新")), m_callbackEnumPage);
-    m_callbackEnumStatusLabel->setStyleSheet(callbackEnumStatusLabelStyle(KswordTheme::TextSecondaryHex()));
+    m_callbackEnumStatusLabel = new QLabel(m_callbackEnumPage);
+    ShowKernelActionFeedback(m_callbackEnumStatusLabel, QString()); // 只显示复制/移除等操作回执，空时隐藏；采集状态在页底摘要行。
 
     m_callbackEnumToolLayout->addWidget(m_refreshCallbackEnumButton, 0);
     m_callbackEnumToolLayout->addWidget(m_callbackEnumFilterEdit, 1);
@@ -2308,7 +2312,7 @@ void KernelDock::initializeCallbackEnumTab()
         const QPointer<KernelDock> owner(this);
         m_callbackEnumRefreshRunning.store(false);
         m_refreshCallbackEnumButton->setEnabled(true);
-        if (owner) m_callbackEnumStatusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
+        if (owner) KernelDockVerdictAccess::markFailed(*this, KernelVerdictPage::CallbackEnum, ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
     };
     // 内核回调新增、消失与归属变化需要完整快照比较。
     ks::ui::SetTableActionBarMode(m_callbackEnumTable, ks::ui::TableActionBarMode::Full);
@@ -2326,7 +2330,8 @@ void KernelDock::initializeCallbackEnumTab()
         callbackEnumColumnHeaderText(CallbackEnumColumn::Company),
         callbackEnumColumnHeaderText(CallbackEnumColumn::FileVersion),
         callbackEnumColumnHeaderText(CallbackEnumColumn::FileDescription),
-        callbackEnumColumnHeaderText(CallbackEnumColumn::Altitude)
+        callbackEnumColumnHeaderText(CallbackEnumColumn::Altitude),
+        callbackEnumColumnHeaderText(CallbackEnumColumn::Verdict)
         });
     m_callbackEnumTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_callbackEnumTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -2406,6 +2411,8 @@ void KernelDock::initializeCallbackEnumTab()
             m_callbackEnumDetailEditor,
             m_callbackEnumPage);
 
+    // 统一列表骨架（判定列只加在回调列表）；须在首次刷新之前、手动移除面板创建之前接入。
+    KernelDockVerdictAccess::initializeCallbackEnumPage(*this, static_cast<int>(CallbackEnumColumn::Verdict), callbackViewTabs);
     initializeCallbackRemovePanel();
 
     connect(m_refreshCallbackEnumButton, &QPushButton::clicked, this, [this]() {
@@ -2534,11 +2541,8 @@ void KernelDock::refreshCallbackEnumAsync()
     {
         m_refreshCallbackEnumButton->setEnabled(false);
     }
-    if (m_callbackEnumStatusLabel != nullptr)
-    {
-        m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.refreshing", QStringLiteral("状态：刷新中...")));
-        m_callbackEnumStatusLabel->setStyleSheet(callbackEnumStatusLabelStyle(KswordTheme::PrimaryBlueHex));
-    }
+    // 摘要行显示“正在采集”并开始计时；阶段细节由查询头里的进度行显示。
+    KernelDockVerdictAccess::markCollecting(*this, KernelVerdictPage::CallbackEnum);
 
     // 页内进度：第 1 阶段分页读取回调列表（总量未知），第 2 阶段逐条读取模块版本信息（已完成/总数）。
     // callbackProgressStrip：本页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
@@ -2571,6 +2575,7 @@ void KernelDock::refreshCallbackEnumAsync()
         const ksword::ark::DriverClient driverClient;
         const ksword::ark::CallbackEnumResult enumResult = driverClient.enumerateCallbacks();
         const bool success = enumResult.io.ok;
+        const bool deviceOpenFailed = enumResult.io.deviceOpenFailed; // deviceOpenFailed：连驱动设备都打不开（驱动未加载）。
 
         if (success)
         {
@@ -2628,6 +2633,7 @@ void KernelDock::refreshCallbackEnumAsync()
             QCoreApplication::instance(),
             [guardThis,
              success,
+             deviceOpenFailed,
              errorText,
              callbackProgressGeneration,
              responseFlags,
@@ -2649,6 +2655,7 @@ void KernelDock::refreshCallbackEnumAsync()
             auto commitResult = [
                 guardThis,
                 success,
+                deviceOpenFailed,
                 errorText,
                 responseFlags,
                 responseVersion,
@@ -2671,8 +2678,8 @@ void KernelDock::refreshCallbackEnumAsync()
                 {
                     guardThis->m_refreshCallbackEnumButton->setEnabled(true);
                 }
-                guardThis->m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.failed", QStringLiteral("状态：刷新失败")));
-                guardThis->m_callbackEnumStatusLabel->setStyleSheet(callbackEnumStatusLabelStyle(KswordTheme::ErrorHex()));
+                KernelDockVerdictAccess::markFailed(*guardThis, KernelVerdictPage::CallbackEnum,
+                    KernelDockVerdictAccess::scanFailureReason(deviceOpenFailed, errorText));
                 guardThis->m_callbackEnumDetailEditor->setDocument(ks::ui::FieldDocument{}.note(errorText));
                 return;
             }
@@ -2688,37 +2695,16 @@ void KernelDock::refreshCallbackEnumAsync()
                     guardThis->m_refreshCallbackEnumButton->setEnabled(true);
                 }
 
-
-                std::size_t unsupportedCount = 0U;
-                for (const KernelCallbackEnumEntry& entry : guardThis->m_callbackEnumRows)
-                {
-                    if (entry.status == KSWORD_ARK_CALLBACK_ENUM_STATUS_UNSUPPORTED)
-                    {
-                        ++unsupportedCount;
-                    }
-                }
-
-                const bool truncated = (responseFlags & KSWORD_ARK_ENUM_CALLBACK_RESPONSE_FLAG_TRUNCATED) != 0U;
-                const QString snapshotSuffix =
-                    responseVersion >= KSWORD_ARK_CALLBACK_ENUM_PROTOCOL_VERSION && snapshotConsistent
-                    ? kernelText(
-                        "kernel.callback.enum.status.snapshot_consistent_suffix",
-                        QStringLiteral("，快照一致（%1 页，重试 %2 次，Hash %3）"))
-                        .arg(snapshotPageCount)
-                        .arg(snapshotRetryCount)
-                        .arg(callbackEnumFormatAddress(snapshotHash))
-                    : kernelText(
-                        "kernel.callback.enum.status.snapshot_legacy_suffix",
-                        QStringLiteral("，旧协议未提供快照一致性校验（%1 页）"))
-                        .arg(snapshotPageCount);
-                guardThis->m_callbackEnumStatusLabel->setText(
-                    kernelText("kernel.callback.enum.status.summary", QStringLiteral("状态：已刷新 %1 项，私有未支持 %2 项%3%4"))
-                    .arg(guardThis->m_callbackEnumRows.size())
-                    .arg(unsupportedCount)
-                    .arg(truncated ? kernelText("kernel.callback.enum.status.truncated_suffix", QStringLiteral("，响应截断")) : QString())
-                    .arg(snapshotSuffix));
-                guardThis->m_callbackEnumStatusLabel->setStyleSheet(callbackEnumStatusLabelStyle(
-                    truncated || !snapshotConsistent ? KswordTheme::WarningHex() : KswordTheme::SuccessHex()));
+                // 采集回执交给摘要行：截断与快照校验写进不完整原因，旧状态全文由骨架生成悬停说明。
+                KernelVerdictCollectReport collectReport;
+                collectReport.truncated = (responseFlags & KSWORD_ARK_ENUM_CALLBACK_RESPONSE_FLAG_TRUNCATED) != 0U;
+                collectReport.protocolVersion = responseVersion;
+                collectReport.snapshotConsistent = snapshotConsistent;
+                collectReport.snapshotPageCount = snapshotPageCount;
+                collectReport.snapshotRetryCount = snapshotRetryCount;
+                collectReport.snapshotHash = snapshotHash;
+                collectReport.returnedCount = guardThis->m_callbackEnumRows.size();
+                KernelDockVerdictAccess::markCollected(*guardThis, KernelVerdictPage::CallbackEnum, collectReport);
 
                 if (guardThis->firstKernelResultRow(guardThis->m_callbackEnumTable) >= 0)
                 {
@@ -2776,7 +2762,7 @@ void KernelDock::rebuildCallbackEnumTable(const bool sourceChanged, std::functio
         return QStringList{entry.classText, entry.registrationTypeText, entry.sourceText, entry.sourceTrustText,
             entry.statusText, entry.removePolicyText, entry.nameText, callbackEnumPrimaryAddressText(entry),
             entry.modulePathText.isEmpty() ? kernelText("kernel.callback.enum.placeholder.unresolved", QStringLiteral("<未解析>")) : entry.modulePathText,
-            entry.companyText, entry.fileVersionText, entry.fileDescriptionText, entry.altitudeText, entry.detailText};
+            entry.companyText, entry.fileVersionText, entry.fileDescriptionText, entry.altitudeText, entry.detailText, ksword::kernel_callback_verdict::CallbackEnumVerdictText(entry)};
     };
     const QString language = ks::i18n::LanguageManager::instance().currentLanguageId();
     if (!sourceChanged && m_callbackEnumTable->property(KernelSearchLanguageProperty).toString() == language)
@@ -2859,6 +2845,7 @@ void KernelDock::rebuildCallbackEnumTable(const bool sourceChanged, std::functio
         values.setItem(rowIndex, static_cast<int>(CallbackEnumColumn::FileVersion), fileVersionItem);
         values.setItem(rowIndex, static_cast<int>(CallbackEnumColumn::FileDescription), fileDescriptionItem);
         values.setItem(rowIndex, static_cast<int>(CallbackEnumColumn::Altitude), altitudeItem);
+        values.setItem(rowIndex, static_cast<int>(CallbackEnumColumn::Verdict), ksword::kernel_callback_verdict::MakeCallbackEnumVerdictCell(entry)); // 判定单元格；整行底色由结果表在绘制时按判定列给出。
     };
 
     const auto count = static_cast<int>(CallbackEnumColumn::Count);
@@ -3325,9 +3312,7 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
 
     if (selectedAction == refreshAction)
     {
-        if ((m_kernelActionOperations[0] && m_kernelActionOperations[0]->isBusy())
-            || (m_kernelActionOperations[1] && m_kernelActionOperations[1]->isBusy())) return;
-        refreshCallbackEnumAsync();
+        m_refreshCallbackEnumButton->click(); // 与刷新按钮同一入口：同样的忙碌检查，并清掉旧操作回执（按钮只在刷新进行中禁用）。
         return;
     }
 
@@ -3336,9 +3321,9 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
         const bool opened = callbackEnumOpenModuleInExplorer(clickedModulePath);
         if (m_callbackEnumStatusLabel != nullptr)
         {
-            m_callbackEnumStatusLabel->setText(opened
+            ShowKernelActionFeedback(m_callbackEnumStatusLabel, opened
                 ? kernelText("kernel.callback.enum.status.module_folder_opened", QStringLiteral("状态：已打开模块所在目录"))
-                : kernelText("kernel.callback.enum.status.module_folder_failed", QStringLiteral("状态：打开模块所在目录失败")));
+                : kernelText("kernel.callback.enum.status.module_folder_failed", QStringLiteral("状态：打开模块所在目录失败")), opened ? ks::ui::StatusRole::Success : ks::ui::StatusRole::Error);
         }
         return;
     }
@@ -3348,7 +3333,7 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
         callbackEnumShowModuleFileDetailDialog(this, clickedModulePath);
         if (m_callbackEnumStatusLabel != nullptr)
         {
-            m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.module_detail_opened", QStringLiteral("状态：已打开模块文件详细信息")));
+            ShowKernelActionFeedback(m_callbackEnumStatusLabel, kernelText("kernel.callback.enum.status.module_detail_opened", QStringLiteral("状态：已打开模块文件详细信息")), ks::ui::StatusRole::Success);
         }
         return;
     }
@@ -3450,7 +3435,7 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
         callbackEnumCopyTextToClipboard(buildColumnText(static_cast<CallbackEnumColumn>(activeColumn)));
         if (m_callbackEnumStatusLabel != nullptr)
         {
-            m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.column_copied", QStringLiteral("状态：已复制 %1 行的“%2”栏目"))
+            ShowKernelActionFeedback(m_callbackEnumStatusLabel, kernelText("kernel.callback.enum.status.column_copied", QStringLiteral("状态：已复制 %1 行的“%2”栏目"))
                 .arg(static_cast<qulonglong>(selectedSourceIndices.size()))
                 .arg(callbackEnumColumnHeaderText(static_cast<CallbackEnumColumn>(activeColumn))));
         }
@@ -3475,7 +3460,7 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
         callbackEnumCopyTextToClipboard(rowList.join('\n'));
         if (m_callbackEnumStatusLabel != nullptr)
         {
-            m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.rows_copied", QStringLiteral("状态：已复制 %1 行回调记录"))
+            ShowKernelActionFeedback(m_callbackEnumStatusLabel, kernelText("kernel.callback.enum.status.rows_copied", QStringLiteral("状态：已复制 %1 行回调记录"))
                 .arg(static_cast<qulonglong>(selectedSourceIndices.size())));
         }
         return;
@@ -3501,7 +3486,7 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
         callbackEnumCopyTextToClipboard(detailList.join(QStringLiteral("\n\n---\n\n")));
         if (m_callbackEnumStatusLabel != nullptr)
         {
-            m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.details_copied", QStringLiteral("状态：已复制 %1 行详情"))
+            ShowKernelActionFeedback(m_callbackEnumStatusLabel, kernelText("kernel.callback.enum.status.details_copied", QStringLiteral("状态：已复制 %1 行详情"))
                 .arg(static_cast<qulonglong>(selectedSourceIndices.size())));
         }
         return;
@@ -3517,7 +3502,7 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
             callbackEnumCopyTextToClipboard(buildColumnText(column));
             if (m_callbackEnumStatusLabel != nullptr)
             {
-                m_callbackEnumStatusLabel->setText(kernelText("kernel.callback.enum.status.column_copied", QStringLiteral("状态：已复制 %1 行的“%2”栏目"))
+                ShowKernelActionFeedback(m_callbackEnumStatusLabel, kernelText("kernel.callback.enum.status.column_copied", QStringLiteral("状态：已复制 %1 行的“%2”栏目"))
                     .arg(static_cast<qulonglong>(selectedSourceIndices.size()))
                     .arg(callbackEnumColumnHeaderText(column)));
             }

@@ -2,9 +2,10 @@
 
 // ============================================================
 // ProcessDock.VerdictColumn.cpp
-// 作用：进程›进程列表“判定”列的单元格呈现。
+// 作用：进程›进程列表与深度隐藏进程检测“进程列表”结果页“判定”列的单元格呈现。
 // - 判定种类与等级由 ProcessDock.Verdict.cpp 的 stampProcessRowVerdicts 在重建表格时写在行上，
 //   规则与判定筛选计数、“原因 / 建议”说明条是同一套（不新增查询）；
+//   深度检测页由 ProcessDock.DeepDetectionVerdict.cpp 的 stampDeepDetectionRows 写入（含“视图差异”）；
 // - 本文件只把行上的判定转成显示文字、悬停说明、文字颜色、排序键与导出文字；
 // - 只画着色文字（ks::ui::VerdictTextColor），不画胶囊；不加整行判定底色：
 //   进程表的整行底色已经承担新增（绿）、退出（灰）、仅内核可见（红）与占用热度，判定单元格沿用这些底色。
@@ -46,6 +47,9 @@ QString ProcessDock::processVerdictSourceText(const ProcessVerdictKind kind)
         return QStringLiteral("签名不可信");
     case ProcessVerdictKind::Hidden:
         return ks::ui::HiddenVerdictSourceText();
+    case ProcessVerdictKind::ViewDifference:
+        // 只用于深度检测页：记录不一致但没有视图看不到它。
+        return QStringLiteral("视图差异");
     case ProcessVerdictKind::None:
         break;
     }

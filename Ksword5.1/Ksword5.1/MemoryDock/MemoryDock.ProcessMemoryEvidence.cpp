@@ -10,7 +10,10 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableColumnAutoFit.h"
+#include "../UI/VerdictPresentation.h" // 判定等级与判定角色。
+#include "../UI/VerdictTableSupport.h" // VerdictRowRoleData：自定义模型 data() 里的判定整行淡底色与判定角色。
 
+#include <chrono>  // std::chrono::steady_clock：记录采集耗时，写进页底摘要行。
 #include <memory>
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/TableRowFilterSupport.h"
@@ -38,6 +41,7 @@ namespace
         Win32Protection,
         MappedFile,
         Risk,
+        Verdict, // 判定列：逻辑列追加在最后（保存的列号与列显隐不变），显示时移到虚拟地址右侧。
         Count
     };
 
@@ -112,7 +116,11 @@ namespace
         {
             parts << QStringLiteral("可写可执行");
         }
-        if (type == MEM_PRIVATE && (protect & PAGE_EXECUTE) != 0U)
+        // 私有执行：四种可执行保护都算（仅执行、读执行、读写执行、写时复制执行）。
+        // 旧写法 (protect & PAGE_EXECUTE) 只认 PAGE_EXECUTE(0x10)，私有 RX/RWX 页从来没有标出“私有执行”。
+        constexpr std::uint32_t executableProtectMask =
+            PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (type == MEM_PRIVATE && ((protect & 0xFFU) & executableProtectMask) != 0U)
         {
             parts << QStringLiteral("私有执行");
         }
@@ -328,7 +336,56 @@ namespace
             });
     }
 
+    ksword::memory_dock::ProcessEvidenceFacts evidenceFactsOf(const MemoryDock::ProcessMemoryEvidenceEntry& entry)
+    {
+        // evidenceFactsOf：
+        // - 输入：一页进程内存证据；
+        // - 处理：取出判定与筛选用到的字段；“风险项”沿用旧勾选的条件（风险列不是“正常”）；
+        // - 返回：纯数据，采集线程、后台投影线程与界面线程都可以使用。
+        ksword::memory_dock::ProcessEvidenceFacts facts;
+        facts.protect = entry.protect;
+        facts.state = entry.state;
+        facts.type = entry.type;
+        facts.workingSetOk = entry.workingSetOk;
+        facts.bad = entry.bad;
+        facts.riskFlagged = entry.riskText != QStringLiteral("正常");
+        return facts;
+    }
+}
 
+QString ksword::memory_dock::ProcessEvidenceGuidanceReason(
+    const MemoryDock::ProcessMemoryEvidenceEntry& entry,
+    const ProcessEvidenceVerdictKind kind)
+{
+    // 输入：说明条当前行对应的证据记录与判定类别（界面线程）。
+    // 处理：第一行写风险列标出的项（工作集查询失败的页写查询失败），第二行写保护、类型、状态与区域基址。
+    // 返回：已翻译的两行原因文字。
+    // fieldText：“名称：值”统一写法，复用同一个词条。
+    const QString fieldText = ks::i18n::sourceText(QStringLiteral("%1：%2"));
+    QString firstLine;
+    if (kind == ProcessEvidenceVerdictKind::WorkingSetUnreadable)
+    {
+        firstLine = ks::i18n::sourceText(QStringLiteral("工作集查询失败，页状态没有读到"));
+    }
+    else
+    {
+        // riskParts：风险列是竖线拼接的组合文字，逐项翻译后再拼回。
+        QStringList riskParts;
+        const QStringList riskSources = entry.riskText.split(QStringLiteral(" | "), Qt::SkipEmptyParts);
+        for (const QString& riskSource : riskSources)
+        {
+            riskParts << ks::i18n::sourceText(riskSource);
+        }
+        firstLine = fieldText.arg(ks::i18n::sourceText(QStringLiteral("风险")), riskParts.join(QStringLiteral(" | ")));
+    }
+    // secondLine：保护、类型、状态与区域基址，与表格对应列的写法一致。
+    const QStringList scopeParts{
+        fieldText.arg(ks::i18n::sourceText(QStringLiteral("保护")), protectText(entry.protect)),
+        fieldText.arg(ks::i18n::sourceText(QStringLiteral("类型")), typeText(entry.type)),
+        fieldText.arg(ks::i18n::sourceText(QStringLiteral("状态")), stateText(entry.state)),
+        fieldText.arg(ks::i18n::sourceText(QStringLiteral("区域基址")), hex64(entry.regionBaseAddress))
+    };
+    return firstLine + QLatin1Char('\n') + scopeParts.join(QStringLiteral(" · "));
 }
 
 void MemoryDock::initializeProcessMemoryEvidenceTab()
@@ -355,24 +412,20 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     m_processMemoryEvidenceRefreshButton->setToolTip(QStringLiteral("按当前附加进程采集内存证据"));
     m_processMemoryEvidenceRefreshButton->setStyleSheet(buildBlueButtonStyle());
 
-    m_processMemoryEvidenceRiskOnlyCheck = new QCheckBox(QStringLiteral("仅显示风险项"), m_tabProcessMemoryEvidence);
-    m_processMemoryEvidenceRiskOnlyCheck->setChecked(true);
-    m_processMemoryEvidenceRiskOnlyCheck->setToolTip(QStringLiteral("只列出命中风险规则的页，风险为正常的页不进表"));
-    m_processMemoryEvidenceRiskOnlyCheck->setStyleSheet(QStringLiteral(
-        "QCheckBox { color:%1; font-weight:600; }")
-        .arg(KswordTheme::TextPrimaryHex()));
-
+    // 旧“仅显示风险项”勾选已换成结果区顶部的判定筛选标签（默认“风险项”，同一批行）；
+    // “仅映像区域”是采集范围参数，继续留在扫描范围分组里。
     m_processMemoryEvidenceImageOnlyCheck = new QCheckBox(QStringLiteral("仅映像区域"), m_tabProcessMemoryEvidence);
     m_processMemoryEvidenceImageOnlyCheck->setToolTip(QStringLiteral("只采集 MEM_IMAGE 映像区域，跳过私有与映射区域"));
 
-    m_processMemoryEvidenceStatusLabel = new QLabel(QStringLiteral("状态：等待刷新"), m_tabProcessMemoryEvidence);
-    m_processMemoryEvidenceStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_processMemoryEvidenceStatusLabel->setStyleSheet(QStringLiteral("color:%1; font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
-
     workspace->actions()->addWidget(m_processMemoryEvidenceRefreshButton);
     workspace->actions()->addStretch();
-    m_processMemoryEvidenceStatusLabel->setWordWrap(true);
-    workspace->results()->addWidget(m_processMemoryEvidenceStatusLabel);
+    // verdictFilterRow：结果区顶部的判定筛选行（原状态文字的位置），筛选标签由 EvidenceVerdictPanel 插到伸缩项之前；
+    // 采集状态统一写在表格下方的摘要行。
+    QHBoxLayout* const verdictFilterRow = new QHBoxLayout();
+    verdictFilterRow->setContentsMargins(0, 0, 0, 0);
+    verdictFilterRow->addStretch(1);
+    ks::ui::NormalizeToolbarRow(verdictFilterRow);
+    workspace->results()->addLayout(verdictFilterRow);
 
     // 扫描范围的标签和值逐行配对，避免多列字段挤占地址输入宽度。
     QGroupBox* scopeGroup = new QGroupBox(QStringLiteral("扫描范围"), m_tabProcessMemoryEvidence);
@@ -426,8 +479,7 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     scopeLayout->addWidget(m_processMemoryEvidenceMaxRowsSpin, 5, 0);
     scopeLayout->addWidget(filterFieldLabel, 6, 0);
     scopeLayout->addWidget(m_processMemoryEvidenceFilterEdit, 7, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceRiskOnlyCheck, 8, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceImageOnlyCheck, 9, 0);
+    scopeLayout->addWidget(m_processMemoryEvidenceImageOnlyCheck, 8, 0);
     scopeLayout->setColumnStretch(0, 1);
     workspace->parameters()->addWidget(scopeGroup);
 
@@ -453,7 +505,8 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
         QStringLiteral("NUMA 节点"),
         QStringLiteral("Win32Prot"),
         QStringLiteral("映射文件"),
-        QStringLiteral("风险")
+        QStringLiteral("风险"),
+        QStringLiteral("判定")
     });
     m_processMemoryEvidenceTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_processMemoryEvidenceTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -482,6 +535,17 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 
+    // 判定骨架：判定列移到虚拟地址右侧，筛选标签放在结果区顶部，说明条与摘要行追加在结果区底部。
+    ksword::memory_dock::EvidenceVerdictPanel::initialize(
+        *this,
+        ksword::memory_dock::EvidencePage::ProcessEvidence,
+        m_tabProcessMemoryEvidence,
+        m_processMemoryEvidenceTable,
+        evidenceColumnIndex(ProcessMemoryEvidenceColumn::Verdict),
+        verdictFilterRow,
+        0,
+        workspace->results());
+
     workspace->finish();
     m_tabWidget->addTab(m_tabProcessMemoryEvidence, QStringLiteral("进程内存证据"));
 }
@@ -496,18 +560,13 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
         return;
     }
 
-    // 抢到采集权后立刻锁住刷新按钮并写进度文案：采集要遍历整个用户态地址空间，
+    // 抢到采集权后立刻锁住刷新按钮并让摘要行进入“采集中”：采集要遍历整个用户态地址空间，
     // 没有反馈时用户会以为界面卡死并连点，重复排队后续刷新。
     if (m_processMemoryEvidenceRefreshButton != nullptr)
     {
         m_processMemoryEvidenceRefreshButton->setEnabled(false);
     }
-    if (m_processMemoryEvidenceStatusLabel != nullptr)
-    {
-        m_processMemoryEvidenceStatusLabel->setText(QStringLiteral("状态：正在采集进程内存证据…"));
-        m_processMemoryEvidenceStatusLabel->setStyleSheet(
-            QStringLiteral("color:%1; font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
-    }
+    ksword::memory_dock::EvidenceVerdictPanel::beginCollecting(*this, ksword::memory_dock::EvidencePage::ProcessEvidence);
 
     if (m_attachedProcessHandle == nullptr || m_attachedPid == 0U)
     {
@@ -517,13 +576,8 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
         {
             m_processMemoryEvidenceRefreshButton->setEnabled(true);
         }
-        if (m_processMemoryEvidenceStatusLabel != nullptr)
-        {
-            m_processMemoryEvidenceStatusLabel->setText(QStringLiteral("状态：请先附加进程。"));
-            m_processMemoryEvidenceStatusLabel->setStyleSheet(
-                QStringLiteral("color:%1; font-weight:600;")
-                    .arg(KswordTheme::ErrorColor().name(QColor::HexRgb)));
-        }
+        // 未附加进程不算失败：摘要行回到“请先附加进程”。
+        ksword::memory_dock::EvidenceVerdictPanel::reset(*this, ksword::memory_dock::EvidencePage::ProcessEvidence);
         return;
     }
 
@@ -537,14 +591,13 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
         {
             m_processMemoryEvidenceRefreshButton->setEnabled(true);
         }
-        if (m_processMemoryEvidenceStatusLabel != nullptr)
-        {
-            m_processMemoryEvidenceStatusLabel->setText(
-                QStringLiteral("状态：复制进程句柄失败（Win32=%1）。").arg(duplicateError));
-            m_processMemoryEvidenceStatusLabel->setStyleSheet(
-                QStringLiteral("color:%1; font-weight:600;")
-                    .arg(KswordTheme::ErrorColor().name(QColor::HexRgb)));
-        }
+        // 没有发起采集：表格仍是上一次的结果（计数保留），摘要行写明句柄复制失败与错误码。
+        ksword::memory_dock::EvidenceVerdictPanel::commitFailure(
+            *this,
+            ksword::memory_dock::EvidencePage::ProcessEvidence,
+            QStringLiteral("复制进程句柄失败（Win32=%1）。"),
+            QStringList{ QString::number(duplicateError) },
+            true);
         return;
     }
 
@@ -577,6 +630,12 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
                  maxRows,
                  imageOnly]() {
         const HANDLE workerProcessHandle = static_cast<HANDLE>(processHandleLease.get());
+        // walkStart：采集开始时刻，用于摘要行的“用时”。
+        const auto walkStart = std::chrono::steady_clock::now();
+        // partialFacts：采集范围与中途停止的事实（行数上限、VirtualQueryEx 失败、工作集查询失败）。
+        ksword::memory_dock::EvidencePartialFacts partialFacts;
+        partialFacts.maxRows = maxRows;
+        partialFacts.imageOnly = imageOnly;
         std::vector<ProcessMemoryEvidenceEntry> entries;
         SYSTEM_INFO systemInfo{};
         ::GetSystemInfo(&systemInfo);
@@ -599,6 +658,10 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
                     &mbi,
                     sizeof(mbi)) != sizeof(mbi))
             {
+                // 范围中途查询失败：记下地址与错误码，摘要行写明之后的地址没有采样。
+                partialFacts.walkStoppedEarly = true;
+                partialFacts.walkStopAddress = currentAddress;
+                partialFacts.walkStopError = static_cast<std::uint32_t>(::GetLastError());
                 break;
             }
 
@@ -641,6 +704,12 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
                 entry.type = static_cast<std::uint32_t>(mbi.Type);
                 entry.mappedFilePath = (mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED) ? QStringLiteral("") : QString();
 
+                // workingSetOk：区分“页未驻留”与“工作集查询失败”，后者判为无法检查并计入不完整原因。
+                entry.workingSetOk = queryOk != FALSE;
+                if (queryOk == FALSE)
+                {
+                    ++partialFacts.workingSetFailures;
+                }
                 if (queryOk != FALSE)
                 {
                     entry.valid = wsInfo.VirtualAttributes.Valid != 0;
@@ -666,12 +735,29 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             currentAddress = nextAddress;
         }
 
+        // rowCapReached：行数到上限，且最后一页之后仍在采样范围内，说明后面的地址没有采样。
+        partialFacts.rowCapReached = !entries.empty()
+            && entries.size() >= maxRows
+            && entries.back().virtualAddress + pageSize < stopAddress;
+        partialFacts.entryCount = entries.size();
+        // walkElapsedMs：本次地址空间遍历耗时（毫秒），写进摘要行的用时。
+        const qint64 walkElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - walkStart).count();
+
+        // verdictTally：判定计数在采集线程按整份结果算好（纯函数），与文字搜索无关。
+        ksword::memory_dock::EvidenceVerdictTally verdictTally =
+            ksword::memory_dock::MakeEvidenceVerdictTally(ksword::memory_dock::EvidencePage::ProcessEvidence);
+        for (const ProcessMemoryEvidenceEntry& sampledEntry : entries)
+        {
+            ksword::memory_dock::AccumulateProcessEvidenceTally(verdictTally, evidenceFactsOf(sampledEntry));
+        }
+
         const auto entriesSnapshot = ks::memory_detail::ValueStorage<std::vector<ProcessMemoryEvidenceEntry>>(std::move(entries));
         QMetaObject::invokeMethod(
             qApp,
-            [guardThis, ticket, attachmentGeneration, entriesSnapshot]() {
+            [guardThis, ticket, attachmentGeneration, entriesSnapshot, verdictTally, partialFacts, walkElapsedMs]() {
                 if (guardThis == nullptr || ticket != guardThis->m_processMemoryEvidenceRefreshTicket.load() || attachmentGeneration != guardThis->m_processAttachmentGeneration.load()) return;
-                auto commitSnapshot = [guardThis, ticket, attachmentGeneration, entriesSnapshot]() mutable
+                auto commitSnapshot = [guardThis, ticket, attachmentGeneration, entriesSnapshot, verdictTally, partialFacts, walkElapsedMs]() mutable
                 {
                     if (guardThis == nullptr ||
                         ticket != guardThis->m_processMemoryEvidenceRefreshTicket.load() ||
@@ -687,18 +773,27 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
                     }
 
                     guardThis->m_processMemoryEvidenceCache = entriesSnapshot;
+                    // 第一次 VirtualQueryEx 就失败、一页都没采到：摘要行写失败原因；其余写本次结果与不完整原因。
+                    if (entriesSnapshot->empty() && partialFacts.walkStoppedEarly)
+                    {
+                        ksword::memory_dock::EvidenceVerdictPanel::commitFailure(
+                            *guardThis,
+                            ksword::memory_dock::EvidencePage::ProcessEvidence,
+                            QStringLiteral("VirtualQueryEx 未返回有效区域。"),
+                            QStringList(),
+                            false);
+                    }
+                    else
+                    {
+                        ksword::memory_dock::EvidenceVerdictPanel::commitResult(
+                            *guardThis,
+                            ksword::memory_dock::EvidencePage::ProcessEvidence,
+                            verdictTally,
+                            walkElapsedMs,
+                            partialFacts);
+                    }
                     guardThis->rebuildProcessMemoryEvidenceTable();
                     guardThis->showProcessMemoryEvidenceDetailByCurrentRow();
-                    if (guardThis->m_processMemoryEvidenceStatusLabel != nullptr)
-                    {
-                        guardThis->m_processMemoryEvidenceStatusLabel->setText(
-                            QStringLiteral("状态：采样 %1 行").arg(guardThis->m_processMemoryEvidenceCache->size()));
-                        guardThis->m_processMemoryEvidenceStatusLabel->setStyleSheet(QStringLiteral(
-                            "color:%1; font-weight:600;")
-                            .arg(guardThis->m_processMemoryEvidenceCache->empty()
-                                ? KswordTheme::ErrorColor().name(QColor::HexRgb)
-                                : KswordTheme::SuccessColor().name(QColor::HexRgb)));
-                    }
                 };
 
                 if (ks::ui::DeferItemViewUiCommitIfContextMenuOpen(
@@ -774,22 +869,58 @@ void MemoryDock::captureProcessEvidenceProjection(CoreProjectionData& data) cons
 {
     const auto source = m_processMemoryEvidenceCache;
     data.extraSource = source; data.extraCount = source->size();
-    data.statusTemplate = m_extraStatusTemplates[3];
     data.filter = m_processMemoryEvidenceFilterEdit ? m_processMemoryEvidenceFilterEdit->text().trimmed() : QString();
-    data.extraRisk = m_processMemoryEvidenceRiskOnlyCheck && m_processMemoryEvidenceRiskOnlyCheck->isChecked();
-    data.extraDiagnostic = source->empty() ? QStringLiteral("进程内存证据当前没有缓存行；请先附加进程并刷新，或检查采样范围。") : QStringLiteral("当前过滤条件隐藏了全部 %1 条进程内存证据；请清空文本过滤或取消勾选仅显示风险项/仅映像区域。").arg(source->size());
-    data.extraMatches = [source, filter = data.filter, risk = data.extraRisk](std::size_t row) { const auto& entry = (*source)[row]; return (!risk || (entry.riskText != QStringLiteral("正常"))) && (filter.isEmpty() || entry.detailText.contains(filter, Qt::CaseInsensitive) || entry.mappedFilePath.contains(filter, Qt::CaseInsensitive) || entry.riskText.contains(filter, Qt::CaseInsensitive)); };
+    // verdictFilter：判定筛选 id（默认“风险项”，与旧勾选同一批行）；后台投影按它叠加筛选，换标签会重新投影。
+    data.verdictFilter = ksword::memory_dock::EvidenceVerdictPanel::currentFilterId(*this, ksword::memory_dock::EvidencePage::ProcessEvidence);
+    data.extraDiagnostic = source->empty() ? QStringLiteral("进程内存证据当前没有缓存行；请先附加进程并刷新，或检查采样范围。") : ksword::memory_dock::EvidenceFilterHidAllSourceText().arg(source->size());
+    data.extraMatches = [source, filter = data.filter, verdictFilter = data.verdictFilter](std::size_t row) {
+        // 后台投影线程：先用纯函数判断判定筛选，再叠加文本过滤（说明、映射文件、风险文字）。
+        const auto& entry = (*source)[row];
+        if (!ksword::memory_dock::ProcessEvidenceMatchesFilter(evidenceFactsOf(entry), verdictFilter))
+        {
+            return false;
+        }
+        return filter.isEmpty()
+            || entry.detailText.contains(filter, Qt::CaseInsensitive)
+            || entry.mappedFilePath.contains(filter, Qt::CaseInsensitive)
+            || entry.riskText.contains(filter, Qt::CaseInsensitive);
+    };
     data.extraKey = [source](std::size_t row) { const auto& entry = (*source)[row]; return QString::number(entry.virtualAddress); };
     data.extraCell = [source, language = data.language, diagnostic = data.extraDiagnostic](std::size_t row, int column, int role) -> QVariant {
         if (row == SIZE_MAX) {
             if (role == Qt::UserRole + 2) { return diagnostic; }
             if (role != Qt::DisplayRole && role != Qt::ToolTipRole) { return {}; }
-            const auto columns = QStringList{QStringLiteral("<无进程内存证据>"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("诊断"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("0"),QStringLiteral("-"),QStringLiteral("N/A"),QStringLiteral("N/A"),diagnostic};
+            const auto columns = QStringList{QStringLiteral("<无进程内存证据>"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("N/A"),QStringLiteral("诊断"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("-"),QStringLiteral("0"),QStringLiteral("-"),QStringLiteral("N/A"),QStringLiteral("N/A"),diagnostic,QStringLiteral("N/A")};
             return column >= 0 && column < columns.size() ? QVariant(language.sourceText(columns[column])) : QVariant();
         }
         const auto& entry = (*source)[row];
         if (role == Qt::UserRole + 1 && column == 0) { return QVariant::fromValue<qulonglong>(row); }
         if (role == Qt::UserRole && column == 0) { return QVariant::fromValue<qulonglong>(entry.virtualAddress); }
+        // verdictKind/verdictLevel：按保护、状态、类型与工作集结果即时算出的判定（纯函数）；后台投影线程只会取 NumericSortRole。
+        const auto verdictKind = ksword::memory_dock::ClassifyProcessEvidencePage(evidenceFactsOf(entry));
+        const ks::ui::VerdictLevel verdictLevel = ksword::memory_dock::ProcessEvidenceVerdictLevel(verdictKind);
+        // 整行淡底色：绘制时按当前主题取色，换主题后重绘即跟随。
+        if (role == Qt::BackgroundRole)
+        {
+            return ks::ui::VerdictRowRoleData(verdictLevel, Qt::BackgroundRole);
+        }
+        if (column == evidenceColumnIndex(ProcessMemoryEvidenceColumn::Verdict))
+        {
+            // 判定列：等级角色给着色委托，排序键给后台投影，文字按投影时的语言快照翻译。
+            if (role == ks::ui::kVerdictLevelRole || role == ks::ui::kVerdictSortRole)
+            {
+                return ks::ui::VerdictRowRoleData(verdictLevel, role);
+            }
+            if (role == ks::ui::NumericSortRole)
+            {
+                return QVariant::fromValue<qulonglong>(ksword::memory_dock::ProcessEvidenceVerdictSortKey(verdictKind));
+            }
+            if (role == Qt::DisplayRole || role == Qt::ToolTipRole)
+            {
+                return QVariant(language.sourceText(ksword::memory_dock::ProcessEvidenceVerdictSourceText(verdictKind)));
+            }
+            return {};
+        }
         const bool numeric = role == ks::ui::NumericSortRole;
         if (role != Qt::DisplayRole && role != Qt::ToolTipRole && !numeric) { return {}; }
         switch (column) {

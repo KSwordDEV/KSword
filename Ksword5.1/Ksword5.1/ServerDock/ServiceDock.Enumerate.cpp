@@ -5,15 +5,15 @@
 #include <QMutex>
 #include <QMutexLocker>
 
-#include <Softpub.h>
-#include <wintrust.h>
+#include <string> // std::string：签名校验接口使用 UTF-8 路径。
 
 using namespace service_dock_detail;
 
-#pragma comment(lib, "Wintrust.lib")
-
 namespace
 {
+    // ServiceSignatureState：服务程序文件签名结论的简写（定义在 ServiceDock.h）。
+    using ServiceSignatureState = ServiceDock::ServiceSignatureState;
+
     // kSignatureCacheEntryLimit 作用：
     // - 限制签名结果缓存条目上限；
     // - 触顶后整体清空，避免进程长时间运行后缓存无界增长。
@@ -28,60 +28,56 @@ namespace
         return mutexInstance;
     }
 
-    // signatureCacheMap 作用：缓存 WinVerifyTrust 的判定结论。
+    // signatureCacheMap 作用：缓存签名校验的三态结论（受信任 / 无签名 / 不可信）。
     // 入参：无。
-    // 返回：以“小写路径|最后写入毫秒|文件字节数”为键的结果表引用。
-    QHash<QString, bool>& signatureCacheMap()
+    // 返回：以“小写路径|最后写入毫秒|文件字节数”为键的结果表引用；“未检查”不入缓存，下次刷新会重试。
+    QHash<QString, ServiceSignatureState>& signatureCacheMap()
     {
-        static QHash<QString, bool> cacheInstance;
+        static QHash<QString, ServiceSignatureState> cacheInstance;
         return cacheInstance;
     }
 
-    // verifyFileTrustByWinTrust 作用：真正执行一次 WinVerifyTrust 签名校验。
-    // 入参：filePathText 为已去掉首尾空白的文件路径。
-    // 返回：Windows 信任该文件时返回 true。
-    bool verifyFileTrustByWinTrust(const QString& filePathText)
+    // querySignatureStateByWindows 作用：真正执行一次签名校验并转成服务页的签名结论。
+    // - 复用进程列表、首页体检共用的 ks::process::QueryImageSignatureSummary：
+    //   先查嵌入签名，没有嵌入签名时再查系统签名目录（catalog），只有目录签名的系统文件按受信任处理；
+    // - 入参 filePathText：已去掉首尾空白、确认存在的文件路径；
+    // - 返回：受信任、无签名（不在系统签名目录中）、有签名但校验失败，或校验没有结论时的“未检查”。
+    // 调用方式：只在后台线程调用（对文件做哈希，单个文件几十到数百毫秒）。
+    ServiceSignatureState querySignatureStateByWindows(const QString& filePathText)
     {
-        const std::wstring utf16Path = filePathText.toStdWString();
-        WINTRUST_FILE_INFO fileInfo{};
-        fileInfo.cbStruct = sizeof(fileInfo);
-        fileInfo.pcwszFilePath = utf16Path.c_str();
-
-        WINTRUST_DATA trustData{};
-        trustData.cbStruct = sizeof(trustData);
-        trustData.dwUIChoice = WTD_UI_NONE;
-        trustData.fdwRevocationChecks = WTD_REVOKE_NONE;
-        trustData.dwUnionChoice = WTD_CHOICE_FILE;
-        trustData.dwStateAction = WTD_STATEACTION_VERIFY;
-        trustData.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-        trustData.pFile = &fileInfo;
-
-        GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        const LONG verifyResult = ::WinVerifyTrust(nullptr, &policyGuid, &trustData);
-
-        trustData.dwStateAction = WTD_STATEACTION_CLOSE;
-        ::WinVerifyTrust(nullptr, &policyGuid, &trustData);
-        return verifyResult == ERROR_SUCCESS;
+        // utf8PathText：签名接口要求 UTF-8 路径；统一成反斜杠分隔。
+        const std::string utf8PathText = QDir::toNativeSeparators(filePathText).toStdString();
+        const ks::process::ImageSignatureSummary summary = ks::process::QueryImageSignatureSummary(utf8PathText);
+        if (!summary.evaluated)
+        {
+            return ServiceSignatureState::NotChecked;
+        }
+        if (summary.trusted)
+        {
+            return ServiceSignatureState::Trusted;
+        }
+        // 没有受信任：检测到签名说明签名损坏、证书不受信任或已吊销，否则就是没有签名。
+        return summary.hasSignature ? ServiceSignatureState::Untrusted : ServiceSignatureState::Unsigned;
     }
 
-    // isFileTrustedByWindows 作用：带缓存的签名校验入口。
-    // 入参：filePathText 为 UI 侧持有的文件路径文本。
-    // 返回：Windows 信任该文件时返回 true。
-    // 说明：目录签名（catalog）仍要搜 CatRoot 数据库并对文件做哈希，
+    // queryServiceImageSignature 作用：带缓存的签名校验入口。
+    // 入参：filePathText 为服务程序路径文本。
+    // 返回：签名结论；路径为空、文件不存在或不是普通文件时返回“未检查”。
+    // 说明：目录签名（catalog）要搜 CatRoot 数据库并对文件做哈希，
     //       单个文件典型几十到数百毫秒；这里按“路径 + 最后写入时间 + 大小”
     //       缓存结论，避免同一个 exe 在列表刷新与单条刷新之间被反复验签。
-    bool isFileTrustedByWindows(const QString& filePathText)
+    ServiceSignatureState queryServiceImageSignature(const QString& filePathText)
     {
         const QString normalizedPathText = filePathText.trimmed();
         if (normalizedPathText.isEmpty())
         {
-            return false;
+            return ServiceSignatureState::NotChecked;
         }
 
         const QFileInfo targetFileInfo(normalizedPathText);
         if (!targetFileInfo.exists() || !targetFileInfo.isFile())
         {
-            return false;
+            return ServiceSignatureState::NotChecked;
         }
 
         const QString cacheKeyText = QStringLiteral("%1|%2|%3")
@@ -91,7 +87,7 @@ namespace
 
         {
             QMutexLocker cacheLocker(&signatureCacheMutex());
-            const QHash<QString, bool>::const_iterator cachedIterator =
+            const QHash<QString, ServiceSignatureState>::const_iterator cachedIterator =
                 signatureCacheMap().constFind(cacheKeyText);
             if (cachedIterator != signatureCacheMap().constEnd())
             {
@@ -99,17 +95,19 @@ namespace
             }
         }
 
-        const bool trustedByWindows = verifyFileTrustByWinTrust(normalizedPathText);
+        const ServiceSignatureState signatureState = querySignatureStateByWindows(normalizedPathText);
 
+        // 校验没有结论时不缓存：下一次刷新重新校验，避免一次偶发失败一直显示“无法检查”。
+        if (signatureState != ServiceSignatureState::NotChecked)
         {
             QMutexLocker cacheLocker(&signatureCacheMutex());
             if (signatureCacheMap().size() >= kSignatureCacheEntryLimit)
             {
                 signatureCacheMap().clear();
             }
-            signatureCacheMap().insert(cacheKeyText, trustedByWindows);
+            signatureCacheMap().insert(cacheKeyText, signatureState);
         }
-        return trustedByWindows;
+        return signatureState;
     }
 
     // queryFailureCommandTextByServiceName reads failure-action command via ks::service.
@@ -190,10 +188,68 @@ namespace
         return QDir::toNativeSeparators(rawPathText);
     }
 
-    // evaluateRiskTagList generates UI risk tags from an already-built ServiceEntry.
-    // Input: entry contains normalized path/account/config fields.
-    // Processing: combines file signature, ServiceDll, account, autostart, description and failure command checks.
-    // Return: de-duplicated risk labels for the table and detail panes.
+    // collectServiceEvidence 作用：在后台线程采集判定用的证据，写回服务记录。
+    // - 程序文件：读取配置成功且路径非空时检查文件是否存在，存在则做签名校验（嵌入签名 + 系统签名目录）；
+    // - ServiceDll：共享进程服务配置了 ServiceDll 却找不到文件时记下；
+    // - 失败命令：只对 SCM 可见项查询（注册表独有项可能完全无法 OpenService），保存原文并判断是否可疑；
+    // - 入参 entryOut：已填好来源标志、路径与配置字段的服务记录；先清空旧证据再采集，
+    //   单条刷新与配置写入后的重新读取会对同一记录再次调用；
+    // - 无返回值；调用方式：只在后台线程调用（签名校验与失败命令查询都有 I/O）。
+    void collectServiceEvidence(ServiceDock::ServiceEntry* entryOut)
+    {
+        if (entryOut == nullptr)
+        {
+            return;
+        }
+
+        // 清空上一次的证据，避免沿用旧结论。
+        entryOut->signatureState = ServiceSignatureState::NotChecked;
+        entryOut->imageFileMissing = false;
+        entryOut->serviceDllFileMissing = false;
+        entryOut->failureCommandText.clear();
+        entryOut->suspiciousFailureCommand = false;
+
+        // 程序文件：读不到配置时路径为空，签名保持“未检查”，判定为无法检查。
+        const QString imagePathText = entryOut->imagePathText.trimmed();
+        if (entryOut->configReadOk && !imagePathText.isEmpty())
+        {
+            if (!QFileInfo::exists(imagePathText))
+            {
+                entryOut->imageFileMissing = true;
+            }
+            else
+            {
+                entryOut->signatureState = queryServiceImageSignature(imagePathText);
+            }
+        }
+
+        // ServiceDll：只检查共享进程服务；没有配置 ServiceDll 的情况由风险标签“ServiceDll缺失”说明。
+        const QString serviceDllPathText = entryOut->serviceDllPathText.trimmed();
+        if ((entryOut->serviceTypeValue & SERVICE_WIN32_SHARE_PROCESS) != 0
+            && !serviceDllPathText.isEmpty()
+            && !QFileInfo::exists(serviceDllPathText))
+        {
+            entryOut->serviceDllFileMissing = true;
+        }
+
+        // 失败命令：保存原文供页内说明引用，按关键字判断是否运行脚本或命令行。
+        if (entryOut->scmRecordPresent)
+        {
+            entryOut->failureCommandText = queryFailureCommandTextByServiceName(entryOut->serviceNameText);
+            const QString failureCommandLowerText = entryOut->failureCommandText.toLower();
+            entryOut->suspiciousFailureCommand =
+                failureCommandLowerText.contains(QStringLiteral("powershell"))
+                || failureCommandLowerText.contains(QStringLiteral("cmd.exe"))
+                || failureCommandLowerText.contains(QStringLiteral("wscript"))
+                || failureCommandLowerText.contains(QStringLiteral("cscript"))
+                || failureCommandLowerText.contains(QStringLiteral("rundll32"));
+        }
+    }
+
+    // evaluateRiskTagList 作用：按已采集的证据生成“风险”列标签，不做任何查询。
+    // 入参：entry 已经过 collectServiceEvidence 采集证据，并包含路径、账户与配置字段。
+    // 处理：来源差异、读取配置失败 / 文件不存在 / 签名结论、ServiceDll、账户、自动启动、描述与失败命令。
+    // 返回：去重后的风险标签，供主列表“风险”列与详情页使用。
     QStringList evaluateRiskTagList(const ServiceDock::ServiceEntry& entry)
     {
         QStringList riskTagList;
@@ -212,14 +268,22 @@ namespace
             riskTagList.push_back(QStringLiteral("仅 SCM 存在的异常服务"));
         }
 
-        const QFileInfo imageFileInfo(entry.imagePathText);
-        if (entry.imagePathText.trimmed().isEmpty() || !imageFileInfo.exists())
+        // 程序文件：读不到配置时只写“读取服务配置失败”，不把空路径说成文件不存在或无签名。
+        if (!entry.configReadOk)
+        {
+            riskTagList.push_back(QStringLiteral("读取服务配置失败"));
+        }
+        else if (entry.imagePathText.trimmed().isEmpty() || entry.imageFileMissing)
         {
             riskTagList.push_back(QStringLiteral("文件不存在"));
         }
-        else if (!isFileTrustedByWindows(entry.imagePathText))
+        else if (entry.signatureState == ServiceSignatureState::Unsigned)
         {
             riskTagList.push_back(QStringLiteral("无签名"));
+        }
+        else if (entry.signatureState == ServiceSignatureState::Untrusted)
+        {
+            riskTagList.push_back(QStringLiteral("签名不可信"));
         }
 
         if ((entry.serviceTypeValue & SERVICE_WIN32_SHARE_PROCESS) != 0)
@@ -228,7 +292,7 @@ namespace
             {
                 riskTagList.push_back(QStringLiteral("ServiceDll缺失"));
             }
-            else if (!QFileInfo::exists(entry.serviceDllPathText))
+            else if (entry.serviceDllFileMissing)
             {
                 riskTagList.push_back(QStringLiteral("ServiceDll不存在"));
             }
@@ -264,15 +328,8 @@ namespace
             riskTagList.push_back(QStringLiteral("配置缺失"));
         }
 
-        // 注册表独有项可能完全无法 OpenService；只对 SCM 可见项查询失败动作命令。
-        const QString failureCommandText = entry.scmRecordPresent
-            ? queryFailureCommandTextByServiceName(entry.serviceNameText).toLower()
-            : QString();
-        if (failureCommandText.contains(QStringLiteral("powershell"))
-            || failureCommandText.contains(QStringLiteral("cmd.exe"))
-            || failureCommandText.contains(QStringLiteral("wscript"))
-            || failureCommandText.contains(QStringLiteral("cscript"))
-            || failureCommandText.contains(QStringLiteral("rundll32")))
+        // 失败命令已在 collectServiceEvidence 中查询（只查 SCM 可见项）。
+        if (entry.suspiciousFailureCommand)
         {
             riskTagList.push_back(QStringLiteral("可疑失败命令"));
         }
@@ -312,6 +369,8 @@ namespace
             entryOut->sourceStatusText = QStringLiteral("来源不可用");
         }
 
+        // 先采集判定证据（签名、文件、失败命令），风险标签只按证据生成。
+        collectServiceEvidence(entryOut);
         entryOut->riskTagList = evaluateRiskTagList(*entryOut);
         entryOut->riskSummaryText = entryOut->riskTagList.isEmpty()
             ? QStringLiteral("低")
@@ -371,6 +430,8 @@ namespace
 
             entry.descriptionText = QStringLiteral("读取服务配置失败：%1")
                 .arg(errorText.isEmpty() ? QStringLiteral("未知错误") : errorText);
+            // 读不到配置：路径为空，签名不检查，判定为“无法检查”而不是“文件不存在”。
+            entry.configReadOk = false;
             entry.serviceDllPathText = queryServiceDllPathFromRegistry(entry.serviceNameText);
             *entryOut = std::move(entry);
             return true;

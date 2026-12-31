@@ -4,6 +4,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "DriverDock.Internal.h"
+#include "DriverDock.IntegrityVerdict.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -38,8 +39,10 @@ namespace
         Risk,
         Confidence,
         Detail,
+        Verdict, // 判定列：追加在原有列之后，显示时移到类别右侧（列表骨架见 DriverDock.IntegrityVerdict.cpp）。
         Count
     };
+    static_assert(static_cast<int>(IntegrityColumn::Verdict) == IntegrityVerdictColumn);
 
     int integrityColumnIndex(const IntegrityColumn column)
     {
@@ -63,48 +66,8 @@ namespace
     // 否则新增风险位（IDT 四位、HIDDEN_HOOK 等）没补进这里时，风险单元格会显示为空。
     using ks::ui::integrity::classText;
     using ks::ui::integrity::riskText;
-
-    QString entryStatusText(const std::uint32_t statusValue)
-    {
-        // 输入：单条完整性证据的 entryStatus。
-        // 处理：把常见协议状态映射为人可读文字，未知值保留数字。
-        // 返回：表格摘要使用的短状态。
-        switch (statusValue)
-        {
-        case KSWORD_ARK_DRIVER_INTEGRITY_STATUS_OK: return QStringLiteral("OK");
-        case KSWORD_ARK_DRIVER_INTEGRITY_STATUS_PARTIAL: return QStringLiteral("Partial");
-        case KSWORD_ARK_DRIVER_INTEGRITY_STATUS_NOT_FOUND: return QStringLiteral("NotFound");
-        case KSWORD_ARK_DRIVER_INTEGRITY_STATUS_BUFFER_TOO_SMALL: return QStringLiteral("BufferTooSmall");
-        case KSWORD_ARK_DRIVER_INTEGRITY_STATUS_QUERY_FAILED: return QStringLiteral("QueryFailed");
-        case KSWORD_ARK_DRIVER_INTEGRITY_STATUS_UNAVAILABLE: return QStringLiteral("Unavailable");
-        default: return QStringLiteral("Status(%1)").arg(statusValue);
-        }
-    }
-
-    QString integritySourceText(const std::uint32_t sourceMask)
-    {
-        // 输入：KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_* 位集合。
-        // 处理：转换为来源摘要，帮助阅读最后一列而不是只看十六进制掩码。
-        // 返回：来源文本。
-        if (sourceMask == 0U)
-        {
-            return driverText("driver.integrity.source.none", QStringLiteral("无来源"));
-        }
-
-        QStringList parts;
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_SYSTEM_MODULE) parts << QStringLiteral("SystemModule");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_AUXKLIB) parts << QStringLiteral("AuxKlib");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_PS_LOADED_MODULES) parts << QStringLiteral("PsLoadedModules");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_DRIVER_OBJECT) parts << QStringLiteral("DriverObject");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_DRIVER_SECTION) parts << QStringLiteral("DriverSection");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_SERVICE_REGISTRY) parts << QStringLiteral("ServiceRegistry");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_CPU_REGISTER) parts << QStringLiteral("CPU");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_IDT) parts << QStringLiteral("IDT");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_GDT) parts << QStringLiteral("GDT");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_MSR) parts << QStringLiteral("MSR");
-        if (sourceMask & KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_DYNDATA) parts << QStringLiteral("DynData");
-        return parts.join(QStringLiteral(" | "));
-    }
+    // 证据状态 / 来源 / 摘要文字已移到 DriverDock.CrossViewVerdict.cpp（driver_dock_internal 命名空间），
+    // 完整性表与 Cross-View 表共用一份。
 
     class NumericItem final : public QTableWidgetItem
     {
@@ -146,88 +109,8 @@ namespace
         return item;
     }
 
-    QString tableCellText(QTableWidget* table, const int rowIndex, const int columnIndex)
-    {
-        // 输入：目标表格、行号和列号。
-        // 处理：安全读取单元格文本，空 item 归一化为空字符串。
-        // 返回：可用于 TSV 或详情展示的文本。
-        if (table == nullptr)
-        {
-            return QString();
-        }
-        QTableWidgetItem* item = table->item(rowIndex, columnIndex);
-        return item != nullptr ? item->text() : QString();
-    }
-
-    QString escapeTsvCell(QString value)
-    {
-        // 输入：单元格原始文本。
-        // 处理：把换行和 Tab 规整为空格，避免复制后破坏列结构。
-        // 返回：TSV 安全文本。
-        value.replace(QLatin1Char('\t'), QLatin1Char(' '));
-        value.replace(QLatin1Char('\r'), QLatin1Char(' '));
-        value.replace(QLatin1Char('\n'), QLatin1Char(' '));
-        return value.trimmed();
-    }
-
-    void copyIntegrityTableCurrentRow(QTableWidget* table)
-    {
-        // copyIntegrityTableCurrentRow：
-        // - 输入：完整性证据表；
-        // - 处理：复制当前行 TSV；
-        // - 返回：无，不执行修复、卸载或清理动作。
-        if (table == nullptr || QGuiApplication::clipboard() == nullptr)
-        {
-            return;
-        }
-
-        const int currentRow = table->currentRow();
-        if (currentRow < 0)
-        {
-            return;
-        }
-
-        QStringList cells;
-        for (int columnIndex = 0; columnIndex < table->columnCount(); ++columnIndex)
-        {
-            cells << escapeTsvCell(tableCellText(table, currentRow, columnIndex));
-        }
-        QGuiApplication::clipboard()->setText(cells.join(QLatin1Char('\t')));
-    }
-
-    void installIntegrityTableCopyMenu(QTableWidget* table)
-    {
-        // installIntegrityTableCopyMenu：
-        // - 输入：完整性证据表；
-        // - 处理：安装复制当前行菜单；
-        // - 返回：无，仅做 UI/剪贴板操作。
-        if (table == nullptr)
-        {
-            return;
-        }
-
-        table->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(table, &QTableWidget::customContextMenuRequested, table, [table](const QPoint& localPosition) {
-            const QModelIndex clickedIndex = table->indexAt(localPosition);
-            if (clickedIndex.isValid())
-            {
-                table->setCurrentCell(clickedIndex.row(), clickedIndex.column());
-            }
-
-            QMenu contextMenu(table);
-            contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
-            QAction* copyRowAction = contextMenu.addAction(
-                QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
-                driverText("driver.menu.copy_row", QStringLiteral("复制当前行")));
-            // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
-            ks::ui::SetTableContextActionRole(copyRowAction, ks::ui::TableContextActionRole::CopyRows);
-            copyRowAction->setEnabled(table->currentRow() >= 0);
-            if (contextMenu.exec(table->viewport()->mapToGlobal(localPosition)) == copyRowAction)
-            {
-                copyIntegrityTableCurrentRow(table);
-            }
-        });
-    }
+    // 右键菜单（复制当前行、反汇编此处、在驱动页定位模块）由 DriverIntegrityVerdictPages::installEvidenceMenu
+    // 统一安装，完整性表与 Cross-View 表共用。
 
     QTableWidgetItem* numericItem(const QString& text, const qulonglong value)
     {
@@ -284,48 +167,6 @@ namespace
         text.field(QStringLiteral("CPU"), QStringLiteral("group=%1 cpu=%2 vector=%3").arg(QStringLiteral("%1").arg(row.processorGroup)).arg(QStringLiteral("%1").arg(row.processorNumber)).arg(QStringLiteral("%1").arg(row.vector)));
         text.field(QStringLiteral("Detail"), QStringLiteral("%1").arg(QString::fromStdWString(row.detail)));
         return text;
-    }
-
-    QString integritySummaryText(const ksword::ark::DriverIntegrityEvidenceEntry& row)
-    {
-        // 输入：完整性证据行。
-        // 处理：生成表格末列摘要，避免把 R0 原始 detail 直接塞入表格。
-        // 返回：一行中文说明；完整原始 detail 保留在详情编辑器/弹窗。
-        const QString rawDetailText = QString::fromStdWString(row.detail).trimmed();
-        const QString detailSummaryText = rawDetailText.isEmpty()
-            ? driverText("driver.integrity.detail.no_extra_detail", QStringLiteral("驱动未返回额外说明"))
-            : rawDetailText.left(160);
-        return driverText("driver.integrity.detail.summary", QStringLiteral("%1；状态=%2；来源=%3；%4"))
-            .arg(riskText(row.riskFlags))
-            .arg(entryStatusText(row.entryStatus))
-            .arg(integritySourceText(row.sourceMask))
-            .arg(detailSummaryText);
-    }
-
-    // appendEvidenceRow：
-    // - 输入：证据表和单元格文本；
-    // - 处理：一次性写入一行只读证据；
-    // - 返回：无。
-    void appendEvidenceRow(
-        QTableWidget* table,
-        const int rowIndex,
-        const QString& evidenceText,
-        const QString& objectText,
-        const QString& targetText,
-        const QString& riskText,
-        const QString& confidenceText,
-        const QString& detailTextValue)
-    {
-        if (table == nullptr)
-        {
-            return;
-        }
-        table->setItem(rowIndex, 0, textItem(evidenceText));
-        table->setItem(rowIndex, 1, textItem(objectText));
-        table->setItem(rowIndex, 2, textItem(targetText));
-        table->setItem(rowIndex, 3, textItem(riskText));
-        table->setItem(rowIndex, 4, textItem(confidenceText));
-        table->setItem(rowIndex, 5, textItem(detailTextValue));
     }
 }
 
@@ -385,20 +226,14 @@ void DriverDock::initializeIntegrityTab()
     m_integrityCpuOnlyButton->setToolTip(
         driverText("driver.integrity.form.cpu_only.tooltip", QStringLiteral("仅查询 CPU entry / IDT / MSR 证据")));
 
-    m_integrityRiskOnlyCheck = new QCheckBox(
-        driverText("driver.integrity.form.risk_only", QStringLiteral("仅风险项")),
-        m_integrityPage);
-    m_integrityRiskOnlyCheck->setChecked(false);
-
     m_integrityMaxRowsSpin = new QSpinBox(m_integrityPage);
     m_integrityMaxRowsSpin->setRange(64, static_cast<int>(KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_MAX_ROWS));
     m_integrityMaxRowsSpin->setValue(1024);
     m_integrityMaxRowsSpin->setToolTip(
         driverText("driver.integrity.form.max_rows.tooltip", QStringLiteral("最大返回证据行数")));
 
-    m_integrityStatusLabel = new QLabel(
-        driverText("driver.integrity.status.waiting", QStringLiteral("状态：等待查询")),
-        m_integrityPage);
+    // 提示标签只放草稿与输入提示（已填入目标、基址有误），为空时隐藏；采集状态写在页底摘要行。
+    m_integrityStatusLabel = new QLabel(m_integrityPage);
     m_integrityStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     toolLayout->addWidget(new QLabel(QStringLiteral("DriverObject:"), m_integrityPage));
@@ -407,7 +242,6 @@ void DriverDock::initializeIntegrityTab()
     toolLayout->addWidget(m_integrityFillFromSelectionButton);
     toolLayout->addWidget(m_integrityRefreshButton);
     toolLayout->addWidget(m_integrityCpuOnlyButton);
-    toolLayout->addWidget(m_integrityRiskOnlyCheck);
     toolLayout->addWidget(new QLabel(
         driverText("driver.integrity.form.rows_label", QStringLiteral("行数:")),
         m_integrityPage));
@@ -432,7 +266,6 @@ void DriverDock::initializeIntegrityTab()
     m_integrityTable->verticalHeader()->setVisible(false);
     m_integrityTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_integrityTable->horizontalHeader()->setSectionResizeMode(integrityColumnIndex(IntegrityColumn::Detail), QHeaderView::Stretch);
-    installIntegrityTableCopyMenu(m_integrityTable);
     splitter->addWidget(m_integrityTable);
 
     // 完整性详情区使用项目统一 CodeEditorWidget，方便复制、查找和查看多行 R0 证据。
@@ -445,42 +278,21 @@ void DriverDock::initializeIntegrityTab()
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 
+    // 显式登记分隔器两个直接面板：页面根布局随后会在分隔器下方追加说明条与摘要行。
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
-        m_integrityTable, m_integrityDetailEdit, m_integrityPage);
+        m_integrityTable, m_integrityDetailEdit, m_integrityPage, splitter, m_integrityTable, m_integrityDetailEdit);
 
     addNavigationPage(m_tabWidget,m_integrityPage,"integrity",QIcon(QStringLiteral(":/Icon/process_critical.svg")));
 
-    rebuildModuleCrossViewTable();
-}
-
-void DriverDock::setModuleCrossViewStatus(const QString& text, const bool problem)
-{
-    // 输入：状态文字；problem 为 true 表示输入或查询出了问题，用错误色标出。
-    // 处理：写入模块 Cross-View 页状态栏并记录是否在显示问题；颜色没有变化时不重写样式表。
-    // 返回：无。
-    m_moduleCrossViewStatusHoldsProblem = problem;
-    if (m_moduleCrossViewStatusLabel == nullptr)
-    {
-        return;
-    }
-    m_moduleCrossViewStatusLabel->setText(text);
-
-    // statusStyle：出问题时用错误色加粗，与完整性页查询失败的写法一致；正常状态不带样式。
-    const QString statusStyle = problem
-        ? QStringLiteral("color:%1; font-weight:700;")
-            .arg(KswordTheme::ErrorColor().name(QColor::HexRgb))
-        : QString();
-    if (m_moduleCrossViewStatusLabel->styleSheet() != statusStyle)
-    {
-        m_moduleCrossViewStatusLabel->setStyleSheet(statusStyle);
-    }
+    // 统一列表骨架：判定列、带计数筛选标签、选中说明条、页底摘要行与右键菜单。
+    DriverIntegrityVerdictPages::initializeIntegrityPage(*this);
 }
 
 void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool fromModuleCrossView)
 {
     // 输入：cpuOnly 控制查询范围；fromModuleCrossView 为 true 时读取模块 Cross-View 页自己的输入框，
-    //       输入问题写在该页状态栏；为 false 时读取完整性页输入框。
-    // 处理：后台调用 ArkDriverClient，主线程回填完整性证据；两页共用同一份结果缓存。
+    //       输入问题写在该页提示标签；为 false 时读取完整性页输入框。
+    // 处理：后台调用 ArkDriverClient，主线程回填完整性证据；两页共用同一份结果缓存，采集状态写在两页页底摘要行。
     // 返回：无。
     if (m_integrityQuerying)
     {
@@ -499,19 +311,20 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
     std::uint64_t moduleBase = 0;
     if (!parseAddressText(moduleBaseText, moduleBase))
     {
-        // 基址无法识别时提示写在发起查询的那一页。
+        // 基址无法识别时提示写在发起查询的那一页的提示标签（错误色）。
         if (fromModuleCrossView)
         {
-            setModuleCrossViewStatus(
+            DriverIntegrityVerdictPages::setHint(*this, DriverIntegrityVerdictPage::CrossView,
                 driverText(
                     "driver.cross_view.status.module_base_invalid",
                     QStringLiteral("状态：模块基址无法识别。请填写十六进制地址，例如 FFFFF80012340000。")),
-                true);
+                ks::ui::StatusRole::Error);
         }
-        else if (m_integrityStatusLabel != nullptr)
+        else
         {
-            m_integrityStatusLabel->setText(
-                driverText("driver.integrity.status.module_base_invalid", QStringLiteral("状态：模块基址解析失败")));
+            DriverIntegrityVerdictPages::setHint(*this, DriverIntegrityVerdictPage::Integrity,
+                driverText("driver.integrity.status.module_base_invalid", QStringLiteral("状态：模块基址解析失败")),
+                ks::ui::StatusRole::Error);
         }
         return;
     }
@@ -520,11 +333,11 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
     // 完整性页保持原行为：两项都不填也可以查询（仍会返回 CPU 等证据）。
     if (fromModuleCrossView && driverNameText.isEmpty() && moduleBase == 0U)
     {
-        setModuleCrossViewStatus(
+        DriverIntegrityVerdictPages::setHint(*this, DriverIntegrityVerdictPage::CrossView,
             driverText(
                 "driver.cross_view.status.target_missing",
                 QStringLiteral("状态：还没有要对比的驱动。请填写驱动名或模块基址，或在驱动列表选中一行后点填入按钮。")),
-            true);
+            ks::ui::StatusRole::Warning);
         return;
     }
 
@@ -532,7 +345,7 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
     const unsigned long maxRows = static_cast<unsigned long>(
         m_integrityMaxRowsSpin != nullptr ? m_integrityMaxRowsSpin->value() : 1024);
 
-    // requestTargetText：本次查询目标的显示文字（名称与基址），结果回填后写进状态栏，
+    // requestTargetText：本次查询目标的显示文字（名称与基址），结果回填后写进两页页底摘要行，
     // 说明表格对应哪个驱动；只查 CPU 时没有驱动目标，保持为空。
     QStringList requestTargetParts;
     if (!driverNameText.isEmpty())
@@ -551,19 +364,12 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
     if (m_integrityCpuOnlyButton != nullptr) m_integrityCpuOnlyButton->setEnabled(false);
     // 两页共用一次查询，查询期间 Cross-View 页刷新按钮同样不可用。
     if (m_moduleCrossViewRefreshButton != nullptr) m_moduleCrossViewRefreshButton->setEnabled(false);
-    if (m_integrityStatusLabel != nullptr)
-    {
-        m_integrityStatusLabel->setText(
-            driverText("driver.integrity.status.querying", QStringLiteral("状态：查询中...")));
-    }
-    // Cross-View 表会随本次结果重建，状态栏同步显示查询中。
-    setModuleCrossViewStatus(
-        driverText("driver.integrity.status.querying", QStringLiteral("状态：查询中...")),
-        false);
+    // 两页的旧草稿提示作废并隐藏，页底摘要行同步显示采集中（两表会随本次结果一起重建）。
+    DriverIntegrityVerdictPages::noteQueryStarted(*this);
 
     QPointer<DriverDock> guardThis(this);
     QRunnable* task = QRunnable::create([guardThis, ticket, driverName, moduleBase, maxRows, cpuOnly,
-                                            fromModuleCrossView, requestTargetText]() {
+                                            requestTargetText]() {
         const ksword::ark::DriverClient client;
         ksword::ark::DriverIntegrityResult result = cpuOnly
             ? client.queryKernelCpuIntegrity(
@@ -577,11 +383,11 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
                 maxRows,
                 KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_IDT_VECTORS);
 
-        QMetaObject::invokeMethod(guardThis.data(), [guardThis, ticket, fromModuleCrossView, requestTargetText,
+        QMetaObject::invokeMethod(guardThis.data(), [guardThis, ticket, cpuOnly, requestTargetText,
                                                         result = std::move(result)]() mutable {
             const auto deferredResult =
                 std::make_shared<ksword::ark::DriverIntegrityResult>(std::move(result));
-            const auto commitIntegrity = [guardThis, ticket, fromModuleCrossView, requestTargetText, deferredResult]()
+            const auto commitIntegrity = [guardThis, ticket, cpuOnly, requestTargetText, deferredResult]()
             {
             const ksword::ark::DriverIntegrityResult& result = *deferredResult;
             if (guardThis == nullptr || guardThis->m_integrityQueryTicket != ticket)
@@ -595,86 +401,14 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
 
             guardThis->m_lastDriverIntegrityResult = result;
             guardThis->m_driverIntegrityCache = result.entries;
-            // 记录本次结果对应的目标，Cross-View 状态栏据此写明表格属于哪个驱动；查询失败时没有可用结果。
+            // 记录本次结果对应的目标，两页摘要行据此写明表格属于哪个驱动；查询失败时没有可用结果。
             guardThis->m_driverIntegrityResultTarget = result.io.ok ? requestTargetText : QString();
+            // 采集时间与查询范围在重建前记下；两表重建末尾按它们刷新摘要行（失败、截断、缺偏移都写在那里）。
+            DriverIntegrityVerdictPages::noteQueryFinished(*guardThis, cpuOnly);
             ++guardThis->m_driverIntegrityEvidenceRevision;
             guardThis->rebuildDriverObjectEvidenceViews();
             guardThis->rebuildDriverIntegrityTable();
             guardThis->rebuildModuleCrossViewTable();
-            guardThis->showSelectedDriverIntegrityDetail();
-
-            if (guardThis->m_integrityStatusLabel != nullptr)
-            {
-                if (!result.io.ok)
-                {
-                    guardThis->m_integrityStatusLabel->setText(result.unsupported
-                        ? driverText(
-                            "driver.integrity.status.not_integrated",
-                            QStringLiteral("状态：未集成/驱动过旧，等待 R0 支持"))
-                        : driverText(
-                            "driver.integrity.status.query_failed",
-                            QStringLiteral("状态：查询失败 %1"))
-                            .arg(describeDriverCollection(result.io)));
-                    guardThis->m_integrityStatusLabel->setStyleSheet(
-                        QStringLiteral("color:%1; font-weight:700;")
-                            .arg(KswordTheme::ErrorColor().name(QColor::HexRgb)));
-                }
-                else
-                {
-                    const bool degraded =
-                        (result.statusFlags &
-                            (KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_PARTIAL |
-                                KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_UNSUPPORTED |
-                                KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_TRUNCATED |
-                                KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_PDB_REQUIRED)) != 0U;
-                    if (fromModuleCrossView)
-                    {
-                        // 由 Cross-View 页发起时，完整性页输入框里可能是另一个驱动；
-                        // 状态栏写明表格结果对应的目标，避免把结果当成输入框里那个驱动的。
-                        guardThis->m_integrityStatusLabel->setText(
-                            driverText(
-                                "driver.integrity.status.cross_view_target",
-                                QStringLiteral("状态：%1，结果对应模块 Cross-View 页的目标 %2，返回 %3/%4 条。"))
-                            .arg(degraded ? QStringLiteral("Partial/Degraded") : QStringLiteral("OK"),
-                                requestTargetText,
-                                QString::number(result.entries.size()),
-                                QString::number(result.totalCount)));
-                    }
-                    else
-                    {
-                        guardThis->m_integrityStatusLabel->setText(
-                            driverText(
-                                "driver.integrity.status.summary",
-                                QStringLiteral("状态：%1，返回 %2/%3，CPU %4，模块 %5，FieldFlags=0x%6，StatusFlags=0x%7"))
-                            .arg(degraded ? QStringLiteral("Partial/Degraded") : QStringLiteral("OK"))
-                            .arg(result.entries.size())
-                            .arg(result.totalCount)
-                            .arg(result.cpuCount)
-                            .arg(result.moduleCount)
-                            .arg(result.fieldFlags, 8, 16, QChar('0'))
-                            .arg(result.statusFlags, 8, 16, QChar('0')));
-                    }
-                    guardThis->m_integrityStatusLabel->setStyleSheet(
-                        QStringLiteral("color:%1; font-weight:700;")
-                            .arg((degraded ? KswordTheme::WarningColor() : KswordTheme::SuccessColor())
-                                .name(QColor::HexRgb)));
-                }
-            }
-
-            // 查询失败时 Cross-View 页同样说明原因和下一步，不只留一行“没有证据”的占位。
-            if (!result.io.ok)
-            {
-                guardThis->setModuleCrossViewStatus(
-                    result.unsupported
-                        ? driverText(
-                            "driver.cross_view.status.unsupported",
-                            QStringLiteral("状态：当前 KswordARK 驱动版本不支持这项查询。请更新并重新加载驱动后再刷新。"))
-                        : driverText(
-                            "driver.cross_view.status.query_failed",
-                            QStringLiteral("状态：刷新失败。请确认 KswordARK 驱动已启用，再点刷新重试。原因：%1"))
-                            .arg(describeDriverCollection(result.io)),
-                    true);
-            }
             };
 
             if (guardThis == nullptr || guardThis->m_integrityQueryTicket != ticket)
@@ -698,8 +432,8 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
 
 void DriverDock::rebuildDriverIntegrityTable()
 {
-    // 输入：无，读取 m_driverIntegrityCache 和过滤控件。
-    // 处理：只重绘表格，不访问驱动。
+    // 输入：无，读取 m_driverIntegrityCache 和当前判定筛选标签。
+    // 处理：只重绘表格，不访问驱动；判定、计数、页底摘要、详情与说明条按同一份缓存刷新。
     // 返回：无。
     if (m_integrityTable == nullptr)
     {
@@ -707,11 +441,15 @@ void DriverDock::rebuildDriverIntegrityTable()
     }
 
     ks::ui::DetailLayoutRegistry::prepareDataRebuild(m_integrityDetailEdit);
-    const bool riskOnly = m_integrityRiskOnlyCheck != nullptr && m_integrityRiskOnlyCheck->isChecked();
+    // previousCacheIndex：重建前选中证据的缓存下标；同一份缓存内换筛选或切换语言时选回它。
+    const qint64 previousCacheIndex = DriverIntegrityVerdictPages::captureSelectedCacheIndex(
+        *this, DriverIntegrityVerdictPage::Integrity);
     std::vector<std::size_t> visibleIndexes;
     for (std::size_t index = 0; index < m_driverIntegrityCache.size(); ++index)
     {
-        if (riskOnly && m_driverIntegrityCache[index].riskFlags == 0U)
+        // 判定筛选：不属于当前筛选标签的证据不进表（计数另按全部缓存统计）。
+        if (!DriverIntegrityVerdictPages::entryMatchesFilter(
+            *this, DriverIntegrityVerdictPage::Integrity, m_driverIntegrityCache[index]))
         {
             continue;
         }
@@ -726,7 +464,7 @@ void DriverDock::rebuildDriverIntegrityTable()
         const std::size_t cacheIndex = visibleIndexes[static_cast<std::size_t>(rowIndex)];
         const auto& row = m_driverIntegrityCache[cacheIndex];
         QTableWidgetItem* classItem = textItem(classText(row.evidenceClass));
-        classItem->setData(Qt::UserRole + 1, QVariant::fromValue<qulonglong>(static_cast<qulonglong>(cacheIndex)));
+        classItem->setData(IntegrityCacheIndexRole, QVariant::fromValue<qulonglong>(static_cast<qulonglong>(cacheIndex)));
         m_integrityTable->setItem(rowIndex, integrityColumnIndex(IntegrityColumn::Class), classItem);
         m_integrityTable->setItem(rowIndex, integrityColumnIndex(IntegrityColumn::Object), numericItem(hex64(row.objectAddress), row.objectAddress));
         m_integrityTable->setItem(rowIndex, integrityColumnIndex(IntegrityColumn::Target), numericItem(hex64(row.targetAddress), row.targetAddress));
@@ -738,90 +476,22 @@ void DriverDock::rebuildDriverIntegrityTable()
         m_integrityTable->setItem(rowIndex, integrityColumnIndex(IntegrityColumn::Confidence), numericItem(QString::number(row.confidence), row.confidence));
         m_integrityTable->setItem(rowIndex, integrityColumnIndex(IntegrityColumn::Detail), textItem(integritySummaryText(row)));
 
-        // 整行高亮：带 HIDDEN_HOOK 的行整行标红并在 tooltip 里说明成因；此时排序已关闭，改颜色不会触发重排。
-        ks::ui::integrity::applyRiskRowHighlight(m_integrityTable, rowIndex, row.riskFlags);
+        // 判定列与整行淡底色：只有高危 / 可疑着色，悬停说明沿用风险位解释（带隐藏行为时说明成因）。
+        // 此时排序已关闭，写单元格不会触发重排。
+        DriverIntegrityVerdictPages::applyEvidenceVerdict(m_integrityTable, rowIndex, IntegrityVerdictColumn, row);
     }
-    if (m_integrityTable->rowCount() > 0 && m_integrityTable->currentRow() < 0)
-    {
-        m_integrityTable->setCurrentCell(0, integrityColumnIndex(IntegrityColumn::Class));
-    }
+    // 选回原证据；找不到时选中第一行（与原先“没有当前行就选第一行”一致）。
+    DriverIntegrityVerdictPages::restoreSelectedCacheIndex(
+        *this, DriverIntegrityVerdictPage::Integrity, previousCacheIndex, true);
     m_integrityTable->setSortingEnabled(true);
     ks::ui::RequestTableColumnAutoFit(m_integrityTable);
+
+    // 重建屏蔽了表格信号：详情、计数、摘要与说明条在这里显式刷新一次。
+    showSelectedDriverIntegrityDetail();
+    DriverIntegrityVerdictPages::refreshPageViews(*this, DriverIntegrityVerdictPage::Integrity);
 }
 
-void DriverDock::rebuildModuleCrossViewTable()
-{
-    // 输入：当前完整性缓存。
-    // 处理：从 DriverObject / DriverSection / DeviceChain / Service 等证据中投影可读行。
-    // 返回：无。
-    if (m_moduleCrossViewTable == nullptr)
-    {
-        return;
-    }
-
-    const QSignalBlocker blocker(m_moduleCrossViewTable);
-    m_moduleCrossViewTable->setSortingEnabled(false);
-    m_moduleCrossViewTable->setRowCount(0);
-
-    int visibleRows = 0;
-    for (const auto& row : m_driverIntegrityCache)
-    {
-        if (row.evidenceClass != KSWORD_ARK_DRIVER_INTEGRITY_CLASS_MODULE_VIEW &&
-            row.evidenceClass != KSWORD_ARK_DRIVER_INTEGRITY_CLASS_PS_LOADED_MODULES &&
-            row.evidenceClass != KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DRIVER_OBJECT &&
-            row.evidenceClass != KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DRIVER_SECTION &&
-            row.evidenceClass != KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DEVICE_CHAIN &&
-            row.evidenceClass != KSWORD_ARK_DRIVER_INTEGRITY_CLASS_SERVICE)
-        {
-            continue;
-        }
-
-        const int rowIndex = m_moduleCrossViewTable->rowCount();
-        m_moduleCrossViewTable->insertRow(rowIndex);
-        appendEvidenceRow(
-            m_moduleCrossViewTable,
-            rowIndex,
-            classText(row.evidenceClass),
-            hex64(row.objectAddress),
-            hex64(row.targetAddress),
-            riskText(row.riskFlags),
-            QString::number(row.confidence),
-            integritySummaryText(row));
-        // 交叉视图同样整行高亮；此时排序已关闭，改颜色不会触发重排。
-        ks::ui::integrity::applyRiskRowHighlight(m_moduleCrossViewTable, rowIndex, row.riskFlags);
-        ++visibleRows;
-    }
-
-    if (visibleRows == 0)
-    {
-        m_moduleCrossViewTable->setRowCount(1);
-        appendEvidenceRow(
-            m_moduleCrossViewTable,
-            0,
-            QStringLiteral("ModuleView"),
-            QStringLiteral("Unavailable"),
-            QStringLiteral("-"),
-            driverText("driver.integrity.risk.normal", QStringLiteral("正常")),
-            QStringLiteral("0"),
-            driverText(
-                "driver.integrity.cross_view.empty",
-                QStringLiteral("当前完整性缓存没有可投影的模块交叉视图证据。")));
-    }
-
-    // 有查询目标时写明表格对应哪个驱动；初始化或只查 CPU 时沿用原提示。
-    // crossViewStatusText：重建后写入本页状态栏的文字。
-    const QString crossViewStatusText = m_driverIntegrityResultTarget.isEmpty()
-        ? driverText(
-            "driver.integrity.cross_view.updated",
-            QStringLiteral("状态：模块 Cross-View 已更新，显示 %1 条。"))
-            .arg(m_moduleCrossViewTable->rowCount())
-        : driverText(
-            "driver.integrity.cross_view.updated_target",
-            QStringLiteral("状态：已更新 %1 的模块 Cross-View，显示 %2 条。"))
-            .arg(m_driverIntegrityResultTarget, QString::number(m_moduleCrossViewTable->rowCount()));
-    setModuleCrossViewStatus(crossViewStatusText, false);
-    m_moduleCrossViewTable->setSortingEnabled(true);
-}
+// rebuildModuleCrossViewTable 已移到 DriverDock.CrossViewVerdict.cpp（接入统一列表骨架）。
 
 bool DriverDock::selectedPiDdbEntryIdentity(
     ksword::ark::PiDdbEntry* identity) const
@@ -1085,7 +755,7 @@ void DriverDock::showSelectedDriverIntegrityDetail()
     }
     const QTableWidgetItem* classItem = m_integrityTable->item(currentRow, integrityColumnIndex(IntegrityColumn::Class));
     bool ok = false;
-    const qulonglong cacheIndex = classItem != nullptr ? classItem->data(Qt::UserRole + 1).toULongLong(&ok) : 0ULL;
+    const qulonglong cacheIndex = classItem != nullptr ? classItem->data(IntegrityCacheIndexRole).toULongLong(&ok) : 0ULL;
     if (!ok || cacheIndex >= static_cast<qulonglong>(m_driverIntegrityCache.size()))
     {
         return;
