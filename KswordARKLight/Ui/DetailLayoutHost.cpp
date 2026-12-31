@@ -243,7 +243,7 @@ struct DetailLayoutHost::Impl {
             else if (LOWORD(wp) == kExport) {
                 const auto document = Document(self->editor); // Freeze before the native save-dialog message loop.
                 std::wstring error;
-                const auto result = SaveUtf8TextFileWithDialog(hwnd, L"ActionAnalyze-sample.txt",
+                const auto result = SaveUtf8TextFileWithDialog(hwnd, L"BehaviorAnalysis-sample.txt",
                     Text(L"导出采样详情", L"Export sample details"), L"Text (*.txt)\0*.txt\0All (*.*)\0*.*\0", L"txt", document, &error);
                 if (result == SaveTextFileResult::Failed && ::IsWindow(hwnd)) ::MessageBoxW(hwnd, error.c_str(),
                     Text(L"导出失败", L"Export failed"), MB_OK | MB_ICONERROR);

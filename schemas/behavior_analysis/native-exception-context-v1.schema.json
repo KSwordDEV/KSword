@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-exception-context-v1.schema.json",
+  "title": "KSword native exception context analysis revisions 1, 2 and 3",
+  "$comment": "Optional stackBehavior.exceptionContext. Production strict recomputes derivatives from the enclosing exception, original continuation and validated initial policy snapshot using the saved revision. Revision 3 excludes failed architecture registers and separates successfully read TIB bounds from allocation query failure; revisions 1/2 keep their original interpretation. Embedded predecessor is a historical source claim, not producer authentication or application recovery.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revision", "predecessor", "faultAddress", "accessKind", "ipMatchesExceptionAddress", "faultWithinCommittedStack", "faultWithinAllocationEnvelope", "guardOutsideAllocationEnvelope", "continuationAccepted", "sameThreadAfterAcceptedContinuation", "repeatedSecondChance", "initialDepEnabled", "initialCfgEnabled", "initialShadowStackEnabled", "policyAtException", "applicationRecovered", "protectionFailureAuthenticated"],
+  "properties": {
+    "revision": {"enum": ["1", "2", "3"]},
+    "spWithinAllocationEnvelope": {"$ref": "#/$defs/truth"},
+    "spBelowStackLimit": {"$ref": "#/$defs/truth"},
+    "guardWithinAllocationEnvelope": {"$ref": "#/$defs/truth"},
+    "stackBoundaryAssessment": {"enum": ["unknown", "sp-outside-observed-stack-envelope", "stack-exhaustion-below-commit-limit", "guard-within-observed-stack-envelope", "guard-outside-observed-stack-envelope", "sp-within-envelope-below-commit-limit", "sp-within-committed-stack-range"]},
+    "predecessor": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/predecessor"}]},
+    "faultAddress": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/number"}]},
+    "accessKind": {"enum": ["unknown", "read", "write", "execute"]},
+    "ipMatchesExceptionAddress": {"$ref": "#/$defs/truth"},
+    "faultWithinCommittedStack": {"$ref": "#/$defs/truth"},
+    "faultWithinAllocationEnvelope": {"$ref": "#/$defs/truth"},
+    "guardOutsideAllocationEnvelope": {"$ref": "#/$defs/truth"},
+    "continuationAccepted": {"$ref": "#/$defs/truth"},
+    "sameThreadAfterAcceptedContinuation": {"enum": ["true", "unknown"]},
+    "repeatedSecondChance": {"$ref": "#/$defs/truth"},
+    "initialDepEnabled": {"$ref": "#/$defs/truth"},
+    "initialCfgEnabled": {"$ref": "#/$defs/truth"},
+    "initialShadowStackEnabled": {"$ref": "#/$defs/truth"},
+    "policyAtException": {"const": "unknown"},
+    "applicationRecovered": {"const": "unknown"},
+    "protectionFailureAuthenticated": {"const": "unknown"}
+  },
+  "allOf": [{
+    "if": {"properties": {"revision": {"enum": ["2", "3"]}}},
+    "then": {"required": ["spWithinAllocationEnvelope", "spBelowStackLimit", "guardWithinAllocationEnvelope", "stackBoundaryAssessment"]},
+    "else": {"not": {"anyOf": [{"required": ["spWithinAllocationEnvelope"]}, {"required": ["spBelowStackLimit"]}, {"required": ["guardWithinAllocationEnvelope"]}, {"required": ["stackBoundaryAssessment"]}]}}
+  }],
+  "$defs": {
+    "truth": {"enum": ["true", "false", "unknown"]},
+    "number": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "uuid": {"type": "string", "format": "uuid"},
+    "predecessor": {
+      "type": "object", "additionalProperties": false,
+      "required": ["owner", "event", "processInstanceId", "pid", "tid", "processCreationTime", "threadCreationTime", "recordSequence", "exceptionCode", "exceptionAddress", "firstChance", "disposition", "error", "continued"],
+      "properties": {
+        "owner": {
+          "type": "object", "additionalProperties": false,
+          "required": ["sampleId", "sessionId", "epoch", "backendInstanceId"],
+          "properties": {"sampleId": {"$ref": "#/$defs/uuid"}, "sessionId": {"$ref": "#/$defs/uuid"}, "epoch": {"$ref": "#/$defs/uuid"}, "backendInstanceId": {"$ref": "#/$defs/uuid"}}
+        },
+        "event": {
+          "type": "object", "additionalProperties": false,
+          "required": ["backendInstanceId", "serial"],
+          "properties": {"backendInstanceId": {"$ref": "#/$defs/uuid"}, "serial": {"$ref": "#/$defs/number"}}
+        },
+        "processInstanceId": {"$ref": "#/$defs/uuid"}, "pid": {"$ref": "#/$defs/number"}, "tid": {"$ref": "#/$defs/number"},
+        "processCreationTime": {"$ref": "#/$defs/number"}, "threadCreationTime": {"$ref": "#/$defs/number"},
+        "recordSequence": {"$ref": "#/$defs/number"},
+        "exceptionCode": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/number"}]},
+        "exceptionAddress": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/number"}]},
+        "firstChance": {"type": ["null", "boolean"]},
+        "disposition": {"const": "2147549185"}, "error": {"const": "0"}, "continued": {"const": true}
+      }
+    }
+  }
+}

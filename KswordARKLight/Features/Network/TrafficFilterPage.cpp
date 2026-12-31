@@ -27,7 +27,7 @@ void Apply(Page& page)
     SetWindowTextW(page.status, L"规则已应用。组内不同字段 AND，组间 OR；全部为空或禁用时显示全部。");
 }
 
-// 页根只负责控件与异步回投；采集、ActionAnalyze 与顶层导航均由宿主负责。
+// 页根只负责控件与异步回投；采集、BehaviorAnalysis 与顶层导航均由宿主负责。
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
 {
     auto* page = reinterpret_cast<Page*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)); // 根唯一状态。

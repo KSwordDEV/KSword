@@ -21,7 +21,7 @@
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/CompleteExport.h"
 #include "MonitorNavigationSchema.h"
-#include "../ActionAnalyze/ActionAnalyzeWorkspace.h"
+#include "../BehaviorAnalysis/BehaviorAnalysisWorkspace.h"
 #include "../../../shared/ui/KsPainterChart.h"
 #include <MonitorDock/EtwArchiveCompression.h>
 #include "../UI/VisibleTableWidget.h"
@@ -4928,9 +4928,9 @@ void MonitorDock::triggerDeferredDiscoveryForCurrentTab()
 
     QWidget* currentPage = m_sideTabWidget->currentWidget();
     // 首次真实激活时准备工作台；文件读取仍需用户明确发起。
-    if (currentPage == m_actionAnalyzePage)
+    if (currentPage == m_behaviorAnalysisPage)
     {
-        ensureActionAnalyzeTabInitialized();
+        ensureBehaviorAnalysisTabInitialized();
         return;
     }
     if (currentPage == m_arkRiskCenterPage && m_arkRiskExportOperation) {
@@ -4971,7 +4971,7 @@ QWidget* MonitorDock::monitorNavigationPage(const QString& key) const
     if (key == QStringLiteral("wmi")) return m_wmiPage;
     if (key == QStringLiteral("etw")) return m_etwPage;
     if (key == QStringLiteral("ark-risk")) return m_arkRiskCenterPage;
-    if (key == QLatin1String(ks::monitor::ActionAnalyzeRootId)) return m_actionAnalyzePage;
+    if (key == QLatin1String(ks::monitor::BehaviorAnalysisRootId)) return m_behaviorAnalysisPage;
     return nullptr;
 }
 
@@ -4998,8 +4998,8 @@ ks::ui::PageNavigationCatalog MonitorDock::navigationCatalog(const MonitorDock* 
             }
             else {
                 // 子目录只查询各自父页已创建的真实 Tab；未实例化时保留冷目录。
-                if (page.parentId == QLatin1String(ks::monitor::ActionAnalyzeRootId))
-                    tabs = existing->m_actionAnalyzeWidget ? existing->m_actionAnalyzeWidget->navigationTabs() : nullptr;
+                if (page.parentId == QLatin1String(ks::monitor::BehaviorAnalysisRootId))
+                    tabs = existing->m_behaviorAnalysisWidget ? existing->m_behaviorAnalysisWidget->navigationTabs() : nullptr;
                 else if (existing->m_winApiWidget && page.parentId == QLatin1String("winapi"))
                     tabs = existing->m_winApiWidget->m_resultTabs;
                 for (int index = 0; tabs && index < tabs->count(); ++index)
@@ -5036,8 +5036,8 @@ QWidget* MonitorDock::activateNavigationDescriptor(const QString& id)
     activateMonitorTab(rootId); // Existing user navigation owns the actual lazy factory and discovery.
     if (!*spec->parent) return monitorNavigationPage(rootId);
     // 选择真实子页，行为追踪跳转不触发 WinAPI 工厂。
-    auto* tabs = rootId == QLatin1String(ks::monitor::ActionAnalyzeRootId)
-        ? (m_actionAnalyzeWidget ? m_actionAnalyzeWidget->navigationTabs() : nullptr)
+    auto* tabs = rootId == QLatin1String(ks::monitor::BehaviorAnalysisRootId)
+        ? (m_behaviorAnalysisWidget ? m_behaviorAnalysisWidget->navigationTabs() : nullptr)
         : (m_winApiWidget ? m_winApiWidget->m_resultTabs : nullptr);
     if (!tabs) return nullptr;
     for (int index = 0; index < tabs->count(); ++index)
@@ -5062,10 +5062,10 @@ void MonitorDock::activateMonitorTab(const QString& tabKey)
     }
 
     const QString normalizedKey = tabKey.trimmed().toLower();
-    if (normalizedKey == QLatin1String(ks::monitor::ActionAnalyzeRootId) && m_actionAnalyzePage)
+    if (normalizedKey == QLatin1String(ks::monitor::BehaviorAnalysisRootId) && m_behaviorAnalysisPage)
     {
-        ensureActionAnalyzeTabInitialized();
-        m_sideTabWidget->setCurrentWidget(m_actionAnalyzePage);
+        ensureBehaviorAnalysisTabInitialized();
+        m_sideTabWidget->setCurrentWidget(m_behaviorAnalysisPage);
         return;
     }
     if (normalizedKey == QStringLiteral("kernel-callback")
@@ -5239,10 +5239,10 @@ void MonitorDock::initializeUi()
     initializeArkRiskCenterTab();
 
     // 目录只创建轻量宿主，保持其它监控页的原顺序和默认选择。
-    m_actionAnalyzePage = new QWidget(m_sideTabWidget);
-    m_actionAnalyzePage->setProperty("ksword_page_frame_host", true);
-    ks::monitor::AddMonitorNavigationTab(m_sideTabWidget, m_actionAnalyzePage,
-        QString::fromLatin1(ks::monitor::ActionAnalyzeRootId));
+    m_behaviorAnalysisPage = new QWidget(m_sideTabWidget);
+    m_behaviorAnalysisPage->setProperty("ksword_page_frame_host", true);
+    ks::monitor::AddMonitorNavigationTab(m_sideTabWidget, m_behaviorAnalysisPage,
+        QString::fromLatin1(ks::monitor::BehaviorAnalysisRootId));
 }
 
 void MonitorDock::initializePerformancePanel()

@@ -8,7 +8,7 @@
 
 namespace Ksword::Evidence {
 namespace {
-namespace n = ks::cli::action_analyze::control;
+namespace n = ks::cli::behavior_analysis::control;
 using V = JsonValue;
 V Text(std::string_view value) { return V::makeString(std::string(value)); }
 V Number(std::uint64_t value) { return V::makeU64Text(value, U64Format::Decimal); }

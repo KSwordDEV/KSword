@@ -8,7 +8,7 @@
 #include "hook/HookTargets.h"
 #include "hook/ClipboardGuardCommon.h"
 #include "hook/ClipboardGuardWin32u.h"
-#include "../shared/evidence/ActionAnalyzeEtwProvider.h"
+#include "../shared/evidence/BehaviorAnalysisEtwProvider.h"
 
 #include <evntprov.h>
 
@@ -103,7 +103,7 @@ namespace apimon
                 g_scopeAcknowledged = applied->revision;
         }
 
-        namespace Etw = ks::action_analyze::etw;
+        namespace Etw = ks::behavior_analysis::etw;
 
         // 已连接的监控会话均发布生命周期；显式附加与合作启动使用相同提供程序。
         class SessionEtw final

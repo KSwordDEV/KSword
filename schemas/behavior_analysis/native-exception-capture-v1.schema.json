@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-exception-capture-v1.schema.json",
+  "title": "KSword WOW64 同事件异常采集来源修订 1",
+  "$comment": "作为 native-exception-v1/continuation-v1 的 exception.capture 可选字段。旧档缺字段保持原解释；结构合法不认证生产者。实际 u32 范围、原事件/强线程、IP/SP/首帧及栈界关系由 ProjectNativeException strict decoder 校验。模式未知保留 null；不能由此授予 x86 Into 或保护认证。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revision", "targetMachine", "context", "teb", "modeError"],
+  "properties": {
+    "revision": {"const": "1"},
+    "targetMachine": {"const": "332"},
+    "context": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/context"}]},
+    "teb": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/teb"}]},
+    "modeError": {"$ref": "#/$defs/u32"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"context": {"type": "null"}}},
+      "then": {"properties": {"teb": {"type": "null"}, "modeError": {"not": {"const": "0"}}}},
+      "else": {"properties": {"modeError": {"const": "0"}}}
+    }
+  ],
+  "$defs": {
+    "u32": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,9})$"},
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["machine", "pointerBytes", "source", "modeProof", "gpr", "ip", "flags", "cs", "fs"],
+      "properties": {
+        "machine": {"const": "332"},
+        "pointerBytes": {"const": "4"},
+        "source": {"const": "Wow64GetThreadContext"},
+        "modeProof": {"enum": ["1", "2"]},
+        "gpr": {"type": "array", "minItems": 8, "maxItems": 8, "items": {"$ref": "#/$defs/u32"}},
+        "ip": {"$ref": "#/$defs/u32", "not": {"const": "0"}},
+        "flags": {"$ref": "#/$defs/u32"},
+        "cs": {"$ref": "#/$defs/u32", "not": {"const": "0"}},
+        "fs": {"$ref": "#/$defs/u32", "not": {"const": "0"}}
+      }
+    },
+    "teb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "source"],
+      "properties": {
+        "address": {"$ref": "#/$defs/u32", "not": {"const": "0"}},
+        "source": {"const": "Wow64GetThreadSelectorEntry/SegFs/NT_TIB32"}
+      }
+    }
+  }
+}

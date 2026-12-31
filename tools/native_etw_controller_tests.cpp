@@ -1,15 +1,15 @@
-#include "../KswordCLI/ActionAnalyze/Project/CaptureTargetScope.h" // 范围纯值与原句柄接口；不引入采集来源。
+#include "../KswordCLI/BehaviorAnalysis/Project/CaptureTargetScope.h" // 范围纯值与原句柄接口；不引入采集来源。
 #include "../shared/ApiMonitorInjectionProtocol.h" // 本轮独立分支直接调用正式共享控制读写协议。
 #include "native_etw_controller_fake_api.h"
-#include "action_analyze_validation/native_stack_mitigation_source_closure/process_scoped/fixture.h"
+#include "behavior_analysis_validation/native_stack_mitigation_source_closure/process_scoped/fixture.h"
 #include "../KswordARKLight/Ui/BackgroundWork.h"
 #include "../shared/usermode/backend/monitor/PassiveEtwSource.h"
 #include "../shared/usermode/backend/monitor/EtwRecordReplay.h"
 #include <tdh.h>
 #include <cstring>
-#include "../KswordCLI/ActionAnalyze/Cli/Controller.h"
-#include "../KswordCLI/ActionAnalyze/Project/ProjectApiCheckpoint.h"
-#include "../KswordCLI/ActionAnalyze/Project/ProjectProcessStartCorrelation.h" // 假后端适配直接使用已登记的创建事实接口。
+#include "../KswordCLI/BehaviorAnalysis/Cli/Controller.h"
+#include "../KswordCLI/BehaviorAnalysis/Project/ProjectApiCheckpoint.h"
+#include "../KswordCLI/BehaviorAnalysis/Project/ProjectProcessStartCorrelation.h" // 假后端适配直接使用已登记的创建事实接口。
 #include "captured_process_names_tests.h" // 独立名称纯值用例，不进入原ETW/CLI套件。
 #include "captured_process_names_tests/EtwCapturedProcessNameTests.h" // ETW名称单独入口，不连跑原23项。
 #include "captured_process_names_tests/CreatedImageHandleTests.h" // 自身重复句柄身份保护独立入口。
@@ -20,11 +20,11 @@
 #include "native_etw_controller_validation/KernelAttributionArchiveTests.h"
 #include "native_etw_controller_validation/KernelLifecycleDecodeTests.h"
 #include "native_etw_controller_validation/EtwDrainSchedulingTests.h"
-#include "action_analyze_validation/etw_archive_throughput/EtwArchiveThroughputFixture.h"
-#include "action_analyze_validation/api_caller_anomaly/ApiCallerAnomalyDelta.h"
-#include "action_analyze_validation/etw_append_single_read/EtwAppendSingleReadTests.h"
-#include "action_analyze_validation/archive_sample_read/ArchiveSampleReadTests.h"
-#include "action_analyze_validation/cli_archive_performance/CliArchiveReadReuseTests.h"
+#include "behavior_analysis_validation/etw_archive_throughput/EtwArchiveThroughputFixture.h"
+#include "behavior_analysis_validation/api_caller_anomaly/ApiCallerAnomalyDelta.h"
+#include "behavior_analysis_validation/etw_append_single_read/EtwAppendSingleReadTests.h"
+#include "behavior_analysis_validation/archive_sample_read/ArchiveSampleReadTests.h"
+#include "behavior_analysis_validation/cli_archive_performance/CliArchiveReadReuseTests.h"
 
 #include <array>
 #include <cassert>
@@ -39,14 +39,14 @@
 #error Native ETW regression assertions must be enabled.
 #endif
 
-namespace Ksword::ActionAnalyze {
+namespace Ksword::BehaviorAnalysis {
 // 原控制器假后端不连接驱动；只明确缺失，不虚构创建事实。
 ProcessCreateFactBatch ReadExistingProcessCreateFacts(std::span<const std::uint32_t>) {
     ProcessCreateFactBatch batch; // 明确假后端能力边界。
     batch.unavailable = "driver-not-requested";
     return batch;
 }
-} // namespace Ksword::ActionAnalyze
+} // namespace Ksword::BehaviorAnalysis
 
 namespace {
 constexpr TRACEHANDLE kSessionHandle = 17;
@@ -108,8 +108,8 @@ void WaitConsumer() { Eventually([] { std::lock_guard lock(backend.mutex); retur
 // 由--target-scope-only调用；无外部输入，仅用值快照核对12组范围判据，全部成立返回0。
 int VerifyTargetScopeOnly()
 {
-    using Scope = Ksword::ActionAnalyze::CaptureScopeSnapshot; // 被测纯值快照类型。
-    using Decision = Ksword::ActionAnalyze::CaptureScopeDecision; // 接受、过滤与未知保持独立。
+    using Scope = Ksword::BehaviorAnalysis::CaptureScopeSnapshot; // 被测纯值快照类型。
+    using Decision = Ksword::BehaviorAnalysis::CaptureScopeDecision; // 接受、过滤与未知保持独立。
     using Json = Ksword::Evidence::JsonValue; // 沿现有无损JSON接口构造坏类型。
     constexpr std::uint32_t pid = 4201; // 合成进程编号，不查询真实对象。
     constexpr std::uint32_t tid = 81; // 合成授权线程编号。
@@ -117,9 +117,9 @@ int VerifyTargetScopeOnly()
     constexpr std::uint32_t millisecond = 10000; // 一个整毫秒包含的100ns数量。
 
     // 同一强进程的线程窗口与Process窗口；有效区间覆盖完整毫秒桶。
-    const Ksword::ActionAnalyze::CaptureScopeWindow threadWindow{
+    const Ksword::BehaviorAnalysis::CaptureScopeWindow threadWindow{
         pid, tid, creation, 2000, 30000, 99999, 0, false}; // 含线程创建代次的授权。
-    const Ksword::ActionAnalyze::CaptureScopeWindow processWindow{
+    const Ksword::BehaviorAnalysis::CaptureScopeWindow processWindow{
         pid, 0, creation, 0, 30000, 99999, 0, false}; // 全进程授权不附带线程身份。
     Scope threadOnly; // 后续线程与边界判据使用的基准值。
     threadOnly.revision = 7;
@@ -190,7 +190,7 @@ int VerifyTargetScopeOnly()
 }
 
 void VerifyCliRetirement(const std::filesystem::path& root, std::string_view finishReason = {}) {
-    using namespace ks::cli::action_analyze;
+    using namespace ks::cli::behavior_analysis;
     using V = JsonValue;
     Controller cli(true);
     const auto object = [](JsonObject fields) { return V::makeObject(std::move(fields)); };
@@ -354,8 +354,8 @@ ULONG WINAPI NativeControllerProcessTrace(TRACEHANDLE* handle, ULONG count, LPFI
 
 // 仅构造归档值，经原检查点提交/读回；不启动目标，不调用ETW假后端或旧范围套件。
 static int ProcessExitValuesOnly(const std::filesystem::path& root) {
-    namespace aa = Ksword::ActionAnalyze;
-    namespace ar = ks::cli::action_analyze::archive;
+    namespace aa = Ksword::BehaviorAnalysis;
+    namespace ar = ks::cli::behavior_analysis::archive;
     using V = Ksword::Evidence::JsonValue;
     const auto text = [](std::string value) { return V::makeString(std::move(value)); };
     const auto object = [](Ksword::Evidence::JsonObject fields) { return V::makeObject(std::move(fields)); };

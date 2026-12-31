@@ -191,7 +191,7 @@ int main(){
 }
 '''.replace("HELPERS", helpers).replace("BINDINGS", bindings).replace("LOOKUP", lookup).replace("STARTS", starts).replace("POLICY", policy).replace("RAW_COVERAGE", raw_coverage).replace("RAW_PROGRESS", raw_progress)
 folder = root / 'APIMonitor_x64/x64/Release/RawIdentityValidation'
-executable = root / 'Ksword5.1/x64/Release/ActionAnalyzeRawIdentityValidation.exe'
+executable = root / 'Ksword5.1/x64/Release/BehaviorAnalysisRawIdentityValidation.exe'
 if not options.run_only:
     compiler = shutil.which('cl')
     if not compiler or '/hostx64/x64/' not in Path(compiler).as_posix().lower():

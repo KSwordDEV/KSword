@@ -137,10 +137,10 @@ inline const ApiMonitorClue* ClassifyApiMonitorClue(const ks::winapi_monitor::Ap
     }
     // 分类只需唯一AACB1字段解析器的严格成功判据；History也仅包装同一解析结果及包会话/时间。
     // 直接用头内纯解码，避免Agent的原返回校验经此分类器依赖历史JSON/展示实现；不改变准入语义。
-    // 内部观察不加入系统导出表，也不接受ActionAnalyze.dll别名。
+    // 内部观察不加入系统导出表，也不接受BehaviorAnalysis.dll别名。
     if (ReadApiCallbackEntryFields(packet))
     {
-        static constexpr ApiMonitorClue callback{L"CallbackPreEntry", "callback-entry", C::Thread, false, L"ActionAnalyze"};
+        static constexpr ApiMonitorClue callback{L"CallbackPreEntry", "callback-entry", C::Thread, false, L"BehaviorAnalysis"};
         return &callback;
     }
     if (ReadApiWindowHookFields(packet)) {

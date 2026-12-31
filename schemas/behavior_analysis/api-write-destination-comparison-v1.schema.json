@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/api-write-destination-comparison-v1.schema.json",
+  "title": "API post-write target read versus original held entry read",
+  "$comment": "Derived only from a verified API write/control/native candidate. Equality is a comparison of observed byte prefixes, not input-buffer provenance, continuous mapping/content identity, CPU fetch or instruction completion.",
+  "type": "object", "additionalProperties": false,
+  "required": ["revision", "basis", "status", "write", "request", "source", "entryRead", "actorPid", "writerTid", "actorCreationFileTime", "sessionIdentity", "writeAddress", "completedWriteBytes", "writeReturnQpc", "controlEnterQpc", "machineId", "bootId", "commonClockVerified", "ordered", "eligibleAtEntry", "boundaries", "overlapAddress", "comparedBytes", "matchedBytes", "mismatchedBytes", "fullWriteCovered", "sameContentVersionVerified", "mappingContinuityVerified", "bytesAtCpuFetchVerified", "instructionCompleted", "sourceAuthenticated"],
+  "properties": {
+    "revision": {"const": 1}, "basis": {"const": "api-post-write-target-rpm-vs-held-entry-rpm"},
+    "status": {"enum": ["write-source-missing", "source-mismatch", "legacy-content-missing", "source-identity-changed", "entry-read-missing", "entry-read-unavailable", "common-clock-unverified", "time-unordered", "eligibility-withdrawn", "boundary-unordered", "query-failed", "read-failed", "no-byte-overlap", "mismatch", "match", "partial-match"]},
+    "write": {"$ref": "#/$defs/reference"}, "request": {"$ref": "#/$defs/reference"},
+    "source": {"oneOf": [{"type": "null"}, {"$ref": "api-write-content-v1.schema.json"}]},
+    "entryRead": {"oneOf": [{"type": "null"}, {"$ref": "native-execution-entry-read-v1.schema.json"}]},
+    "actorPid": {"$ref": "#/$defs/optionalPid"}, "writerTid": {"$ref": "#/$defs/optionalPid"},
+    "actorCreationFileTime": {"$ref": "#/$defs/optionalU64"}, "sessionIdentity": {"$ref": "#/$defs/optionalU64"},
+    "writeAddress": {"$ref": "#/$defs/optionalU64"}, "completedWriteBytes": {"$ref": "#/$defs/optionalU64"},
+    "writeReturnQpc": {"$ref": "#/$defs/optionalU64"}, "controlEnterQpc": {"$ref": "#/$defs/optionalU64"},
+    "machineId": {"type": ["string", "null"]}, "bootId": {"type": ["string", "null"]},
+    "commonClockVerified": {"type": "boolean"}, "ordered": {"type": "boolean"}, "eligibleAtEntry": {"type": "boolean"},
+    "boundaries": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+      "required": ["source", "reason", "enterQpc", "returnQpc", "terminalDocument", "strictlyAfterEntry"],
+      "properties": {"source": {"$ref": "#/$defs/reference"}, "reason": {"type": "string"},
+        "enterQpc": {"$ref": "#/$defs/optionalU64"}, "returnQpc": {"$ref": "#/$defs/optionalU64"},
+        "terminalDocument": {"type": ["string", "null"]}, "strictlyAfterEntry": {"type": "boolean"}}}},
+    "overlapAddress": {"$ref": "#/$defs/optionalU64"}, "comparedBytes": {"$ref": "#/$defs/u64"},
+    "matchedBytes": {"$ref": "#/$defs/u64"}, "mismatchedBytes": {"$ref": "#/$defs/u64"},
+    "fullWriteCovered": {"type": "boolean"}, "sameContentVersionVerified": {"const": false},
+    "mappingContinuityVerified": {"const": false}, "bytesAtCpuFetchVerified": {"const": false},
+    "instructionCompleted": {"const": false}, "sourceAuthenticated": {"const": false}
+  },
+  "$defs": {
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "optionalU64": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+    "optionalPid": {"type": ["integer", "null"], "minimum": 0, "maximum": 4294967295},
+    "reference": {"type": "object", "additionalProperties": false,
+      "required": ["projectId", "sampleId", "sourceId", "sourceEpoch", "sourceGroup", "segmentOrdinal", "recordSequence", "sourceSequence"],
+      "properties": {"projectId": {"type": "string"}, "sampleId": {"type": "string"}, "sourceId": {"type": "string"},
+        "sourceEpoch": {"type": "string"}, "sourceGroup": {"type": "string"}, "segmentOrdinal": {"$ref": "#/$defs/optionalU64"},
+        "recordSequence": {"$ref": "#/$defs/optionalU64"}, "sourceSequence": {"$ref": "#/$defs/optionalU64"}}}
+  }
+}

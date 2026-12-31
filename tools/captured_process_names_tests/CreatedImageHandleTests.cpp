@@ -1,5 +1,5 @@
 #include "CreatedImageHandleTests.h"
-#include "../../KswordCLI/ActionAnalyze/Project/CapturedProcessImage.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/CapturedProcessImage.h"
 
 #include <algorithm>
 #include <iterator>
@@ -10,7 +10,7 @@ namespace Ksword::Validation
 {
     namespace
     {
-        namespace capture = Ksword::ActionAnalyze; // 生产句柄身份与已采映像入口。
+        namespace capture = Ksword::BehaviorAnalysis; // 生产句柄身份与已采映像入口。
         namespace evidence = Ksword::Evidence; // 同包APC1尾记的正式编码接口。
         namespace monitor = ks::winapi_monitor; // 固定包结构，不发送至产品或采集通道。
         using OwnedHandle = std::unique_ptr<void, decltype(&::CloseHandle)>; // 仅拥有本用例的真实重复句柄。

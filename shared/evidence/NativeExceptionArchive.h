@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectNativeException.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeException.h"
 #include "NativeStackInstructionArchive.h"
 #include "NativeImageLoadArchive.h"
 #include <winerror.h>
@@ -16,7 +16,7 @@ public:
     // 输入原writer、真实sample及共享游标，逐条核验后推进一次再ACK；失败保留原事务供显式重试。
     // Session提供完整记录读取、轻量coverage及精确ACK；三端wrapper沿模板接线，不另复制待写记录。
     template<class Session>
-    bool Drain(ActionAnalyze::ProjectDocument* project, std::string_view sample,
+    bool Drain(BehaviorAnalysis::ProjectDocument* project, std::string_view sample,
         std::uint64_t& ordinal, std::optional<std::uint64_t>& previous, Session& session,
         bool retry = false, bool retired = false, bool laneBlocked = false)
     {
@@ -29,7 +29,7 @@ public:
         catch (...)
         {
             failed_ = true;
-            result_ = {ActionAnalyze::ProjectError::RecoveryRequired, ERROR_UNHANDLED_EXCEPTION, "nativeExceptionInitializeFailed"};
+            result_ = {BehaviorAnalysis::ProjectError::RecoveryRequired, ERROR_UNHANDLED_EXCEPTION, "nativeExceptionInitializeFailed"};
             return false;
         }
         // 异常准备失败也锁住本lane；普通轮询只更新coverage并返回失败，不让新栈记录越过。
@@ -55,7 +55,7 @@ public:
                 return saved;
             } catch (...) {
                 failed_ = true;
-                result_ = {ActionAnalyze::ProjectError::RecoveryRequired, ERROR_UNHANDLED_EXCEPTION, "nativeImageLoadSourceReadFailed"};
+                result_ = {BehaviorAnalysis::ProjectError::RecoveryRequired, ERROR_UNHANDLED_EXCEPTION, "nativeImageLoadSourceReadFailed"};
                 return false;
             }
         }
@@ -69,12 +69,12 @@ public:
     { return stackInstructions_.LastDelivery(); }
 
 private:
-    using NativeBatch = ks::cli::action_analyze::control::NativeExceptionBatch;
-    using NativeCoverage = ks::cli::action_analyze::control::NativeExceptionCoverageSnapshot; // 不持有记录的真实水位。
-    using NativeOwner = ks::cli::action_analyze::control::OwnerIdentity;
-    using NativeKey = ks::cli::action_analyze::control::NativeExceptionRecordKey;
+    using NativeBatch = ks::cli::behavior_analysis::control::NativeExceptionBatch;
+    using NativeCoverage = ks::cli::behavior_analysis::control::NativeExceptionCoverageSnapshot; // 不持有记录的真实水位。
+    using NativeOwner = ks::cli::behavior_analysis::control::OwnerIdentity;
+    using NativeKey = ks::cli::behavior_analysis::control::NativeExceptionRecordKey;
     // 输入原owner记录/轻量coverage/精确ACK方法，返回本轮无失败；新尾留到下轮，释放另查ReadyToRelease。
-    bool DrainRecords(ActionAnalyze::ProjectDocument* project, std::string_view sample,
+    bool DrainRecords(BehaviorAnalysis::ProjectDocument* project, std::string_view sample,
         std::uint64_t& ordinal, std::optional<std::uint64_t>& previous,
         const std::function<NativeBatch()>& read,
         const std::function<NativeCoverage()>& readCoverage,
@@ -92,12 +92,12 @@ private:
     NativeOwner owner_; // 最近原队列所属完整身份。
     NativeOwner transactionOwner_; // 当前待确认事务冻结的原owner，不能由后次读回替换。
     NativeKey key_; // 当前冻结事务精确ACK键，不与执行事件去重键混用。
-    ks::cli::action_analyze::control::NativeExceptionCoverage coverage_; // 同次原owner累计覆盖。
-    ActionAnalyze::ProjectNativeExceptionAppend transaction_; // 刷盘失败和ACK失败均保留同一事务。
-    ActionAnalyze::Detection::NativeExceptionContextJournal exceptionContext_; // 精确ACK后推进原强线程顺序。
-    ActionAnalyze::ProjectNativeExecutionReceipt receipt_; // 当前或最近成功事务真实坐标。
-    ActionAnalyze::ProjectResult result_; // 归档/ACK独立结果，不覆盖原生clean。
-    std::shared_ptr<const ActionAnalyze::Detection::StackBehaviorRuleDatabase> rules_; // 会话冻结规则库。
+    ks::cli::behavior_analysis::control::NativeExceptionCoverage coverage_; // 同次原owner累计覆盖。
+    BehaviorAnalysis::ProjectNativeExceptionAppend transaction_; // 刷盘失败和ACK失败均保留同一事务。
+    BehaviorAnalysis::Detection::NativeExceptionContextJournal exceptionContext_; // 精确ACK后推进原强线程顺序。
+    BehaviorAnalysis::ProjectNativeExecutionReceipt receipt_; // 当前或最近成功事务真实坐标。
+    BehaviorAnalysis::ProjectResult result_; // 归档/ACK独立结果，不覆盖原生clean。
+    std::shared_ptr<const BehaviorAnalysis::Detection::StackBehaviorRuleDatabase> rules_; // 会话冻结规则库。
     NativeStackInstructionArchive stackInstructions_; // same owner/writer/raw-native cursor
     bool imageLoadConfigured_ = false, imageLoadFinalRead_ = false;
     NativeImageLoadArchive imageLoads_; // final source record shares the same cursor, never an execution event

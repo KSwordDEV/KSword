@@ -156,7 +156,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\WinApiMonitorProtocol.h" />
-    <ClInclude Include="..\shared\evidence\ActionAnalyzeEtwProvider.h" />
+    <ClInclude Include="..\shared\evidence\BehaviorAnalysisEtwProvider.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="hook\HookEngine.h" />
     <ClInclude Include="hook\HookTargets.h" />

@@ -26,15 +26,15 @@ namespace ks::monitor
         bool defaultCurrent;
     };
     // 行为分析及其子页的稳定 ID 同时供真实页签、冷目录与外部导航使用。
-    inline constexpr char ActionAnalyzeRootId[] = "monitor.action_analyze";
-    inline constexpr char ActionAnalyzeOverviewId[] = "monitor.action_analyze.overview";
-    inline constexpr char ActionAnalyzeSamplesId[] = "monitor.action_analyze.samples";
-    inline constexpr char ActionAnalyzeRulesId[] = "monitor.action_analyze.rules";
-    inline constexpr char ActionAnalyzeBreakpointsId[] = "monitor.action_analyze.breakpoints";
-    inline constexpr char ActionAnalyzeDataWatchId[] = "monitor.action_analyze.data_watch";
-    inline constexpr char ActionAnalyzeProcessGroupId[] = "monitor.action_analyze.process_group";
-    inline constexpr char ActionAnalyzeExecutionGroupId[] = "monitor.action_analyze.execution_group";
-    inline constexpr char ActionAnalyzeNetworkTrafficId[] = "monitor.action_analyze.network_traffic"; // 同采样流量参数及只读正文入口。
+    inline constexpr char BehaviorAnalysisRootId[] = "monitor.behavior_analysis";
+    inline constexpr char BehaviorAnalysisOverviewId[] = "monitor.behavior_analysis.overview";
+    inline constexpr char BehaviorAnalysisSamplesId[] = "monitor.behavior_analysis.samples";
+    inline constexpr char BehaviorAnalysisRulesId[] = "monitor.behavior_analysis.rules";
+    inline constexpr char BehaviorAnalysisBreakpointsId[] = "monitor.behavior_analysis.breakpoints";
+    inline constexpr char BehaviorAnalysisDataWatchId[] = "monitor.behavior_analysis.data_watch";
+    inline constexpr char BehaviorAnalysisProcessGroupId[] = "monitor.behavior_analysis.process_group";
+    inline constexpr char BehaviorAnalysisExecutionGroupId[] = "monitor.behavior_analysis.execution_group";
+    inline constexpr char BehaviorAnalysisNetworkTrafficId[] = "monitor.behavior_analysis.network_traffic"; // 同采样流量参数及只读正文入口。
     inline constexpr std::array<MonitorNavigationSpec, 14> MonitorNavigationSpecs{{
         {"process-trace", "", L"进程定向", "monitor.tab.process_trace", ":/Icon/process_main.svg", "process|trace", true},
         {"kernel-callback", "", L"内核回调", "monitor.tab.kernel_callback", ":/Icon/process_threads.svg", "kernelcallback|callback", false},
@@ -45,12 +45,12 @@ namespace ks::monitor
         {"wmi", "", L"WMI", "monitor.tab.wmi", "", "subscription|provider", false},
         {"etw", "", L"ETW监控", "monitor.tab.etw", "", "event|trace|provider", false},
         {"ark-risk", "", L"ARK 风险中心", "monitor.tab.ark_risk_center", ":/Icon/process_critical.svg", "risk|ark-risk-center", false},
-        {ActionAnalyzeRootId, "", L"行为分析", "monitor.tab.action_analyze", ":/Icon/process_details.svg",
-            "actionanalyze|behavior|behaviour|analysis|trace|offline", false},
-        {ActionAnalyzeSamplesId, ActionAnalyzeRootId, L"项目", "monitor.tab.action_analyze.samples", "", "project|sample|archive", true},
-        {ActionAnalyzeOverviewId, ActionAnalyzeRootId, L"行为分析", "monitor.tab.action_analyze.overview", "", "overview|events|evidence|scan|network|traffic|etw|api", false},
-        {ActionAnalyzeBreakpointsId, ActionAnalyzeRootId, L"断点编辑", "monitor.tab.action_analyze.breakpoints", "", "breakpoint|debug|watch|data|write", false},
-        {ActionAnalyzeRulesId, ActionAnalyzeRootId, L"行为规则", "monitor.tab.action_analyze.rules", "", "rule|editor", false}
+        {BehaviorAnalysisRootId, "", L"行为分析", "monitor.tab.behavior_analysis", ":/Icon/process_details.svg",
+            "behavioranalysis|behavior|behaviour|analysis|trace|offline", false},
+        {BehaviorAnalysisSamplesId, BehaviorAnalysisRootId, L"项目", "monitor.tab.behavior_analysis.samples", "", "project|sample|archive", true},
+        {BehaviorAnalysisOverviewId, BehaviorAnalysisRootId, L"行为分析", "monitor.tab.behavior_analysis.overview", "", "overview|events|evidence|scan|network|traffic|etw|api", false},
+        {BehaviorAnalysisBreakpointsId, BehaviorAnalysisRootId, L"断点编辑", "monitor.tab.behavior_analysis.breakpoints", "", "breakpoint|debug|watch|data|write", false},
+        {BehaviorAnalysisRulesId, BehaviorAnalysisRootId, L"行为规则", "monitor.tab.behavior_analysis.rules", "", "rule|editor", false}
     }};
     inline const MonitorNavigationSpec* FindMonitorNavigationSpec(const QString& id)
     {

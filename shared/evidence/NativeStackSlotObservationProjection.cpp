@@ -6,7 +6,7 @@
 
 namespace Ksword::Evidence {
 namespace {
-namespace n = ks::cli::action_analyze::control;
+namespace n = ks::cli::behavior_analysis::control;
 namespace c = NativeStackStringCodec;
 using V = JsonValue;
 V Number(std::uint64_t v) { return V::makeU64Text(v, U64Format::Decimal); }

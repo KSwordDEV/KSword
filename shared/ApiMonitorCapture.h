@@ -318,7 +318,7 @@ struct CaptureRequest {
     std::function<void(const CaptureStartupProgress&)> onStartupProgress;
     // 仅既有R3装载线程成功返回柄时同步通知；返回错误仍完成原装载清理。
     std::function<DWORD(HANDLE, HANDLE)> onAgentLoaderThread;
-    InjectionEndpoint transferHandoff; // Optional ActionAnalyze external owner; separate from child injection.
+    InjectionEndpoint transferHandoff; // Optional BehaviorAnalysis external owner; separate from child injection.
     InjectionEndpoint imageProtectionHandoff; // 已受监控映像的保护同步端点；不授予自动发现或接续资格。
     bool imageProtectionSelfMainOnly = false; // 冻结owner仅接纳自身主映像时，在Agent排除自身其它DLL；远程请求仍由owner核验。
     bool imageProtectionSelfOwnerEnabled = true; // 已知原owner无映像写页责任时关闭自身保护交接；未知和普通Monitor保持原行为。
@@ -328,7 +328,7 @@ struct CaptureRequest {
     // 同一采集线程在首次cleanup前同步调用一次，无参数和返回值；供原控制者撤销放行并清退Held。
     // 回调异常不跳过API停止/卸钩/排空；run返回前解除借用，显式Retry不再调用业务方。
     std::function<void()> onBeforeCleanup;
-    std::shared_ptr<CaptureThreadScope> threadScope; // 可选ActionAnalyze前置范围；空值维持普通API监控原语义。
+    std::shared_ptr<CaptureThreadScope> threadScope; // 可选BehaviorAnalysis前置范围；空值维持普通API监控原语义。
     bool captureCreatedProcessImages = false; // 原来源首次打开时可选申请复制返回句柄的权限；无权限仍保留原只读采集。
     bool retainProcessImageReadAccess = false; // 原根准入可选保留只读VM_READ；失败仍沿原API准入，不在后续按PID另开。
 };

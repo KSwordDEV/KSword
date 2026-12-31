@@ -1,9 +1,9 @@
 #pragma once
 
-#include "../../KswordCLI/ActionAnalyze/Detection/ApiTransferChain.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/ApiTransferChain.h"
 #include "ApiMonitorClue.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/ArchivedEvidenceGraph.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/NativeTransferAssociation.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/ArchivedEvidenceGraph.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/NativeTransferAssociation.h"
 
 #include <algorithm>
 #include <deque>
@@ -24,20 +24,20 @@ namespace Ksword::Evidence {
 
 template<typename Row>
 struct ApiTransferCandidateRows {
-    ActionAnalyze::Detection::ApiTransferLink link; // 共享匹配器返回的来源声明候选。
+    BehaviorAnalysis::Detection::ApiTransferLink link; // 共享匹配器返回的来源声明候选。
     Row write; // 写入包真实坐标及当时读取的只读详情。
     Row threadCreate; // 创建包真实坐标及当时读取的只读详情。
-    ActionAnalyze::Detection::ArchivedGraphRecord requestRecord; // 同一原包解析的匹配输入。
+    BehaviorAnalysis::Detection::ArchivedGraphRecord requestRecord; // 同一原包解析的匹配输入。
     std::string writeSha256; // link.write所属已核验raw前缀摘要，空值表示未知。
     std::string requestSha256; // link.threadCreate所属段的独立摘要，不能借写入或native摘要。
 };
 
 template<typename Row>
 struct ApiApcCandidateRows {
-    ActionAnalyze::Detection::ApiApcTransferLink link; // 只表示写入与队列接受的一致性候选。
+    BehaviorAnalysis::Detection::ApiApcTransferLink link; // 只表示写入与队列接受的一致性候选。
     Row write; // 同一候选的真实写入原行，独立于主表窗口。
     Row queue; // 同一候选的 APC 入队返回原行，不表示投递或执行。
-    ActionAnalyze::Detection::ArchivedGraphRecord requestRecord; // 同一原包解析的匹配输入。
+    BehaviorAnalysis::Detection::ArchivedGraphRecord requestRecord; // 同一原包解析的匹配输入。
     std::string writeSha256; // link.write所属已核验raw前缀摘要，跨段时从原写入缓存继承。
     std::string requestSha256; // link.queue所属已核验raw前缀摘要，空值表示未知。
 };
@@ -45,10 +45,10 @@ struct ApiApcCandidateRows {
 // 上下文来源候选保留真实双方原行，不记录上下文已生效或执行事实。
 template<typename Row>
 struct ApiContextCandidateRows {
-    ActionAnalyze::Detection::ApiContextTransferLink link; // 共享判据返回的请求 IP 区间候选。
+    BehaviorAnalysis::Detection::ApiContextTransferLink link; // 共享判据返回的请求 IP 区间候选。
     Row write; // 当前候选的原始实际写入行。
     Row context; // 当前候选的上下文请求返回行，不是实际执行记录。
-    ActionAnalyze::Detection::ArchivedGraphRecord requestRecord; // 同一原包解析的匹配输入。
+    BehaviorAnalysis::Detection::ArchivedGraphRecord requestRecord; // 同一原包解析的匹配输入。
     std::string writeSha256; // link.write所属已核验raw前缀摘要，不改变核心ref匹配身份。
     std::string requestSha256; // link.context所属已核验raw前缀摘要，空值表示未知。
 };
@@ -56,18 +56,18 @@ struct ApiContextCandidateRows {
 // 无写入前置的API请求保留原行及段摘要；范围与入口均保留完整已接受前缀。
 template<typename Row>
 struct ApiSectionMapCandidateRow {
-    ActionAnalyze::Detection::EvidenceRef evidence; // 实际项目、采样、来源及 raw 坐标。
-    ActionAnalyze::Detection::ArchivedGraphRecord record; // 共用匹配器所需的原请求字段。
+    BehaviorAnalysis::Detection::EvidenceRef evidence; // 实际项目、采样、来源及 raw 坐标。
+    BehaviorAnalysis::Detection::ArchivedGraphRecord record; // 共用匹配器所需的原请求字段。
     Row row; // 同一次归档扫描生成的原行详情。
     std::string sha256; // 整段通过校验后填入的 API 段摘要。
-    std::shared_ptr<const ActionAnalyze::Detection::SectionViewReplayResult> sectionViews; // 同一成功API前缀的节视图回放，不随主表筛选丢失。
+    std::shared_ptr<const BehaviorAnalysis::Detection::SectionViewReplayResult> sectionViews; // 同一成功API前缀的节视图回放，不随主表筛选丢失。
 };
 
 // 输入核验回调内的原包，输出 CLI 匹配器的字段投影；不做任何关系推断。
-inline ActionAnalyze::Detection::ArchivedGraphRecord ApiExecutionRequestRecord(
+inline BehaviorAnalysis::Detection::ArchivedGraphRecord ApiExecutionRequestRecord(
     const ArchivedApiMonitorClue& clue, std::uint64_t segment, std::uint64_t sequence)
 {
-    ActionAnalyze::Detection::ArchivedGraphRecord record; // 原包字段与坐标的只读副本。
+    BehaviorAnalysis::Detection::ArchivedGraphRecord record; // 原包字段与坐标的只读副本。
     record.segmentOrdinal = segment;
     record.recordSequence = sequence;
     record.headerPid = clue.packet.pid;
@@ -127,18 +127,18 @@ inline ActionAnalyze::Detection::ArchivedGraphRecord ApiExecutionRequestRecord(
 }
 
 // 从已核验包生成与 ArchivedEvidenceGraph 相同的来源身份，不生成任何强对象或控制资格。
-inline ActionAnalyze::Detection::EvidenceRef ApiTransferEvidence(
-    const ActionAnalyze::Detection::SampleScope& scope, const ArchivedApiMonitorClue& clue,
+inline BehaviorAnalysis::Detection::EvidenceRef ApiTransferEvidence(
+    const BehaviorAnalysis::Detection::SampleScope& scope, const ArchivedApiMonitorClue& clue,
     std::uint64_t segment, std::uint64_t sequence, const std::string& followEpoch)
 {
-    ActionAnalyze::Detection::EvidenceRef evidence; // 坐标与源流水号分别保存。
+    BehaviorAnalysis::Detection::EvidenceRef evidence; // 坐标与源流水号分别保存。
     const bool imported = followEpoch.empty(); // 独立导入只使用本采样派生的代次。
     evidence.projectId = scope.projectId;
     evidence.sampleId = scope.sampleId;
     evidence.sourceId = (imported ? "api-monitor-import:" : "api-monitor-follow:") +
         std::to_string(clue.packet.sessionIdentity);
     evidence.sourceEpoch = imported ? "api-import:" + scope.sampleId : followEpoch;
-    evidence.raw = ActionAnalyze::Detection::RawLocator{segment, sequence};
+    evidence.raw = BehaviorAnalysis::Detection::RawLocator{segment, sequence};
     evidence.sourceSequence = clue.sourceSequence;
     evidence.sourceGroup = "api-monitor";
     return evidence;
@@ -146,8 +146,8 @@ inline ActionAnalyze::Detection::EvidenceRef ApiTransferEvidence(
 
 // 输入成功读回的段摘要及原引用，仅向同项目/采样/来源代次/段号的旁挂字段赋值。
 // followEpoch为空表示旧导入；不读取文件、不改EvidenceRef，不把当前前缀摘要套给其它来源。
-inline void CommitApiTransferEvidenceSha256(const ActionAnalyze::Detection::SampleScope& scope,
-    const ActionAnalyze::Detection::EvidenceRef& evidence, std::uint64_t ordinal,
+inline void CommitApiTransferEvidenceSha256(const BehaviorAnalysis::Detection::SampleScope& scope,
+    const BehaviorAnalysis::Detection::EvidenceRef& evidence, std::uint64_t ordinal,
     const std::string& sha256, const std::string& followEpoch, std::string& target)
 {
     const auto epoch = followEpoch.empty() ? "api-import:" + scope.sampleId : followEpoch; // 此次核验绑定的原代次。
@@ -163,7 +163,7 @@ inline void CommitApiTransferEvidenceSha256(const ActionAnalyze::Detection::Samp
 // 输入候选容器和同次成功核验的摘要，分别更新双方ref对应字段；也供旧档已发布草稿接线。
 template<class Threads, class Apcs, class Contexts>
 void CommitApiTransferCandidateSegment(Threads& threads, Apcs& apcs, Contexts& contexts,
-    const ActionAnalyze::Detection::SampleScope& scope, std::uint64_t ordinal,
+    const BehaviorAnalysis::Detection::SampleScope& scope, std::uint64_t ordinal,
     const std::string& sha256, const std::string& followEpoch = {})
 {
     for (auto& candidate : threads) // 创建双方可跨段；独立核对每个引用，不从请求摘要推导写入摘要。
@@ -188,7 +188,7 @@ void CommitApiTransferCandidateSegment(Threads& threads, Apcs& apcs, Contexts& c
 template<typename Row>
 class ApiTransferCandidateWindow final {
 public:
-    explicit ApiTransferCandidateWindow(ActionAnalyze::Detection::SampleScope scope)
+    explicit ApiTransferCandidateWindow(BehaviorAnalysis::Detection::SampleScope scope)
         : scope_(std::move(scope)), chain_(scope_), sectionReplay_(scope_)
     {
     }
@@ -209,7 +209,7 @@ public:
             maps_.push_back({evidence, request, row, {}});
             RegisterShaTarget(evidence, ShaField::Map, maps_.size() - 1);
         }
-        if (ActionAnalyze::Detection::ReadNativeExecutionRequest(request))
+        if (BehaviorAnalysis::Detection::ReadNativeExecutionRequest(request))
         {
             // 入口不依赖写入链；高频分配和后续入口均不能淘汰已接受的真实请求。
             RequireAppendCapacity(entries_);
@@ -292,7 +292,7 @@ public:
 
     // 原ReadApiCheckpoint整段成功后传同次终态；失败/取消仅丢本对象草稿，不修改旧成功快照。
     // 沿原连续读链核验，不另开文件；终态缺失/坏历史由Replay明确保持不可用/Unknown。
-    void CommitSectionViews(const ActionAnalyze::ProjectApiCheckpoint& checkpoint, const JsonValue& terminal)
+    void CommitSectionViews(const BehaviorAnalysis::ProjectApiCheckpoint& checkpoint, const JsonValue& terminal)
     {
         chain_.BindCapturedEnvironment(checkpoint.samplingEnvironment ? checkpoint.samplingEnvironment->machineId : std::string{},
             checkpoint.samplingEnvironment ? checkpoint.samplingEnvironment->bootId : std::string{});
@@ -300,11 +300,11 @@ public:
         chain_.ObserveProcessExit(checkpoint.processExit);
         RefreshContent(); // Same segment transaction as source terminal/loss and candidates.
         auto result = sectionReplay_.Finish(checkpoint, terminal); // 本次完整值，先构造再发布不可变前缀。
-        sectionViews_ = std::make_shared<const ActionAnalyze::Detection::SectionViewReplayResult>(std::move(result));
+        sectionViews_ = std::make_shared<const BehaviorAnalysis::Detection::SectionViewReplayResult>(std::move(result));
     }
 
     // 返回同一已提交前缀，供规范sourceDocument消费；无新读取或现场资格。
-    const std::shared_ptr<const ActionAnalyze::Detection::SectionViewReplayResult>& SectionViews() const noexcept
+    const std::shared_ptr<const BehaviorAnalysis::Detection::SectionViewReplayResult>& SectionViews() const noexcept
     {
         return sectionViews_;
     }
@@ -388,19 +388,19 @@ private:
         std::size_t index; // 对应本对象deque下标；绝不保存旧草稿的指针或迭代器。
     };
     struct WriteRow {
-        ActionAnalyze::Detection::EvidenceRef evidence; // 精确的项目、采样、来源和原包坐标。
+        BehaviorAnalysis::Detection::EvidenceRef evidence; // 精确的项目、采样、来源和原包坐标。
         Row row; // 写入详情的独立值副本。
         std::string sha256; // 仅此写入所属已核验raw前缀摘要，不改变核心链内ref。
     };
 
     // 输入已含raw坐标的原引用，输出与链去重完全一致的拥有型窄键。
-    static WriteKey MakeWriteKey(const ActionAnalyze::Detection::EvidenceRef& evidence)
+    static WriteKey MakeWriteKey(const BehaviorAnalysis::Detection::EvidenceRef& evidence)
     {
         return {evidence.sourceId, evidence.sourceEpoch, evidence.raw->segmentOrdinal, evidence.raw->sequence};
     }
 
     // 输入链返回的完整ref和原错误阶段，返回本对象详情；窄键不一致或全ref不等仍抛原错。
-    const WriteRow& FindWriteRow(const ActionAnalyze::Detection::EvidenceRef& evidence, const char* stage) const
+    const WriteRow& FindWriteRow(const BehaviorAnalysis::Detection::EvidenceRef& evidence, const char* stage) const
     {
         if (!evidence.raw)
         {
@@ -416,7 +416,7 @@ private:
     }
 
     // 输入原引用、SHA角色和新元素下标；按原helper的项目/采样/来源条件登记全部归属。
-    void RegisterShaTarget(const ActionAnalyze::Detection::EvidenceRef& evidence, ShaField field, std::size_t index)
+    void RegisterShaTarget(const BehaviorAnalysis::Detection::EvidenceRef& evidence, ShaField field, std::size_t index)
     {
         if (evidence.projectId != scope_.projectId || evidence.sampleId != scope_.sampleId ||
             evidence.sourceGroup != "api-monitor" || !evidence.raw)
@@ -510,10 +510,10 @@ private:
         return outcome == ApiInjectionOutcome::Succeeded || outcome == ApiInjectionOutcome::Partial;
     }
 
-    ActionAnalyze::Detection::SampleScope scope_; // 本次只读采样作用域。
-    ActionAnalyze::Detection::ApiTransferChain chain_; // 与正式CLI共用完整写入历史。
-    ActionAnalyze::Detection::SectionViewContinuityReplay sectionReplay_; // 原逐包回调内观察，随段事务复制/丢弃。
-    std::shared_ptr<const ActionAnalyze::Detection::SectionViewReplayResult> sectionViews_; // 本对象最后成功提交的不可变节视图前缀。
+    BehaviorAnalysis::Detection::SampleScope scope_; // 本次只读采样作用域。
+    BehaviorAnalysis::Detection::ApiTransferChain chain_; // 与正式CLI共用完整写入历史。
+    BehaviorAnalysis::Detection::SectionViewContinuityReplay sectionReplay_; // 原逐包回调内观察，随段事务复制/丢弃。
+    std::shared_ptr<const BehaviorAnalysis::Detection::SectionViewReplayResult> sectionViews_; // 本对象最后成功提交的不可变节视图前缀。
     std::deque<WriteRow> writes_; // 与链状态对应的全部真实写入行。
     std::deque<ApiTransferCandidateRows<Row>> candidates_; // 全部候选双方详情，与主表窗口独立。
     std::uint64_t candidateCount_ = 0; // 连续已核验前缀的候选总数。

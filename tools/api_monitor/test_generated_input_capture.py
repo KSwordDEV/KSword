@@ -146,7 +146,7 @@ source = prefix + calls + 'puts("PASS: generated input/return errors; internal e
 host = os.environ.get('VSCMD_ARG_HOST_ARCH', '').lower()
 architecture = options.architecture
 work = root / 'tools/api_monitor/obj/Release/GeneratedInputCapture' / architecture
-executable = root / 'Ksword5.1/x64/Release' / f'ActionAnalyzeGeneratedInputCapture-{architecture}.exe'
+executable = root / 'Ksword5.1/x64/Release' / f'BehaviorAnalysisGeneratedInputCapture-{architecture}.exe'
 if options.build_only:
     if host != 'x64' or os.environ.get('VSCMD_ARG_TGT_ARCH', '').lower() != architecture:
         raise RuntimeError('Run in the HostX64 VS environment with the selected target architecture')

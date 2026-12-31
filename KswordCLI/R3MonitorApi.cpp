@@ -5,7 +5,7 @@
 #include "ApiMonitorSignatureCatalog.h"
 #include "ApiMonitorFilterImport.h"
 #include "MonitorFilterFile.h"
-#include "ActionAnalyze/Cli/ApiMemoryLifecycleProjection.h"
+#include "BehaviorAnalysis/Cli/ApiMemoryLifecycleProjection.h"
 #include <algorithm>
 #include <filesystem>
 #include <set>
@@ -55,10 +55,10 @@ Json packetJson(const m::ApiMonitorEventPacket& p, const Json& declaration=Json{
         {L"eventKind",Json::number(p.eventKind)},{L"apiId",Json::number(p.apiId)},{L"operationId",Json::count(p.operationId)},
         {L"sessionIdentity",Json::hex(p.sessionIdentity)},{L"definitionSha256",Json::string(sha(p))},
         {L"callStackAvailable",Json::boolean(stackAvailable)},{L"callStack",Json::array(frames)},{L"rawAbi",rawAbi},
-        {L"apiMemoryLifecycle", action_analyze::ApiMemoryLifecycleCliJson(p)}, // 原单包AAIM1详情，不增加采集。
-        {L"apiMemoryRead", action_analyze::ApiMemoryReadCliJson(p)},
-        {L"apiContextRead", action_analyze::ApiContextReadCliJson(p)},
-        {L"apiThreadSuspend", action_analyze::ApiThreadSuspendCliJson(p)},
+        {L"apiMemoryLifecycle", behavior_analysis::ApiMemoryLifecycleCliJson(p)}, // 原单包AAIM1详情，不增加采集。
+        {L"apiMemoryRead", behavior_analysis::ApiMemoryReadCliJson(p)},
+        {L"apiContextRead", behavior_analysis::ApiContextReadCliJson(p)},
+        {L"apiThreadSuspend", behavior_analysis::ApiThreadSuspendCliJson(p)},
         {L"declaration",declaration},{L"declarationCatalogMatchesAgent",catalogMatch}});
 }
 void scalar(const std::wstring& value, bool rawObservation = false) {

@@ -30,7 +30,7 @@
     <ClInclude Include="..\shared\WinApiMonitorProtocol.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="..\shared\evidence\ActionAnalyzeEtwProvider.h">
+    <ClInclude Include="..\shared\evidence\BehaviorAnalysisEtwProvider.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="framework.h">

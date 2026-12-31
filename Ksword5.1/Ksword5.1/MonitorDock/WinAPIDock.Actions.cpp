@@ -1359,7 +1359,7 @@ std::map<std::wstring, std::wstring> WinAPIDock::rawCaptureOptions() const
 
 std::map<std::wstring, std::wstring> WinAPIDock::freezeRawCaptureOptions()
 {
-    // ActionAnalyze在GUI线程构造owner时调用；优先冻结活控件，保存失败也不把本轮选择退回旧磁盘值。
+    // BehaviorAnalysis在GUI线程构造owner时调用；优先冻结活控件，保存失败也不把本轮选择退回旧磁盘值。
     Q_ASSERT(qApp && QThread::currentThread() == qApp->thread());
     if (rawCaptureSettingsOwner)
     {
@@ -1430,7 +1430,7 @@ QString WinAPIDock::freezeSessionOptions() const
     outputStream << "enable_clipboard=" << ((m_hookClipboardCheck != nullptr && m_hookClipboardCheck->isChecked()) ? 1 : 0) << '\n';
     outputStream << "auto_inject_child=" << ((m_autoInjectChildCheck != nullptr && m_autoInjectChildCheck->isChecked()) ? 1 : 0) << '\n';
     outputStream << "capture_call_stack=" << ((m_captureCallStackCheck != nullptr && m_captureCallStackCheck->isChecked()) ? 1 : 0) << '\n';
-    for (const auto& [key, value] : rawCaptureOptions()) // 普通监控与ActionAnalyze共用四项控件冻结及列表规范化入口。
+    for (const auto& [key, value] : rawCaptureOptions()) // 普通监控与BehaviorAnalysis共用四项控件冻结及列表规范化入口。
     {
         outputStream << QString::fromStdWString(key) << '=' << QString::fromStdWString(value) << '\n';
     }

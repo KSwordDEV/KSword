@@ -3,11 +3,11 @@
 #include "ApiTransferCandidateWindow.h"
 #include "ApiProcessCreateFields.h"
 #include "ApiSectionMapProjection.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/NativeTransferAssociation.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/NativeSectionMapAssociation.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/NativeImageWriteExecutionAssociation.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/NativeExecutionEntryRead.h"
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectNativeException.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/NativeTransferAssociation.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/NativeSectionMapAssociation.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/NativeImageWriteExecutionAssociation.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/NativeExecutionEntryRead.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeException.h"
 
 #include <functional>
 #include <deque>
@@ -19,8 +19,8 @@
 #include <stdexcept>
 #include <tuple>
 
-namespace Ksword::ActionAnalyze::Detection { struct StackBehaviorRuleDatabase; }
-namespace Ksword::ActionAnalyze { struct NativeStorePropagationHistory; }
+namespace Ksword::BehaviorAnalysis::Detection { struct StackBehaviorRuleDatabase; }
+namespace Ksword::BehaviorAnalysis { struct NativeStorePropagationHistory; }
 
 namespace Ksword::Evidence {
 
@@ -50,7 +50,7 @@ private:
 };
 
 // 共享投影复用格式模块的精确分型，不维护第二份协议种类或正文验证。
-using ActionAnalyze::IsNativeExceptionDocument;
+using BehaviorAnalysis::IsNativeExceptionDocument;
 
 // 输入格式模块已核验的异常正文，投影原栈预算/可信前缀/停止诊断及行为质量和上下文边界；
 // 原来源字段缺失时保持缺失，不重算原行为分析或规则，不复制帧/规则/证明数组，不补执行字段。
@@ -60,9 +60,9 @@ JsonValue NativeExceptionHistorySummary(const JsonValue& document);
 // 状态独立于 API 主读回执；完整空链、坏链和窗口限额不会互相冒充。
 struct NativeExecutionHistory {
     NativeHistoryState state = NativeHistoryState::NotRequested; // 本次原生链读取状态。
-    ActionAnalyze::ProjectResult problem; // 失败的精确项目错误与阶段。
+    BehaviorAnalysis::ProjectResult problem; // 失败的精确项目错误与阶段。
     std::uint64_t failedOrdinal = 0; // 坏段或首个超预算段。
-    std::vector<ActionAnalyze::ArchivedNativeExecution> records; // 从首段验证链后保留的本页原文，真实起点为firstOrdinal。
+    std::vector<BehaviorAnalysis::ArchivedNativeExecution> records; // 从首段验证链后保留的本页原文，真实起点为firstOrdinal。
     std::vector<JsonValue> stackReplay; // 与records同序的有序栈核对结果；非stack为空，原文不改写。
     JsonValue stackReplayProblem; // 首个Rejected独立保存，即使整页草稿已丢弃仍能诊断原因。
     std::uint64_t firstOrdinal = 1; // 本页首条原始段号，不由保留窗口索引冒充。
@@ -71,52 +71,52 @@ struct NativeExecutionHistory {
     std::uint64_t reusedRecords = 0; // 同一封段pin下复用的成功前缀；显式全读恒为0。
     std::uint64_t nextAfter = 0; // 本页最后已核验段，供下一页显式续读。
     bool hasMore = false; // 目录内仍有后续段，与采集丢失或UI显示裁剪无关。
-    std::shared_ptr<const ActionAnalyze::NativeStorePropagationHistory> storePropagationHistory; // 同次strict循环成功发布的完整分析前缀。
-    ActionAnalyze::Detection::NativeImageWriteAssociationSnapshot imageWriteAssociationHistory; // 同一成功前缀的映像写后入口关联，不授映射连续性或内容版本。
-    std::shared_ptr<const ActionAnalyze::Detection::NativeDestinationEntryHistory::State> destinationEntryHistory; // 原store与真实入口RPM的同循环比较快照。
+    std::shared_ptr<const BehaviorAnalysis::NativeStorePropagationHistory> storePropagationHistory; // 同次strict循环成功发布的完整分析前缀。
+    BehaviorAnalysis::Detection::NativeImageWriteAssociationSnapshot imageWriteAssociationHistory; // 同一成功前缀的映像写后入口关联，不授映射连续性或内容版本。
+    std::shared_ptr<const BehaviorAnalysis::Detection::NativeDestinationEntryHistory::State> destinationEntryHistory; // 原store与真实入口RPM的同循环比较快照。
 };
 
 // 将同轮成功快照的真实段分析接入原来源文档；不读取文件，也不重算历史。
 JsonValue WithNativeStorePropagationHistory(const JsonValue& source,
-    const std::shared_ptr<const ActionAnalyze::NativeStorePropagationHistory>& history, std::uint64_t ordinal);
+    const std::shared_ptr<const BehaviorAnalysis::NativeStorePropagationHistory>& history, std::uint64_t ordinal);
 
 // 在已有后台项目任务中调用；只读同采样 raw-native，逐段传递前一序号。
-NativeExecutionHistory ReadNativeExecutionHistory(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory ReadNativeExecutionHistory(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, const std::function<bool()>& canceled = {});
 
 // 回调只借用当前已核验段及真实段号；需要详情的消费者自行保留同一不可变sourceDocument。
-using NativeExecutionHistoryVisitor = std::function<void(const ActionAnalyze::ArchivedNativeExecution&, std::uint64_t)>;
+using NativeExecutionHistoryVisitor = std::function<void(const BehaviorAnalysis::ArchivedNativeExecution&, std::uint64_t)>;
 
 // 从首段验证链到after，再保留下一页；不接受未经核验的外来sequence作为链锚点。
 // 可选currentRules只重算请求页中Verified的栈段；原文和原规则结果保持不变。
 // verifiedPrefix 仅借用页前已验证段，供本次查询维护跨页状态。失败时丢弃状态。
 // pagePrefix 仅供本次查询随后按需续验全档。只保留有界前缀及其只读句柄，无法固定时仍按原路径读页。
 inline constexpr std::uint64_t NativePagePrefixLimit = 128;
-NativeExecutionHistory ReadNativeExecutionHistoryPage(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory ReadNativeExecutionHistoryPage(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, std::uint64_t after, std::uint64_t limit,
     const std::function<bool()>& canceled = {},
-    const ActionAnalyze::Detection::StackBehaviorRuleDatabase* currentRules = nullptr,
+    const BehaviorAnalysis::Detection::StackBehaviorRuleDatabase* currentRules = nullptr,
     const NativeExecutionHistoryVisitor& verifiedPrefix = {}, NativeExecutionHistoryCursor* pagePrefix = nullptr);
 
 // 流式桌面适配沿同一次核验循环接收栈可信状态，不另扫前缀、不重读JSON或散列。
 using NativeExecutionProjectedVisitor = std::function<void(
-    const ActionAnalyze::ArchivedNativeExecution&, std::uint64_t, const JsonValue&)>;
-NativeExecutionHistory VisitNativeExecutionHistoryProjected(const ActionAnalyze::ProjectDocument& project,
+    const BehaviorAnalysis::ArchivedNativeExecution&, std::uint64_t, const JsonValue&)>;
+NativeExecutionHistory VisitNativeExecutionHistoryProjected(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, const NativeExecutionProjectedVisitor& visitor,
     const std::function<bool()>& canceled = {}, NativeExecutionHistoryCursor* callerOwned = nullptr);
 
 // 从首段完整核验目录快照内的链，逐段同步消费；返回状态/水位，records始终为空。
 // 回调结果在返回Complete前仅为草稿；失败或取消必须丢弃，不发布已经消费的部分链。
 // 传入同次 pagePrefix 时，仅回调已固定前缀之后的段。目录或采样不符时仍从首段开始，reusedRecords 为零。
-NativeExecutionHistory VisitNativeExecutionHistory(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory VisitNativeExecutionHistory(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, const NativeExecutionHistoryVisitor& visitor,
     const std::function<bool()>& canceled = {}, NativeExecutionHistoryCursor* pagePrefix = nullptr);
 
 // 两端共用同一份规范来源文档，native包含完整原文；API双方摘要各属原ref，空值输出null。
-JsonValue NativeExecutionSourceDocument(int kind, const ActionAnalyze::Detection::EvidenceRef* write,
-    const ActionAnalyze::Detection::EvidenceRef& request,
-    const ActionAnalyze::ArchivedNativeExecution& execution, std::uint64_t ordinal,
-    const ActionAnalyze::Detection::ArchivedGraphRecord& requestRecord, std::optional<std::uint64_t> writeOffset,
+JsonValue NativeExecutionSourceDocument(int kind, const BehaviorAnalysis::Detection::EvidenceRef* write,
+    const BehaviorAnalysis::Detection::EvidenceRef& request,
+    const BehaviorAnalysis::ArchivedNativeExecution& execution, std::uint64_t ordinal,
+    const BehaviorAnalysis::Detection::ArchivedGraphRecord& requestRecord, std::optional<std::uint64_t> writeOffset,
     std::string_view mappingSha256 = {}, std::string_view writeSha256 = {}, std::string_view requestSha256 = {},
     std::optional<std::pair<std::uint64_t, std::uint64_t>> writtenRange = {});
 
@@ -131,7 +131,7 @@ struct NativeExecutionHistoryEntry {
 
 // 输入已核验的段及真实段号，输出独立历史来源；不创建API关联或活控制令牌。
 NativeExecutionHistoryEntry NativeExecutionHistorySource(
-    const ActionAnalyze::ArchivedNativeExecution& execution, std::uint64_t ordinal,
+    const BehaviorAnalysis::ArchivedNativeExecution& execution, std::uint64_t ordinal,
     const JsonValue& stackReplay = {});
 
 // 归档到下一次显式执行的纯参数草稿；没有owner、事件票据或现场内存资格。
@@ -170,14 +170,14 @@ struct ApiNativeExecutionCandidate {
     std::uint64_t nativeRecordOffset = 0; // 原生记录头在已核验段中的真实偏移。
     std::string nativeSha256; // 同坐标文件替换后不能静默继承旧选择。
     JsonValue sourceDocument; // 两端选择详情唯一规范源，保留原始声明和所有边界。
-    std::optional<ActionAnalyze::Detection::EvidenceRef> sectionMapping; // 节历史迟到时只刷新该原map详情，不重读native。
-    std::optional<ActionAnalyze::Detection::EvidenceRef> contentWrite, contentRequest;
+    std::optional<BehaviorAnalysis::Detection::EvidenceRef> sectionMapping; // 节历史迟到时只刷新该原map详情，不重读native。
+    std::optional<BehaviorAnalysis::Detection::EvidenceRef> contentWrite, contentRequest;
 };
 
 template<typename Row>
 struct ApiNativeExecutionProjection {
     NativeHistoryState state = NativeHistoryState::NotRequested; // 原生读取结果，独立于候选数量。
-    ActionAnalyze::ProjectResult problem; // 本次失败原因，不掩盖 API 已成功读取的前缀。
+    BehaviorAnalysis::ProjectResult problem; // 本次失败原因，不掩盖 API 已成功读取的前缀。
     JsonValue stackReplayProblem; // 拒绝的派生保留明确Rejected状态；不作为候选或肯定分析发布。
     std::uint64_t failedOrdinal = 0; // 坏段或限额位置。
     std::uint64_t verifiedNativeCount = 0; // 实际通过核验的原生记录总数。
@@ -192,14 +192,14 @@ template<typename Row>
 struct ApiNativeExecutionReadCursor {
     struct Input {
         int kind = 0; // 候选类型防同一请求在不同关联分支间误复用。
-        ActionAnalyze::Detection::EvidenceRef write, request; // 原包双方的完整来源坐标。
+        BehaviorAnalysis::Detection::EvidenceRef write, request; // 原包双方的完整来源坐标。
         std::string writeSha256, requestSha256; // 各属原包的已核验摘要。
-        std::optional<ActionAnalyze::Detection::ApiWriteContentLineage> content; // Later boundaries invalidate cached future comparisons.
+        std::optional<BehaviorAnalysis::Detection::ApiWriteContentLineage> content; // Later boundaries invalidate cached future comparisons.
         bool operator==(const Input&) const = default;
     };
     NativeExecutionHistoryCursor history; // 成功前缀的Replay与封段pin。
     std::vector<Input> inputs; // 与当前有界API候选严格同序。
-    std::vector<std::shared_ptr<const ActionAnalyze::Detection::SectionViewReplayResult>> sectionViewHistories; // 与maps同序的不可变成功前缀，独立于native链身份。
+    std::vector<std::shared_ptr<const BehaviorAnalysis::Detection::SectionViewReplayResult>> sectionViewHistories; // 与maps同序的不可变成功前缀，独立于native链身份。
     std::string projectId, sampleId, machineId, bootId; // 匹配器使用的完整采样范围。
     ApiNativeExecutionProjection<Row> projection; // 最近成功的原展示投影。
 };
@@ -208,23 +208,23 @@ struct ApiNativeExecutionReadCursor {
 // 旧整批接口与流式读端共用此单段消费方法，不改变关联、详情或复制导出的规范来源。
 template<typename Row>
 void AppendApiNativeExecutionProjection(
-    const ActionAnalyze::Detection::SampleScope& scope,
-    const ActionAnalyze::ArchivedNativeExecution& native, std::uint64_t ordinal,
+    const BehaviorAnalysis::Detection::SampleScope& scope,
+    const BehaviorAnalysis::ArchivedNativeExecution& native, std::uint64_t ordinal,
     ApiNativeExecutionProjection<Row>& result,
     const std::vector<ApiTransferCandidateRows<Row>>& threads,
     const std::vector<ApiApcCandidateRows<Row>>& apcs,
     const std::vector<ApiContextCandidateRows<Row>>& contexts,
     const std::vector<ApiSectionMapCandidateRow<Row>>& maps,
-    std::vector<ActionAnalyze::Detection::EvidenceRef>& matchedRequests,
+    std::vector<BehaviorAnalysis::Detection::EvidenceRef>& matchedRequests,
     const JsonValue& stackReplay = {})
 {
-    namespace detection = ActionAnalyze::Detection;
+    namespace detection = BehaviorAnalysis::Detection;
     matchedRequests.clear(); // 当前事件去重集合；复用本轮容量，不让旧事件阻止当前关联或逐段重新分配。
     // 每个候选保存类型、双方原坐标和独立原生坐标；绝不建立跨来源 QPC 排序。
     const auto append = [&](int kind, const Row* write, const Row& request,
         const detection::EvidenceRef* writeRef, const detection::EvidenceRef& requestRef,
         const detection::ArchivedGraphRecord& requestRecord,
-        const ActionAnalyze::ArchivedNativeExecution& execution, std::uint64_t sourceOrdinal,
+        const BehaviorAnalysis::ArchivedNativeExecution& execution, std::uint64_t sourceOrdinal,
         std::string_view mappingSha256 = {}, std::string_view writeSha256 = {}, std::string_view requestSha256 = {},
         std::shared_ptr<const detection::SectionViewReplayResult> sectionViews = {},
         std::optional<std::pair<std::uint64_t, std::uint64_t>> writtenRange = {},
@@ -270,7 +270,7 @@ void AppendApiNativeExecutionProjection(
         result.observations.pop_front();
     }
     result.observations.push_back(NativeExecutionHistorySource(native, ordinal, stackReplay));
-    if (IsNativeExceptionDocument(native.document) || !ActionAnalyze::IsNativeExecutionDocument(native.document))
+    if (IsNativeExceptionDocument(native.document) || !BehaviorAnalysis::IsNativeExecutionDocument(native.document))
     {
         return; // 异常/继续回执及页写只进历史，不生成任何执行关联。
     }
@@ -328,7 +328,7 @@ void AppendApiNativeExecutionProjection(
 // 兼容已有整批/分页调用：保留历史真实页起点，逐段消费规则与流式入口完全一致。
 template<typename Row>
 ApiNativeExecutionProjection<Row> ProjectApiNativeExecution(
-    const ActionAnalyze::Detection::SampleScope& scope, const NativeExecutionHistory& history,
+    const BehaviorAnalysis::Detection::SampleScope& scope, const NativeExecutionHistory& history,
     const std::vector<ApiTransferCandidateRows<Row>>& threads,
     const std::vector<ApiApcCandidateRows<Row>>& apcs,
     const std::vector<ApiContextCandidateRows<Row>>& contexts,
@@ -346,7 +346,7 @@ ApiNativeExecutionProjection<Row> ProjectApiNativeExecution(
     {
         return result;
     }
-    std::vector<ActionAnalyze::Detection::EvidenceRef> matchedRequests; // 单次投影复用的当前事件去重容器，不保存历史正文。
+    std::vector<BehaviorAnalysis::Detection::EvidenceRef> matchedRequests; // 单次投影复用的当前事件去重容器，不保存历史正文。
     for (std::size_t index = 0; index < history.records.size(); ++index)
     {
         if (canceled && canceled())
@@ -366,18 +366,18 @@ ApiNativeExecutionProjection<Row> ProjectApiNativeExecution(
     {
         entry.sourceDocument = WithNativeStorePropagationHistory(
             entry.sourceDocument, history.storePropagationHistory, entry.nativeOrdinal);
-        entry.sourceDocument = ActionAnalyze::Detection::WithNativeImageWriteExecutionAssociation(
+        entry.sourceDocument = BehaviorAnalysis::Detection::WithNativeImageWriteExecutionAssociation(
             entry.sourceDocument, history.imageWriteAssociationHistory, entry.nativeOrdinal);
-        entry.sourceDocument = ActionAnalyze::Detection::NativeDestinationEntryHistory::WithComparison(
+        entry.sourceDocument = BehaviorAnalysis::Detection::NativeDestinationEntryHistory::WithComparison(
             entry.sourceDocument, history.destinationEntryHistory, entry.nativeOrdinal);
     }
     for (auto& entry : result.candidates)
     {
         entry.sourceDocument = WithNativeStorePropagationHistory(
             entry.sourceDocument, history.storePropagationHistory, entry.nativeOrdinal);
-        entry.sourceDocument = ActionAnalyze::Detection::WithNativeImageWriteExecutionAssociation(
+        entry.sourceDocument = BehaviorAnalysis::Detection::WithNativeImageWriteExecutionAssociation(
             entry.sourceDocument, history.imageWriteAssociationHistory, entry.nativeOrdinal);
-        entry.sourceDocument = ActionAnalyze::Detection::NativeDestinationEntryHistory::WithComparison(
+        entry.sourceDocument = BehaviorAnalysis::Detection::NativeDestinationEntryHistory::WithComparison(
             entry.sourceDocument, history.destinationEntryHistory, entry.nativeOrdinal);
     }
     if (canceled && canceled())
@@ -394,7 +394,7 @@ ApiNativeExecutionProjection<Row> ProjectApiNativeExecution(
 // 保留原512展示窗口；失败/取消丢弃本轮投影，caller旧成功状态不推进。
 template<typename Row>
 ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
-    const ActionAnalyze::ProjectDocument& project, const ActionAnalyze::Detection::SampleScope& scope,
+    const BehaviorAnalysis::ProjectDocument& project, const BehaviorAnalysis::Detection::SampleScope& scope,
     const std::vector<ApiTransferCandidateRows<Row>>& threads,
     const std::vector<ApiApcCandidateRows<Row>>& apcs,
     const std::vector<ApiContextCandidateRows<Row>>& contexts,
@@ -440,7 +440,7 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
         {
             staged = *callerOwned;
         }
-        std::vector<std::shared_ptr<const ActionAnalyze::Detection::SectionViewReplayResult>> sectionViews;
+        std::vector<std::shared_ptr<const BehaviorAnalysis::Detection::SectionViewReplayResult>> sectionViews;
         sectionViews.reserve(maps.size()); // 保留原map顺序，与完整输入身份一起判断同一成功前缀。
         for (const auto& mapping : maps)
             sectionViews.push_back(mapping.sectionViews);
@@ -454,9 +454,9 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
     }
     auto result = std::move(staged.projection); // 工作副本已独占展示叶，不再复制完整详情文档；失败仍不提交caller。
     result.evictedMaps = evictedMaps;
-    std::vector<ActionAnalyze::Detection::EvidenceRef> matchedRequests; // 各段轮流使用当前事件去重容量，不累计原生文档。
+    std::vector<BehaviorAnalysis::Detection::EvidenceRef> matchedRequests; // 各段轮流使用当前事件去重容量，不累计原生文档。
     const auto history = VisitNativeExecutionHistoryProjected(project, scope.sampleId,
-        [&](const ActionAnalyze::ArchivedNativeExecution& native, std::uint64_t ordinal, const JsonValue& stackReplay) {
+        [&](const BehaviorAnalysis::ArchivedNativeExecution& native, std::uint64_t ordinal, const JsonValue& stackReplay) {
             if (ordinal == 1)
             {
                 // 目录身份变化时底层游标从首段重读；旧投影不能与新代次混合。
@@ -486,15 +486,15 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
     {
         if (contentChanged) {
             // 已保存canonical候选持有原strict正文；仅更新边界，不重开native历史。
-            using Ref = ActionAnalyze::Detection::EvidenceRef;
+            using Ref = BehaviorAnalysis::Detection::EvidenceRef;
             const auto contentKey = [](const Ref& ref) {
                 return std::tuple{ref.projectId, ref.sampleId, ref.sourceId, ref.sourceEpoch, ref.eventOrdinal,
                     ref.raw.has_value(), ref.raw ? ref.raw->segmentOrdinal : 0, ref.raw ? ref.raw->sequence : 0,
                     ref.sourceSequence, ref.sourceGroup};
             };
             using ContentKey = std::pair<decltype(contentKey(Ref{})), decltype(contentKey(Ref{}))>;
-            using ContentInput = std::pair<const std::optional<ActionAnalyze::Detection::ApiWriteContentLineage>*,
-                const ActionAnalyze::Detection::ArchivedGraphRecord*>;
+            using ContentInput = std::pair<const std::optional<BehaviorAnalysis::Detection::ApiWriteContentLineage>*,
+                const BehaviorAnalysis::Detection::ArchivedGraphRecord*>;
             std::map<ContentKey, ContentInput> contentInputs;
             for (const auto& pair : threads) contentInputs.emplace(ContentKey{contentKey(pair.link.write), contentKey(pair.link.threadCreate)},
                 ContentInput{&pair.link.content, &pair.requestRecord});
@@ -507,11 +507,11 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
                 const auto input = contentInputs.find({contentKey(*candidate.contentWrite), contentKey(*candidate.contentRequest)});
                 const auto* native = candidate.sourceDocument.find("native");
                 if (input == contentInputs.end() || !native) continue;
-                ActionAnalyze::ArchivedNativeExecution original;
+                BehaviorAnalysis::ArchivedNativeExecution original;
                 original.document = *native;
                 auto fields = *candidate.sourceDocument.asObject();
                 for (auto& [name, value] : fields) if (name == "apiWriteByteComparison") {
-                    value = ActionAnalyze::Detection::CompareApiWriteDestination(scope, *candidate.contentWrite,
+                    value = BehaviorAnalysis::Detection::CompareApiWriteDestination(scope, *candidate.contentWrite,
                         *candidate.contentRequest, *input->second.first, *input->second.second, original);
                     break;
                 }
@@ -521,7 +521,7 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
         if (sectionViewsChanged)
         {
             // 完整EvidenceRef作键，仅索引本次map输入；迟到节历史不触发native重读或全历史重投影。
-            const auto key = [](const ActionAnalyze::Detection::EvidenceRef& reference) {
+            const auto key = [](const BehaviorAnalysis::Detection::EvidenceRef& reference) {
                 return std::tuple{std::string_view(reference.projectId), std::string_view(reference.sampleId),
                     std::string_view(reference.sourceId), std::string_view(reference.sourceEpoch),
                     reference.eventOrdinal, reference.raw.has_value(),
@@ -529,12 +529,12 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
                     reference.raw ? reference.raw->sequence : std::uint64_t{0},
                     reference.sourceSequence, std::string_view(reference.sourceGroup)};
             };
-            std::map<decltype(key(ActionAnalyze::Detection::EvidenceRef{})),
+            std::map<decltype(key(BehaviorAnalysis::Detection::EvidenceRef{})),
                 const ApiSectionMapCandidateRow<Row>*> mappings;
             for (const auto& mapping : maps)
                 if (mapping.record.apiSectionMap)
                     mappings.emplace(key(mapping.evidence), &mapping);
-            const ActionAnalyze::Detection::SectionViewReplayResult unavailableSectionViews; // 空来源也借用同一对象，避免复制完整历史。
+            const BehaviorAnalysis::Detection::SectionViewReplayResult unavailableSectionViews; // 空来源也借用同一对象，避免复制完整历史。
             for (auto& entry : result.candidates)
             {
                 if (!entry.sectionMapping)
@@ -543,7 +543,7 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
                 if (mapping == mappings.end())
                     continue;
                 const auto& sectionViews = mapping->second->sectionViews;
-                entry.sourceDocument = ActionAnalyze::Detection::WithSectionViewMigrationCandidates(
+                entry.sourceDocument = BehaviorAnalysis::Detection::WithSectionViewMigrationCandidates(
                     entry.sourceDocument, sectionViews ? *sectionViews : unavailableSectionViews,
                     *entry.sectionMapping); // 来源撤回或不可用同样刷新，不能留下旧的肯定候选。
             }
@@ -555,18 +555,18 @@ ApiNativeExecutionProjection<Row> ReadApiNativeExecutionProjection(
             {
                 entry.sourceDocument = WithNativeStorePropagationHistory(
                     entry.sourceDocument, history.storePropagationHistory, entry.nativeOrdinal);
-                entry.sourceDocument = ActionAnalyze::Detection::WithNativeImageWriteExecutionAssociation(
+                entry.sourceDocument = BehaviorAnalysis::Detection::WithNativeImageWriteExecutionAssociation(
                     entry.sourceDocument, history.imageWriteAssociationHistory, entry.nativeOrdinal);
-                entry.sourceDocument = ActionAnalyze::Detection::NativeDestinationEntryHistory::WithComparison(
+                entry.sourceDocument = BehaviorAnalysis::Detection::NativeDestinationEntryHistory::WithComparison(
                     entry.sourceDocument, history.destinationEntryHistory, entry.nativeOrdinal);
             }
             for (auto& entry : result.candidates)
             {
                 entry.sourceDocument = WithNativeStorePropagationHistory(
                     entry.sourceDocument, history.storePropagationHistory, entry.nativeOrdinal);
-                entry.sourceDocument = ActionAnalyze::Detection::WithNativeImageWriteExecutionAssociation(
+                entry.sourceDocument = BehaviorAnalysis::Detection::WithNativeImageWriteExecutionAssociation(
                     entry.sourceDocument, history.imageWriteAssociationHistory, entry.nativeOrdinal);
-                entry.sourceDocument = ActionAnalyze::Detection::NativeDestinationEntryHistory::WithComparison(
+                entry.sourceDocument = BehaviorAnalysis::Detection::NativeDestinationEntryHistory::WithComparison(
                     entry.sourceDocument, history.destinationEntryHistory, entry.nativeOrdinal);
             }
         }

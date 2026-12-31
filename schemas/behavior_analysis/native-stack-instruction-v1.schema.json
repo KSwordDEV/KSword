@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-stack-instruction-v1.schema.json",
+  "title": "KSword original native stack instruction facts v1",
+  "$comment": "Exact NativeStackInstructionDocument shape. Cross-event frame authority, raw instruction decoding and full derived equivalence require NativeStackInstructionReplay; schema validation alone proves no actual write or transfer. No frame count or identity text length coverage limit is imposed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "instructionCompleted", "lifetimeContinuous", "gap", "invalidatedFrames", "evidence", "createdFrame", "retiredFrame", "slotWrites", "transfer"],
+  "properties": {
+    "kind": {"const": "native-stack-instruction-v1"},
+    "instructionCompleted": {"type": "boolean"},
+    "lifetimeContinuous": {"type": "boolean"},
+    "gap": {"$ref": "#/$defs/gap"},
+    "invalidatedFrames": {"$ref": "#/$defs/u64"},
+    "evidence": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/evidence"}]},
+    "createdFrame": {"$ref": "#/$defs/optionalFrame"},
+    "retiredFrame": {"$ref": "#/$defs/optionalFrame"},
+    "slotWrites": {"type": "array", "items": {"$ref": "#/$defs/slotWrite"}},
+    "transfer": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/transfer"}]}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"instructionCompleted": {"const": false}}},
+      "then": {"allOf": [{"$ref": "#/$defs/negative"}, {"properties": {"gap": {"not": {"const": "0"}}}}]}
+    },
+    {
+      "if": {"properties": {"gap": {"enum": ["18", "19"]}}},
+      "then": {"$ref": "#/$defs/negative"}
+    },
+    {
+      "if": {"properties": {"evidence": {"type": "null"}}},
+      "then": {"allOf": [{"$ref": "#/$defs/negative"}, {"properties": {"gap": {"not": {"const": "0"}}, "invalidatedFrames": {"const": "0"}}}]}
+    }
+  ],
+  "$defs": {
+    "u64": {
+      "type": "string",
+      "not": {"pattern": "[^0-9]"},
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|18446744[0-6][0-9]{11}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-5])$"
+    },
+    "u32": {
+      "type": "string",
+      "not": {"pattern": "[^0-9]"},
+      "pattern": "^(0|[1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+    },
+    "optionalU64": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+    "optionalU32": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]},
+    "gap": {"enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"]},
+    "instructionKind": {"enum": ["0", "1", "2", "3", "4", "5"]},
+    "validity": {"enum": ["0", "1", "2"]},
+    "byteCount": {"enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8"]},
+    "instructionCount": {"enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]},
+    "hex8": {"type": "string", "pattern": "^([0-9a-f]{2}){0,8}$", "not": {"pattern": "[^0-9a-f]"}},
+    "hex15": {"type": "string", "pattern": "^([0-9a-f]{2}){0,15}$", "not": {"pattern": "[^0-9a-f]"}},
+    "event": {
+      "type": "object", "additionalProperties": false,
+      "required": ["backendInstanceId", "serial"],
+      "properties": {"backendInstanceId": {"type": "string"}, "serial": {"$ref": "#/$defs/u64"}}
+    },
+    "optionalEvent": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/event"}]},
+    "owner": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sampleId", "sessionId", "epoch", "backendInstanceId"],
+      "properties": {"sampleId": {"type": "string"}, "sessionId": {"type": "string"}, "epoch": {"type": "string"}, "backendInstanceId": {"type": "string"}}
+    },
+    "thread": {
+      "type": "object", "additionalProperties": false,
+      "required": ["threadId", "processInstanceId"],
+      "properties": {"threadId": {"type": "string"}, "processInstanceId": {"type": "string"}}
+    },
+    "release": {
+      "type": "object", "additionalProperties": false,
+      "required": ["owner", "groupId", "stopId", "event", "requestId", "expectedStateRevision"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/owner"}, "groupId": {"type": "string"}, "stopId": {"type": "string"},
+        "event": {"$ref": "#/$defs/event"}, "requestId": {"type": "string"}, "expectedStateRevision": {"$ref": "#/$defs/u64"}
+      }
+    },
+    "request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["release", "thread", "tid", "threadCreationTime", "mode"],
+      "properties": {
+        "release": {"$ref": "#/$defs/release"}, "thread": {"$ref": "#/$defs/thread"}, "tid": {"$ref": "#/$defs/u32"},
+        "threadCreationTime": {"$ref": "#/$defs/u64"}, "mode": {"enum": ["0", "1", "2"]}
+      }
+    },
+    "region": {
+      "type": "object", "additionalProperties": false,
+      "required": ["stackInstanceId", "mappingLifetimeId", "regionVersion", "lifetimeSource", "lifetimeRecordId", "capturedEvent", "lifetimeVerified", "continuousFromEvent", "allocationBase", "regionBase", "regionBytes", "stackLimit", "stackBase", "memoryState", "memoryType", "protection"],
+      "properties": {
+        "stackInstanceId": {"type": "string"}, "mappingLifetimeId": {"type": "string"}, "regionVersion": {"type": "string"},
+        "lifetimeSource": {"type": "string"}, "lifetimeRecordId": {"type": "string"}, "capturedEvent": {"$ref": "#/$defs/event"},
+        "lifetimeVerified": {"type": "boolean"}, "continuousFromEvent": {"$ref": "#/$defs/optionalEvent"},
+        "allocationBase": {"$ref": "#/$defs/u64"}, "regionBase": {"$ref": "#/$defs/u64"}, "regionBytes": {"$ref": "#/$defs/u64"},
+        "stackLimit": {"$ref": "#/$defs/u64"}, "stackBase": {"$ref": "#/$defs/u64"},
+        "memoryState": {"$ref": "#/$defs/u32"}, "memoryType": {"$ref": "#/$defs/u32"}, "protection": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "registers": {
+      "type": "object", "additionalProperties": false, "required": ["ip", "gpr"],
+      "properties": {"ip": {"$ref": "#/$defs/u64"}, "gpr": {"type": "array", "minItems": 16, "maxItems": 16, "items": {"$ref": "#/$defs/u64"}}}
+    },
+    "memory": {
+      "type": "object", "additionalProperties": false, "required": ["event", "address", "bytes", "count", "complete"],
+      "properties": {"event": {"$ref": "#/$defs/event"}, "address": {"$ref": "#/$defs/u64"}, "bytes": {"$ref": "#/$defs/hex8"}, "count": {"$ref": "#/$defs/byteCount"}, "complete": {"type": "boolean"}},
+      "oneOf": [
+        {"properties": {"count": {"const": "0"}, "bytes": {"minLength": 0, "maxLength": 0}}},
+        {"properties": {"count": {"const": "1"}, "bytes": {"minLength": 2, "maxLength": 2}}},
+        {"properties": {"count": {"const": "2"}, "bytes": {"minLength": 4, "maxLength": 4}}},
+        {"properties": {"count": {"const": "3"}, "bytes": {"minLength": 6, "maxLength": 6}}},
+        {"properties": {"count": {"const": "4"}, "bytes": {"minLength": 8, "maxLength": 8}}},
+        {"properties": {"count": {"const": "5"}, "bytes": {"minLength": 10, "maxLength": 10}}},
+        {"properties": {"count": {"const": "6"}, "bytes": {"minLength": 12, "maxLength": 12}}},
+        {"properties": {"count": {"const": "7"}, "bytes": {"minLength": 14, "maxLength": 14}}},
+        {"properties": {"count": {"const": "8"}, "bytes": {"minLength": 16, "maxLength": 16}}}
+      ]
+    },
+    "frozen": {
+      "type": "object", "additionalProperties": false,
+      "required": ["owner", "event", "thread", "pid", "tid", "processCreationTime", "threadCreationTime", "nativeAmd64", "registersComplete", "registers", "stack", "memory"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/owner"}, "event": {"$ref": "#/$defs/event"}, "thread": {"$ref": "#/$defs/thread"},
+        "pid": {"$ref": "#/$defs/u32"}, "tid": {"$ref": "#/$defs/u32"}, "processCreationTime": {"$ref": "#/$defs/u64"}, "threadCreationTime": {"$ref": "#/$defs/u64"},
+        "nativeAmd64": {"type": "boolean"}, "registersComplete": {"type": "boolean"}, "registers": {"$ref": "#/$defs/registers"},
+        "stack": {"$ref": "#/$defs/region"}, "memory": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/memory"}}
+      }
+    },
+    "peerFailure": {
+      "type": "object", "additionalProperties": false,
+      "required": ["pid", "tid", "creationTime", "preparing", "nativeStatus", "terminating", "waitResult", "waitError", "exitTime", "timesError", "exitCode", "exitCodeError"],
+      "properties": {
+        "pid": {"$ref": "#/$defs/u32"}, "tid": {"$ref": "#/$defs/u32"}, "creationTime": {"$ref": "#/$defs/u64"}, "preparing": {"type": "boolean"},
+        "nativeStatus": {"$ref": "#/$defs/u32"}, "terminating": {"type": "boolean"}, "waitResult": {"$ref": "#/$defs/u32"}, "waitError": {"$ref": "#/$defs/u32"},
+        "exitTime": {"$ref": "#/$defs/optionalU64"}, "timesError": {"$ref": "#/$defs/u32"}, "exitCode": {"$ref": "#/$defs/optionalU32"}, "exitCodeError": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "completion": {
+      "type": "object", "additionalProperties": false,
+      "required": ["request", "state", "stage", "win32Error", "startIp", "startSp", "destination", "observedIp", "observedSp", "observedEvent", "stopGroupId", "resourcesRestored", "peerFailure"],
+      "properties": {
+        "request": {"$ref": "#/$defs/request"}, "state": {"enum": ["0", "1", "2", "3", "4", "5"]}, "stage": {"type": "string"}, "win32Error": {"$ref": "#/$defs/u32"},
+        "startIp": {"$ref": "#/$defs/u64"}, "startSp": {"$ref": "#/$defs/u64"}, "destination": {"$ref": "#/$defs/optionalU64"},
+        "observedIp": {"$ref": "#/$defs/optionalU64"}, "observedSp": {"$ref": "#/$defs/optionalU64"}, "observedEvent": {"$ref": "#/$defs/optionalEvent"},
+        "stopGroupId": {"type": ["string", "null"]}, "resourcesRestored": {"type": "boolean"}, "peerFailure": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/peerFailure"}]}
+      }
+    },
+    "validation": {
+      "type": "object", "additionalProperties": false, "required": ["event", "targetIp", "validity", "source", "recordId"],
+      "properties": {"event": {"$ref": "#/$defs/event"}, "targetIp": {"$ref": "#/$defs/u64"}, "validity": {"$ref": "#/$defs/validity"}, "source": {"type": "string"}, "recordId": {"type": "string"}}
+    },
+    "optionalValidation": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/validation"}]},
+    "pre": {
+      "type": "object", "additionalProperties": false,
+      "required": ["request", "frozen", "instruction", "instructionBytes", "heldEventVerified", "instructionVerifiedAtDispatch", "operandBytesVerifiedAtDispatch"],
+      "properties": {
+        "request": {"$ref": "#/$defs/request"}, "frozen": {"$ref": "#/$defs/frozen"}, "instruction": {"$ref": "#/$defs/hex15"}, "instructionBytes": {"$ref": "#/$defs/instructionCount"},
+        "heldEventVerified": {"type": "boolean"}, "instructionVerifiedAtDispatch": {"type": "boolean"}, "operandBytesVerifiedAtDispatch": {"type": "boolean"}
+      },
+      "oneOf": [
+        {"properties": {"instructionBytes": {"const": "0"}, "instruction": {"minLength": 0, "maxLength": 0}}},
+        {"properties": {"instructionBytes": {"const": "1"}, "instruction": {"minLength": 2, "maxLength": 2}}},
+        {"properties": {"instructionBytes": {"const": "2"}, "instruction": {"minLength": 4, "maxLength": 4}}},
+        {"properties": {"instructionBytes": {"const": "3"}, "instruction": {"minLength": 6, "maxLength": 6}}},
+        {"properties": {"instructionBytes": {"const": "4"}, "instruction": {"minLength": 8, "maxLength": 8}}},
+        {"properties": {"instructionBytes": {"const": "5"}, "instruction": {"minLength": 10, "maxLength": 10}}},
+        {"properties": {"instructionBytes": {"const": "6"}, "instruction": {"minLength": 12, "maxLength": 12}}},
+        {"properties": {"instructionBytes": {"const": "7"}, "instruction": {"minLength": 14, "maxLength": 14}}},
+        {"properties": {"instructionBytes": {"const": "8"}, "instruction": {"minLength": 16, "maxLength": 16}}},
+        {"properties": {"instructionBytes": {"const": "9"}, "instruction": {"minLength": 18, "maxLength": 18}}},
+        {"properties": {"instructionBytes": {"const": "10"}, "instruction": {"minLength": 20, "maxLength": 20}}},
+        {"properties": {"instructionBytes": {"const": "11"}, "instruction": {"minLength": 22, "maxLength": 22}}},
+        {"properties": {"instructionBytes": {"const": "12"}, "instruction": {"minLength": 24, "maxLength": 24}}},
+        {"properties": {"instructionBytes": {"const": "13"}, "instruction": {"minLength": 26, "maxLength": 26}}},
+        {"properties": {"instructionBytes": {"const": "14"}, "instruction": {"minLength": 28, "maxLength": 28}}},
+        {"properties": {"instructionBytes": {"const": "15"}, "instruction": {"minLength": 30, "maxLength": 30}}}
+      ]
+    },
+    "post": {
+      "type": "object", "additionalProperties": false,
+      "required": ["completion", "frozen", "eventCode", "exceptionCode", "firstChance", "observedDr6", "ownSingleInstructionTrapVerified", "selectedThreadOnlyExecutionVerified", "targetValidation"],
+      "properties": {
+        "completion": {"$ref": "#/$defs/completion"}, "frozen": {"$ref": "#/$defs/frozen"}, "eventCode": {"$ref": "#/$defs/u32"}, "exceptionCode": {"$ref": "#/$defs/u32"},
+        "firstChance": {"type": "boolean"}, "observedDr6": {"$ref": "#/$defs/u64"}, "ownSingleInstructionTrapVerified": {"type": "boolean"},
+        "selectedThreadOnlyExecutionVerified": {"type": "boolean"}, "targetValidation": {"$ref": "#/$defs/optionalValidation"}
+      }
+    },
+    "readRange": {
+      "type": "object", "additionalProperties": false, "required": ["address", "bytes"],
+      "properties": {"address": {"$ref": "#/$defs/u64"}, "bytes": {"$ref": "#/$defs/byteCount"}}
+    },
+    "plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "gap", "instructionBytes", "nextIp", "expectedSp", "slotAddress", "writeAddress", "writeBytes", "storeBytes", "callTarget", "indirectPointerAddress", "preReads", "postReads"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/instructionKind"}, "gap": {"$ref": "#/$defs/gap"}, "instructionBytes": {"$ref": "#/$defs/instructionCount"},
+        "nextIp": {"$ref": "#/$defs/u64"}, "expectedSp": {"$ref": "#/$defs/u64"}, "slotAddress": {"$ref": "#/$defs/u64"}, "writeAddress": {"$ref": "#/$defs/u64"},
+        "writeBytes": {"$ref": "#/$defs/byteCount"}, "storeBytes": {"$ref": "#/$defs/hex8"}, "callTarget": {"$ref": "#/$defs/optionalU64"}, "indirectPointerAddress": {"$ref": "#/$defs/optionalU64"},
+        "preReads": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/readRange"}}, "postReads": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/readRange"}}
+      },
+      "oneOf": [
+        {"properties": {"writeBytes": {"const": "0"}, "storeBytes": {"minLength": 0, "maxLength": 0}}},
+        {"properties": {"writeBytes": {"const": "1"}, "storeBytes": {"minLength": 2, "maxLength": 2}}},
+        {"properties": {"writeBytes": {"const": "2"}, "storeBytes": {"minLength": 4, "maxLength": 4}}},
+        {"properties": {"writeBytes": {"const": "3"}, "storeBytes": {"minLength": 6, "maxLength": 6}}},
+        {"properties": {"writeBytes": {"const": "4"}, "storeBytes": {"minLength": 8, "maxLength": 8}}},
+        {"properties": {"writeBytes": {"const": "5"}, "storeBytes": {"minLength": 10, "maxLength": 10}}},
+        {"properties": {"writeBytes": {"const": "6"}, "storeBytes": {"minLength": 12, "maxLength": 12}}},
+        {"properties": {"writeBytes": {"const": "7"}, "storeBytes": {"minLength": 14, "maxLength": 14}}},
+        {"properties": {"writeBytes": {"const": "8"}, "storeBytes": {"minLength": 16, "maxLength": 16}}}
+      ]
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false, "required": ["pre", "post", "plan"],
+      "properties": {"pre": {"$ref": "#/$defs/pre"}, "post": {"$ref": "#/$defs/post"}, "plan": {"$ref": "#/$defs/plan"}}
+    },
+    "frameKey": {
+      "type": "object", "additionalProperties": false,
+      "required": ["owner", "thread", "callCompletedEvent", "stackInstanceId", "mappingLifetimeId", "regionVersion", "slotAddress"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/owner"}, "thread": {"$ref": "#/$defs/thread"}, "callCompletedEvent": {"$ref": "#/$defs/event"},
+        "stackInstanceId": {"type": "string"}, "mappingLifetimeId": {"type": "string"}, "regionVersion": {"type": "string"}, "slotAddress": {"$ref": "#/$defs/u64"}
+      }
+    },
+    "frame": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key", "callStartEvent", "callRequestId", "callIp", "calleeIp", "returnIp", "initialSlotBytes"],
+      "properties": {
+        "key": {"$ref": "#/$defs/frameKey"}, "callStartEvent": {"$ref": "#/$defs/event"}, "callRequestId": {"type": "string"},
+        "callIp": {"$ref": "#/$defs/u64"}, "calleeIp": {"$ref": "#/$defs/u64"}, "returnIp": {"$ref": "#/$defs/u64"},
+        "initialSlotBytes": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9a-f]{16}$"}
+      }
+    },
+    "optionalFrame": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/frame"}]},
+    "slotWrite": {
+      "type": "object", "additionalProperties": false,
+      "required": ["frame", "event", "writeAddress", "overlapAddress", "writeBytes", "overlapBytes", "before", "after", "frameAliveAtWrite", "actualWriteObserved"],
+      "properties": {
+        "frame": {"$ref": "#/$defs/frame"}, "event": {"$ref": "#/$defs/event"}, "writeAddress": {"$ref": "#/$defs/u64"}, "overlapAddress": {"$ref": "#/$defs/u64"},
+        "writeBytes": {"enum": ["1", "2", "3", "4", "5", "6", "7", "8"]}, "overlapBytes": {"enum": ["1", "2", "3", "4", "5", "6", "7", "8"]},
+        "before": {"$ref": "#/$defs/hex8"}, "after": {"$ref": "#/$defs/hex8"}, "frameAliveAtWrite": {"type": "boolean"}, "actualWriteObserved": {"type": "boolean"}
+      },
+      "oneOf": [
+        {"properties": {"writeBytes": {"const": "1"}, "overlapBytes": {"enum": ["1"]}, "before": {"minLength": 2, "maxLength": 2}, "after": {"minLength": 2, "maxLength": 2}}},
+        {"properties": {"writeBytes": {"const": "2"}, "overlapBytes": {"enum": ["1", "2"]}, "before": {"minLength": 4, "maxLength": 4}, "after": {"minLength": 4, "maxLength": 4}}},
+        {"properties": {"writeBytes": {"const": "3"}, "overlapBytes": {"enum": ["1", "2", "3"]}, "before": {"minLength": 6, "maxLength": 6}, "after": {"minLength": 6, "maxLength": 6}}},
+        {"properties": {"writeBytes": {"const": "4"}, "overlapBytes": {"enum": ["1", "2", "3", "4"]}, "before": {"minLength": 8, "maxLength": 8}, "after": {"minLength": 8, "maxLength": 8}}},
+        {"properties": {"writeBytes": {"const": "5"}, "overlapBytes": {"enum": ["1", "2", "3", "4", "5"]}, "before": {"minLength": 10, "maxLength": 10}, "after": {"minLength": 10, "maxLength": 10}}},
+        {"properties": {"writeBytes": {"const": "6"}, "overlapBytes": {"enum": ["1", "2", "3", "4", "5", "6"]}, "before": {"minLength": 12, "maxLength": 12}, "after": {"minLength": 12, "maxLength": 12}}},
+        {"properties": {"writeBytes": {"const": "7"}, "overlapBytes": {"enum": ["1", "2", "3", "4", "5", "6", "7"]}, "before": {"minLength": 14, "maxLength": 14}, "after": {"minLength": 14, "maxLength": 14}}},
+        {"properties": {"writeBytes": {"const": "8"}, "before": {"minLength": 16, "maxLength": 16}, "after": {"minLength": 16, "maxLength": 16}}}
+      ]
+    },
+    "transfer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "fromEvent", "completedEvent", "fromIp", "toIp", "fromSp", "toSp", "actualTransferObserved", "differsFromCallReturn", "targetValidity", "validation"],
+      "properties": {
+        "kind": {"enum": ["1", "2"]}, "fromEvent": {"$ref": "#/$defs/event"}, "completedEvent": {"$ref": "#/$defs/event"},
+        "fromIp": {"$ref": "#/$defs/u64"}, "toIp": {"$ref": "#/$defs/u64"}, "fromSp": {"$ref": "#/$defs/u64"}, "toSp": {"$ref": "#/$defs/u64"},
+        "actualTransferObserved": {"type": "boolean"}, "differsFromCallReturn": {"type": ["boolean", "null"]}, "targetValidity": {"$ref": "#/$defs/validity"}, "validation": {"$ref": "#/$defs/optionalValidation"}
+      }
+    },
+    "negative": {
+      "properties": {
+        "instructionCompleted": {"const": false}, "lifetimeContinuous": {"const": false},
+        "createdFrame": {"type": "null"}, "retiredFrame": {"type": "null"}, "slotWrites": {"maxItems": 0}, "transfer": {"type": "null"}
+      }
+    }
+  }
+}

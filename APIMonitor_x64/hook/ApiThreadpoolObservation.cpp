@@ -108,7 +108,7 @@ void Emit(Configuration* configuration, Event event, bool enabled) noexcept
         event.phase == Phase::CancelRequest || event.phase == Phase::CloseRequest;
     // LastError是原槽值；void和Set*Ex的FALSE不冒充失败。观察阶段不伪造返回或duration。
     try {
-        const bool sent = SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ActionAnalyze",
+        const bool sent = SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"BehaviorAnalysis",
             event.api ? event.api : L"ThreadpoolObservation", 0, detail, event.hasReturn, event.returnBits,
             false, 0, 0, entryOnly ? ks::winapi_monitor::EventResultKind::EntryOnly :
                 ks::winapi_monitor::EventResultKind::StatusUnknown, event.actor.operationId);

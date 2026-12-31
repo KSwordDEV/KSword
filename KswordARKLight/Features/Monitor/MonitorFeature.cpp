@@ -3,7 +3,7 @@
 #include "EtwMonitorView.h"
 #include "ApiMonitorLightPage.h"
 #include "CallbackMonitorView.h"
-#include "../ActionAnalyze/ExecutionGroupPage.h"
+#include "../BehaviorAnalysis/ExecutionGroupPage.h"
 #include "../../Ui/WorkspaceHost.h"
 
 #include <vector>
@@ -12,7 +12,7 @@
 namespace Ksword::Features::Monitor {
 namespace {
 HWND sharedMonitorWorkspace = nullptr; // 当前正式监控导航，供AA复用原ETW模型。
-constexpr int kActionAnalyzeTabId = 3;
+constexpr int kBehaviorAnalysisTabId = 3;
 constexpr int kApiMonitorTabId = 4;
 constexpr wchar_t kWorkspaceHostClass[] = L"KswordARKLight.WorkspaceHost";
 }
@@ -28,7 +28,7 @@ HWND CreateMonitorFeaturePage(HWND parent, const RECT& bounds) {
     // 外层目录增加执行集合；原工作台继续保留自身端口与owner。
     tabs.push_back({ 3, L"行为分析", L"采集和回放证据，控制显式进程集合。",
         [](HWND host, const RECT& pageBounds) {
-            return Ksword::Features::ActionAnalyze::CreateActionAnalyzeExecutionWorkspace(host, pageBounds);
+            return Ksword::Features::BehaviorAnalysis::CreateBehaviorAnalysisExecutionWorkspace(host, pageBounds);
         } });
     Ksword::Ui::WorkspaceOptions options{};
     options.tabControlId = 68100;
@@ -37,15 +37,15 @@ HWND CreateMonitorFeaturePage(HWND parent, const RECT& bounds) {
     return sharedMonitorWorkspace;
 }
 
-bool ActivateApiMonitorFromActionAnalyze(HWND actionAnalyzePage) {
-    if (!::IsWindow(actionAnalyzePage)) return false;
-    for (HWND ancestor = ::GetParent(actionAnalyzePage); ancestor; ancestor = ::GetParent(ancestor)) {
+bool ActivateApiMonitorFromBehaviorAnalysis(HWND behaviorAnalysisPage) {
+    if (!::IsWindow(behaviorAnalysisPage)) return false;
+    for (HWND ancestor = ::GetParent(behaviorAnalysisPage); ancestor; ancestor = ::GetParent(ancestor)) {
         wchar_t className[64]{};
         if (!::GetClassNameW(ancestor, className, static_cast<int>(sizeof(className) / sizeof(className[0]))) ||
             std::wcscmp(className, kWorkspaceHostClass) != 0) continue;
-        const HWND behaviorWorkspacePage = Ui::WorkspaceHostPage(ancestor, kActionAnalyzeTabId, false);
-        if (!behaviorWorkspacePage || (behaviorWorkspacePage != actionAnalyzePage &&
-            !::IsChild(behaviorWorkspacePage, actionAnalyzePage))) continue;
+        const HWND behaviorWorkspacePage = Ui::WorkspaceHostPage(ancestor, kBehaviorAnalysisTabId, false);
+        if (!behaviorWorkspacePage || (behaviorWorkspacePage != behaviorAnalysisPage &&
+            !::IsChild(behaviorWorkspacePage, behaviorAnalysisPage))) continue;
         // 只激活包含此调用者的Monitor工作区，不创建第二个API页面或采集会话。
         return Ui::ActivateWorkspaceHostTab(ancestor, kApiMonitorTabId, true);
     }

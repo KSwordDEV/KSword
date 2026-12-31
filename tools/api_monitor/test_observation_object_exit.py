@@ -19,7 +19,7 @@ def main():
         compiler = shutil.which('cl')
         if not compiler or '/hostx64/x64/' not in Path(compiler).as_posix().lower():
             raise SystemExit('An existing HostX64/x64 developer environment is required.')
-        source = (root / 'KswordCLI/ActionAnalyze/Project/ApiExplicitTargets.cpp').read_text(encoding='utf-8-sig')
+        source = (root / 'KswordCLI/BehaviorAnalysis/Project/ApiExplicitTargets.cpp').read_text(encoding='utf-8-sig')
         start = source.index('DWORD ReadObservationObjectExit(')
         end = source.index('// 从真实线程对象', start)
         code = '#include <Windows.h>\n#include <cstdio>\n' + source[start:end] + r'''

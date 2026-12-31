@@ -8,7 +8,7 @@
 // strict从原字节重算第三操作数；旧1..13禁止新增字段，不补解释旧Unsupported。
 
 #include "EvidenceJson.h"
-#include "../../KswordCLI/ActionAnalyze/Control/NativeStackInstructionEffects.h"
+#include "../../KswordCLI/BehaviorAnalysis/Control/NativeStackInstructionEffects.h"
 
 namespace Ksword::Evidence {
 
@@ -25,7 +25,7 @@ namespace Ksword::Evidence {
 // postMatches在scope1下不表示完整CPU/XSTATE或向量结果/源值已验证；旧1..12不增字段。
 // 容器计数无效或分配失败可抛异常；调用方负责原归档事务的失败处理。
 JsonValue NativeStackInstructionEffectsDocument(
-    const ks::cli::action_analyze::control::NativeStackEffectEvidence& evidence);
+    const ks::cli::behavior_analysis::control::NativeStackEffectEvidence& evidence);
 
 // 输入不可信正文，严格核对字段、类型、规范十进制字符串及小写字节编码；
 // 即使 JsonValue 为手工构造，也拒绝重复键。重算 plan、resolve 和 post 比较，
@@ -35,7 +35,7 @@ JsonValue NativeStackInstructionEffectsDocument(
 // 仍须把正文逐项绑定原 FrozenFacts（含真实 EFLAGS）、回执和有序前缀。
 // resourceFailure 可选输出本地分配/容量失败；整体 decoder 必须将其保留为 Unknown。
 bool DecodeNativeStackInstructionEffectsDocument(const JsonValue& document,
-    ks::cli::action_analyze::control::NativeStackEffectEvidence& output,
+    ks::cli::behavior_analysis::control::NativeStackEffectEvidence& output,
     bool* resourceFailure = nullptr) noexcept;
 
 } // namespace Ksword::Evidence

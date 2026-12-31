@@ -132,7 +132,7 @@ void Emit(Configuration* configuration, Event event, bool enabled) noexcept
             event.objectGenerationKnown ? 1u : 0u, event.liveIndexBound ? 1u : 0u, event.lastError);
         const bool entryOnly = event.phase == Phase::RegisterRequest || event.phase == Phase::ScheduleRequest ||
             event.phase == Phase::CallbackPreEntry || event.phase == Phase::CancelRequest;
-        if (!SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ActionAnalyze",
+        if (!SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"BehaviorAnalysis",
             event.api ? event.api : L"LegacyThreadpoolObservation", 0, detail, event.hasReturn, event.returnBits,
             false, 0, 0, entryOnly ? ks::winapi_monitor::EventResultKind::EntryOnly :
                 ks::winapi_monitor::EventResultKind::StatusUnknown, event.actor.operationId) && configuration->observers.OnGap) {

@@ -1,6 +1,6 @@
 #include "CommandRegistry.h"
-#ifdef KSWORD_CLI_ENABLE_ACTION_ANALYZE
-#include "ActionAnalyze/Cli/Commands.h"
+#ifdef KSWORD_CLI_ENABLE_BEHAVIOR_ANALYSIS
+#include "BehaviorAnalysis/Cli/Commands.h"
 #endif
 #include <algorithm>
 #include <cwctype>
@@ -19,9 +19,9 @@ std::string narrowOption(const std::wstring& value) { std::string out; for (cons
 std::vector<Command> entries;
 std::map<std::wstring, std::wstring> families;
 void ensureBuiltInCommands() {
-#ifdef KSWORD_CLI_ENABLE_ACTION_ANALYZE
+#ifdef KSWORD_CLI_ENABLE_BEHAVIOR_ANALYSIS
     // 正式 CLI 明确启用分析模块；独立链接 registry 的旧夹具无需依赖该模块。
-    static const bool initialized = [] { action_analyze::RegisterCommands(); return true; }();
+    static const bool initialized = [] { behavior_analysis::RegisterCommands(); return true; }();
     (void)initialized;
 #endif
 }

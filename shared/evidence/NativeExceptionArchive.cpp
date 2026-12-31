@@ -1,5 +1,5 @@
 #include "NativeExceptionArchive.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/StackBehaviorRules.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/StackBehaviorRules.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -7,7 +7,7 @@
 #include <Windows.h>
 
 namespace Ksword::Evidence {
-namespace project = ActionAnalyze;
+namespace project = BehaviorAnalysis;
 
 // 仅原串行worker首次进入时加载，缺包或异常保留未知库，不借用其它会话的成功结果。
 void NativeExceptionArchive::Initialize()

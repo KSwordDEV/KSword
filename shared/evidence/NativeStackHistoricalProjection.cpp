@@ -1,14 +1,14 @@
 #include "NativeStackHistoricalProjection.h"
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectStorage.h"
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectNativeStackInstruction.h"
-#include "../../KswordCLI/ActionAnalyze/Detection/StackBehaviorAnalysis.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectStorage.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeStackInstruction.h"
+#include "../../KswordCLI/BehaviorAnalysis/Detection/StackBehaviorAnalysis.h"
 
 #include <algorithm>
 
 namespace Ksword::Evidence {
 namespace {
-namespace n = ks::cli::action_analyze::control;
-namespace storage = ActionAnalyze::ProjectStorage;
+namespace n = ks::cli::behavior_analysis::control;
+namespace storage = BehaviorAnalysis::ProjectStorage;
 using V = JsonValue;
 
 // 借用单段已验证字段构建完整owner和事件，不从其它事件回填缺失身份。
@@ -28,7 +28,7 @@ bool Source(const V& document, n::OwnerIdentity& owner, n::NativeEventKey& event
 // 此比较只识别重复投影，不生成新的CPU事实；其余边界仍交纯module清退。
 std::optional<NativeStackHistoricalCompletion> ReadCompletion(const V& document)
 {
-    if (!ActionAnalyze::IsNativeExecutionDocument(document) ||
+    if (!BehaviorAnalysis::IsNativeExecutionDocument(document) ||
         !storage::IsString(document, "observation", "instruction-completed"))
     {
         return {};
@@ -110,8 +110,8 @@ V Readback(std::string_view status, std::string_view reason, bool ordered,
 // 只标记单段来源和待回放状态；严格解码/规范对照属于原ReadNativeExecution。
 JsonValue NativeStackSingleSegmentReadback(const V& document)
 {
-    if (!ActionAnalyze::IsNativeStackInstructionRecordDocument(document) && !ActionAnalyze::IsNativeSelectedStackDocument(document) &&
-        !ActionAnalyze::IsNativeSelectedStackEvidenceDocument(document))
+    if (!BehaviorAnalysis::IsNativeStackInstructionRecordDocument(document) && !BehaviorAnalysis::IsNativeSelectedStackDocument(document) &&
+        !BehaviorAnalysis::IsNativeSelectedStackEvidenceDocument(document))
     {
         return {};
     }
@@ -127,9 +127,9 @@ void NativeStackHistoricalProjection::Reset() noexcept
 }
 
 // 每个已验证段只消费一次；原始正文和原SHA保持不变，输出独立的验证投影。
-bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativeExecution& record,
+bool NativeStackHistoricalProjection::Consume(const BehaviorAnalysis::ArchivedNativeExecution& record,
     std::uint64_t ordinal, V& readback,
-    const ActionAnalyze::Detection::StackBehaviorRuleDatabase* currentRules)
+    const BehaviorAnalysis::Detection::StackBehaviorRuleDatabase* currentRules)
 {
     readback = {};
     const bool contiguous = ordinal_ != UINT64_MAX && ordinal == ordinal_ + 1;
@@ -144,9 +144,9 @@ bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativ
     }
     ordinal_ = ordinal;
     const auto& document = record.document; // 已通过单段读取器的规范原文。
-    if (ActionAnalyze::IsNativeSelectedStackEvidenceDocument(document)) {
+    if (BehaviorAnalysis::IsNativeSelectedStackEvidenceDocument(document)) {
         n::NativeSelectedStackEvidence evidence;
-        if (!ActionAnalyze::ReadNativeSelectedStackEvidenceDocument(document, evidence)) return false;
+        if (!BehaviorAnalysis::ReadNativeSelectedStackEvidenceDocument(document, evidence)) return false;
         const auto& a = evidence.anchor;
         auto& state = owners_[OwnerKey{a.owner.sampleId, a.owner.sessionId, a.owner.epoch, a.owner.backendInstanceId}];
         const auto reject = [&]() { readback = Readback("rejected", "selected-stack-evidence-conflict", true); return false; };
@@ -156,8 +156,8 @@ bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativ
             evidence.tick < state.selectedEvidenceTick || source->second.ordinal >= ordinal) return reject();
         std::string project;
         if (!storage::GetString(document, "projectId", project) ||
-            WriteJson(ActionAnalyze::NativeSelectedStackDocument(project, source->second.record)) !=
-                WriteJson(ActionAnalyze::NativeSelectedStackDocument(project, a))) return reject();
+            WriteJson(BehaviorAnalysis::NativeSelectedStackDocument(project, source->second.record)) !=
+                WriteJson(BehaviorAnalysis::NativeSelectedStackDocument(project, a))) return reject();
         if (evidence.recovery) {
             if (state.selectedCleanupComplete) return reject();
             const auto& r = *evidence.recovery;
@@ -190,9 +190,9 @@ bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativ
         readback = Readback("verified", "selected-stack-original-recovery-and-exact-ack", true);
         return true;
     }
-    if (ActionAnalyze::IsNativeSelectedStackDocument(document)) {
+    if (BehaviorAnalysis::IsNativeSelectedStackDocument(document)) {
         n::NativeSelectedStackRecord selected;
-        if (!ActionAnalyze::ReadNativeSelectedStackDocument(document, selected)) return false;
+        if (!BehaviorAnalysis::ReadNativeSelectedStackDocument(document, selected)) return false;
         const auto& identity = selected.owner;
         auto& state = owners_[OwnerKey{identity.sampleId, identity.sessionId, identity.epoch, identity.backendInstanceId}];
         state.replay.Invalidate(n::NativeStackGap::IntervalBroken); // 物理watch不复活旧CALL认证。
@@ -231,7 +231,7 @@ bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativ
             true, document.find("analysis"));
         if (verified) {
             auto fields = *readback.asObject();
-            fields.emplace_back("selectedStackBehavior", ActionAnalyze::Detection::NativeSelectedStackBehaviorDocument(*state.selectedStack, currentRules));
+            fields.emplace_back("selectedStackBehavior", BehaviorAnalysis::Detection::NativeSelectedStackBehaviorDocument(*state.selectedStack, currentRules));
             readback = V::makeObject(std::move(fields));
         }
         return true;
@@ -252,14 +252,14 @@ bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativ
     }
     const OwnerKey key{owner.sampleId, owner.sessionId, owner.epoch, owner.backendInstanceId};
     auto& state = owners_[key]; // 每个完整owner独享Replay和队列水位。
-    if (!ActionAnalyze::IsNativeStackInstructionRecordDocument(document))
+    if (!BehaviorAnalysis::IsNativeStackInstructionRecordDocument(document))
     {
         const auto completion = ReadCompletion(document); // 仅复制最小强身份，不持有原JSON。
         if (completion && state.completed == completion)
         {
             return true;
         }
-        if (ActionAnalyze::IsNativeExecutionDocument(document) &&
+        if (BehaviorAnalysis::IsNativeExecutionDocument(document) &&
             storage::IsString(document, "observation", "instruction-completed"))
         {
             // writer可能先写execution再写本次stack；等stack原post到达再判同一步。
@@ -349,9 +349,9 @@ bool NativeStackHistoricalProjection::Consume(const ActionAnalyze::ArchivedNativ
     {
         // 只对本次从空帧有序重放核验的事实重新求值；原正文及采集时规则结果保持不变。
         auto fields = *readback.asObject();
-        fields.emplace_back("currentBehaviorAnalysis", ActionAnalyze::Detection::NativeStackInstructionBehaviorDocument(
-            owner, event, replayed, currentRules, ActionAnalyze::Rules::MaxPredicateWork,
-            ActionAnalyze::Detection::NativeStackBehaviorAnalysisSlotContent));
+        fields.emplace_back("currentBehaviorAnalysis", BehaviorAnalysis::Detection::NativeStackInstructionBehaviorDocument(
+            owner, event, replayed, currentRules, BehaviorAnalysis::Rules::MaxPredicateWork,
+            BehaviorAnalysis::Detection::NativeStackBehaviorAnalysisSlotContent));
         readback = V::makeObject(std::move(fields));
     }
     return true;

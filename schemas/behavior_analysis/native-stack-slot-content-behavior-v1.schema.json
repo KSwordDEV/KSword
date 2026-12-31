@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-stack-slot-content-behavior-v1.schema.json",
+  "title": "Original CALL address dispatch/post endpoint content analysis",
+  "$comment": "One original slot per row; no frame ledger, write instruction or writer claim. All counts/addresses are lossless decimal strings. Strict ordered replay remains mandatory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "slotIndex", "totalSlots", "call", "dispatchEvent", "postEvent", "sourceBound", "bytesComparable", "before", "after", "savedAddressContentChanged", "returnSlotContentChanged", "lifetimeCertified", "addressRole", "prepareDispatchEqual", "reportedContentChanged", "originalWindowCertified", "fullLedgerCaptured", "historyOnlyAtEntry", "historyOnlyAfter", "observationGap", "factGap", "prepareCapture", "dispatchCapture", "postCapture", "interveningWriteObserved", "writerAttributed", "maliciousnessDetermined", "osMappingGenerationVerified", "noInterveningWriteProven"],
+  "properties": {
+    "kind": {"const": "native-stack-slot-content-behavior-v1"},
+    "slotIndex": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+    "totalSlots": {"$ref": "#/$defs/u64"},
+    "call": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/call"}]},
+    "dispatchEvent": {"$ref": "#/$defs/event"}, "postEvent": {"$ref": "#/$defs/event"},
+    "sourceBound": {"type": "boolean"}, "bytesComparable": {"type": "boolean"},
+    "before": {"$ref": "#/$defs/bytes"}, "after": {"$ref": "#/$defs/bytes"},
+    "savedAddressContentChanged": {"$ref": "#/$defs/truth"}, "returnSlotContentChanged": {"$ref": "#/$defs/truth"},
+    "lifetimeCertified": {"type": ["boolean", "null"]},
+    "addressRole": {"enum": ["no-slot", "certified-return-slot", "historical-call-address"]},
+    "prepareDispatchEqual": {"type": ["boolean", "null"]}, "reportedContentChanged": {"type": ["boolean", "null"]},
+    "originalWindowCertified": {"type": "boolean"}, "fullLedgerCaptured": {"type": "boolean"},
+    "historyOnlyAtEntry": {"type": "boolean"}, "historyOnlyAfter": {"type": "boolean"},
+    "observationGap": {"$ref": "#/$defs/u64"}, "factGap": {"$ref": "#/$defs/u64"},
+    "prepareCapture": {"$ref": "#/$defs/capture"}, "dispatchCapture": {"$ref": "#/$defs/capture"}, "postCapture": {"$ref": "#/$defs/capture"},
+    "interveningWriteObserved": {"type": "null"}, "writerAttributed": {"type": "null"}, "maliciousnessDetermined": {"type": "null"},
+    "osMappingGenerationVerified": {"type": "null"}, "noInterveningWriteProven": {"type": "null"}
+  },
+  "allOf": [
+    {"if": {"properties": {"bytesComparable": {"const": false}}}, "then": {"properties": {"savedAddressContentChanged": {"const": "unknown"}, "returnSlotContentChanged": {"const": "unknown"}}}},
+    {"if": {"properties": {"bytesComparable": {"const": true}}}, "then": {"properties": {"sourceBound": {"const": true}, "before": {"type": "string"}, "after": {"type": "string"}, "call": {"type": "object"}}}},
+    {"if": {"properties": {"returnSlotContentChanged": {"enum": ["true", "false"]}}}, "then": {"properties": {"bytesComparable": {"const": true}, "lifetimeCertified": {"const": true}, "addressRole": {"const": "certified-return-slot"}}}}
+  ],
+  "$defs": {
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "optionalU64": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+    "truth": {"enum": ["true", "false", "unknown"]},
+    "bytes": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^[0-9a-f]{16}$"}]},
+    "event": {"type": "object", "additionalProperties": false, "required": ["backendInstanceId", "serial"], "properties": {
+      "backendInstanceId": {"type": "string"}, "serial": {"$ref": "#/$defs/u64"}
+    }},
+    "call": {"type": "object", "additionalProperties": false, "required": ["completedEvent", "stackInstanceId", "recordedRegionVersion", "slotAddress", "slotBytes"], "properties": {
+      "completedEvent": {"$ref": "#/$defs/event"}, "stackInstanceId": {"type": "string"}, "recordedRegionVersion": {"type": "string"},
+      "slotAddress": {"$ref": "#/$defs/u64"}, "slotBytes": {"const": "8"}
+    }},
+    "capture": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+      "required": ["gap", "nativeError", "stage", "address", "requestedBytes", "transferredBytes", "capturedSlots", "slotRead"],
+      "properties": {
+        "gap": {"$ref": "#/$defs/u64"}, "nativeError": {"$ref": "#/$defs/u64"}, "stage": {"type": "string"}, "address": {"$ref": "#/$defs/u64"},
+        "requestedBytes": {"$ref": "#/$defs/u64"}, "transferredBytes": {"$ref": "#/$defs/u64"}, "capturedSlots": {"$ref": "#/$defs/u64"},
+        "slotRead": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
+          "required": ["event", "clockDomain", "count", "reads"], "properties": {
+            "event": {"$ref": "#/$defs/event"}, "clockDomain": {"type": "string"}, "count": {"$ref": "#/$defs/u64"},
+            "reads": {"type": "array", "items": {"$ref": "#/$defs/read"}}
+          }}]}
+      }}]},
+    "read": {"type": "object", "additionalProperties": false,
+      "required": ["address", "attempted", "succeeded", "nativeError", "transferredBytes", "memoryComplete", "memoryCount", "clockState", "beginQpc", "endQpc", "qpcFrequency"],
+      "properties": {
+        "address": {"$ref": "#/$defs/u64"}, "attempted": {"type": "boolean"}, "succeeded": {"type": "boolean"},
+        "nativeError": {"$ref": "#/$defs/u64"}, "transferredBytes": {"$ref": "#/$defs/u64"}, "memoryComplete": {"type": "boolean"},
+        "memoryCount": {"$ref": "#/$defs/u64"}, "clockState": {"$ref": "#/$defs/u64"}, "beginQpc": {"$ref": "#/$defs/optionalU64"},
+        "endQpc": {"$ref": "#/$defs/optionalU64"}, "qpcFrequency": {"$ref": "#/$defs/optionalU64"}
+      }
+    }
+  }
+}

@@ -1,15 +1,15 @@
 #include "ApiNativeExecutionProjection.h"
 #include "ExceptionCallPeriod.h"
 #include "NativeStackHistoricalProjection.h"
-#include "../../KswordCLI/ActionAnalyze/Archive/SegmentInspection.h"
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectNativeStackInstruction.h"
-#include "../../KswordCLI/ActionAnalyze/Project/NativeStorePropagationHistory.h"
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectStorage.h"
+#include "../../KswordCLI/BehaviorAnalysis/Archive/SegmentInspection.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeStackInstruction.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/NativeStorePropagationHistory.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectStorage.h"
 #include <filesystem>
 #include <algorithm>
 #include <array>
 
-namespace Ksword::ActionAnalyze {
+namespace Ksword::BehaviorAnalysis {
 // 只读适配器借用项目已固定的目录，与 API/网络检查点的访问规则一致。
 struct ProjectNativeExecutionAccess {
     static const ProjectStorage::Directory* Root(const ProjectDocument& project)
@@ -29,11 +29,11 @@ struct NativeExecutionHistoryCursor::State {
     DWORD volume = 0, indexHigh = 0, indexLow = 0; // 原目录的真实文件身份。
     std::uint64_t ordinal = 0, sequence = 0; // 只有成功完整段才能推进。
     NativeStackHistoricalProjection stackHistory; // 各完整owner的纯回放状态。
-    ActionAnalyze::NativeStoreHistorySnapshot storeHistory; // 同一成功前缀的不可变store分析，追加失败不改旧快照。
-    ActionAnalyze::Detection::NativeImageWriteAssociationSnapshot imageWriteAssociationHistory; // 与store和Replay共用提交水位，失败时不推进。
-    std::shared_ptr<const ActionAnalyze::Detection::NativeDestinationEntryHistory::State> destinationEntryHistory;
-    std::shared_ptr<ActionAnalyze::ProjectStorage::Directory> directory; // 保留原目录链，防同路径替换后借旧pin。
-    std::vector<std::shared_ptr<ActionAnalyze::ProjectStorage::Handle>> pins; // 封段禁止写入/删除，资源失败明确返回错误。
+    BehaviorAnalysis::NativeStoreHistorySnapshot storeHistory; // 同一成功前缀的不可变store分析，追加失败不改旧快照。
+    BehaviorAnalysis::Detection::NativeImageWriteAssociationSnapshot imageWriteAssociationHistory; // 与store和Replay共用提交水位，失败时不推进。
+    std::shared_ptr<const BehaviorAnalysis::Detection::NativeDestinationEntryHistory::State> destinationEntryHistory;
+    std::shared_ptr<BehaviorAnalysis::ProjectStorage::Directory> directory; // 保留原目录链，防同路径替换后借旧pin。
+    std::vector<std::shared_ptr<BehaviorAnalysis::ProjectStorage::Handle>> pins; // 封段禁止写入/删除，资源失败明确返回错误。
 };
 
 // 只允许本模块按事务读取/替换不透明state；桌面只复制caller-owned游标。
@@ -52,7 +52,7 @@ struct NativeExecutionHistoryCursorAccess {
 namespace {
 
 // 输入真实API引用及该引用所属段的已核验摘要，输出无损坐标；缺摘要为null，sourceSequence不冒充raw序号。
-JsonValue Reference(const ActionAnalyze::Detection::EvidenceRef& reference, std::string_view sha256)
+JsonValue Reference(const BehaviorAnalysis::Detection::EvidenceRef& reference, std::string_view sha256)
 {
     return JsonValue::makeObject({
         {"projectId", JsonValue::makeString(reference.projectId)},
@@ -69,24 +69,24 @@ JsonValue Reference(const ActionAnalyze::Detection::EvidenceRef& reference, std:
 
 // 后台读取传入项目、采样及取消来源；count输出从1连续的实际段数，返回目录核对状态。
 // 缺中间段不能当作成功空尾，取消由上层转换成独立Canceled状态。
-ActionAnalyze::ProjectResult NativeSegmentCount(const ActionAnalyze::ProjectDocument& project,
+BehaviorAnalysis::ProjectResult NativeSegmentCount(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, std::uint64_t& count, const std::function<bool()>& canceled,
-    ActionAnalyze::ProjectStorage::Directory* keptDirectory = nullptr)
+    BehaviorAnalysis::ProjectStorage::Directory* keptDirectory = nullptr)
 {
-    namespace storage = ActionAnalyze::ProjectStorage;
+    namespace storage = BehaviorAnalysis::ProjectStorage;
     count = 0;
-    const auto* root = ActionAnalyze::ProjectNativeExecutionAccess::Root(project); // 本次后台固定的项目目录。
+    const auto* root = BehaviorAnalysis::ProjectNativeExecutionAccess::Root(project); // 本次后台固定的项目目录。
     if (!root)
     {
-        return storage::Failure(ActionAnalyze::ProjectError::NotOpen, "nativeHistoryProject");
+        return storage::Failure(BehaviorAnalysis::ProjectError::NotOpen, "nativeHistoryProject");
     }
     if (!storage::IsUuid(sample))
     {
-        return storage::Failure(ActionAnalyze::ProjectError::InvalidArgument, "nativeHistorySample");
+        return storage::Failure(BehaviorAnalysis::ProjectError::InvalidArgument, "nativeHistorySample");
     }
     storage::Directory directory; // 枚举期间固定完整目录链，不使用 UI 提供的任意路径。
     const auto opened = storage::OpenDirectory(*root, {L"samples", storage::WideAscii(sample), L"raw-native"}, directory);
-    if (opened.error == ActionAnalyze::ProjectError::NotFound)
+    if (opened.error == BehaviorAnalysis::ProjectError::NotFound)
     {
         return {};
     }
@@ -114,7 +114,7 @@ ActionAnalyze::ProjectResult NativeSegmentCount(const ActionAnalyze::ProjectDocu
         const auto name = entry->path().filename().wstring(); // 原生链只允许规范20位段名。
         if (name.size() != 27 || name.substr(20) != L".ksaseg")
         {
-            return storage::Failure(ActionAnalyze::ProjectError::Corrupt, "nativeHistorySegmentName");
+            return storage::Failure(BehaviorAnalysis::ProjectError::Corrupt, "nativeHistorySegmentName");
         }
         std::uint64_t ordinal = 0; // 溢出或非数字文件名不进入链。
         for (std::size_t index = 0; index < 20; ++index)
@@ -122,13 +122,13 @@ ActionAnalyze::ProjectResult NativeSegmentCount(const ActionAnalyze::ProjectDocu
             const auto digit = name[index]; // 当前规范十进制位。
             if (digit < L'0' || digit > L'9' || ordinal > (UINT64_MAX - (digit - L'0')) / 10)
             {
-                return storage::Failure(ActionAnalyze::ProjectError::Corrupt, "nativeHistorySegmentName");
+                return storage::Failure(BehaviorAnalysis::ProjectError::Corrupt, "nativeHistorySegmentName");
             }
             ordinal = ordinal * 10 + (digit - L'0');
         }
         if (!ordinal)
         {
-            return storage::Failure(ActionAnalyze::ProjectError::Corrupt, "nativeHistorySegmentName");
+            return storage::Failure(BehaviorAnalysis::ProjectError::Corrupt, "nativeHistorySegmentName");
         }
         maximum = (std::max)(maximum, ordinal);
         ++count;
@@ -139,7 +139,7 @@ ActionAnalyze::ProjectResult NativeSegmentCount(const ActionAnalyze::ProjectDocu
     }
     if (count != maximum)
     {
-        return storage::Failure(ActionAnalyze::ProjectError::Corrupt, "nativeHistorySegmentGap");
+        return storage::Failure(BehaviorAnalysis::ProjectError::Corrupt, "nativeHistorySegmentGap");
     }
     if (keptDirectory)
     {
@@ -153,8 +153,8 @@ namespace {
 // 只读归档可信前缀的相邻PC模式；与原stackBehavior.recursivePattern分别保留，绝不重算旧规则。
 JsonValue RepeatedExceptionCallSequence(const JsonValue& document, const JsonValue& stack)
 {
-    namespace storage = ActionAnalyze::ProjectStorage;
-    namespace native = ks::cli::action_analyze::control;
+    namespace storage = BehaviorAnalysis::ProjectStorage;
+    namespace native = ks::cli::behavior_analysis::control;
     const auto number = [](const JsonValue& object, std::string_view key, std::uint64_t& out) {
         const auto* value = object.find(key); // 正式PID/TID为UInt，其余无损数值为十进制字符串。
         return value && (value->type() == JsonType::UInt ? value->tryGetU64(out) : storage::GetNumber(object, key, out));
@@ -212,7 +212,7 @@ JsonValue RepeatedExceptionCallSequence(const JsonValue& document, const JsonVal
     // A count and a plausible stop label alone cannot establish a trusted
     // prefix. Verify the original time/read budgets, stop, architecture and
     // frame evidence using the same parser as the archive's strict reader.
-    const auto decoded = ActionAnalyze::ReadNativeExceptionHistoryPrefix(document);
+    const auto decoded = BehaviorAnalysis::ReadNativeExceptionHistoryPrefix(document);
     if (!decoded) return result("unknown", "unwind-receipt-inconsistent");
     const auto& receipt = *decoded->exceptionUnwind;
     if (!boolean(*exception, "stackBoundsAttempted", true) ||
@@ -326,7 +326,7 @@ JsonValue NativeExceptionHistorySummary(const JsonValue& document)
 }
 
 // 兼容需要完整原文集合的旧调用；桌面流式入口不再使用该全量容器。
-NativeExecutionHistory ReadNativeExecutionHistory(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory ReadNativeExecutionHistory(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, const std::function<bool()>& canceled)
 {
     return ReadNativeExecutionHistoryPage(project, sample, 0, UINT64_MAX, canceled);
@@ -337,11 +337,11 @@ enum class CursorUse { Session, SavePage, ResumePage };
 
 // 整批、分页与流式共用唯一核验循环；retainRecords仅控制本页正文持有，不限制采集或核验范围。
 // visitor在当前段全部校验通过后同步调用；返回前仍须由调用方核对整次结果状态。
-NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory ReadNativeExecutionHistoryImpl(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, std::uint64_t after, std::uint64_t limit, const std::function<bool()>& canceled,
     const NativeExecutionProjectedVisitor& visitor, bool retainRecords,
     NativeExecutionHistoryCursor* callerOwned = nullptr,
-    const ActionAnalyze::Detection::StackBehaviorRuleDatabase* currentRules = nullptr,
+    const BehaviorAnalysis::Detection::StackBehaviorRuleDatabase* currentRules = nullptr,
     const NativeExecutionHistoryVisitor& verifiedPrefix = {}, CursorUse cursorUse = CursorUse::Session)
 {
     if (callerOwned && cursorUse == CursorUse::SavePage) callerOwned->Reset();
@@ -349,7 +349,7 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
     if (!limit)
     {
         result.state = NativeHistoryState::Failed;
-        result.problem = ActionAnalyze::ProjectStorage::Failure(ActionAnalyze::ProjectError::InvalidArgument, "nativeHistoryPageLimit");
+        result.problem = BehaviorAnalysis::ProjectStorage::Failure(BehaviorAnalysis::ProjectError::InvalidArgument, "nativeHistoryPageLimit");
         return result;
     }
     std::uint64_t count = 0; // 本轮固定目录中实际存在且连续的段数。
@@ -358,7 +358,7 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
         result.state = NativeHistoryState::Canceled;
         return result;
     }
-    ActionAnalyze::ProjectStorage::Directory directory; // 原循环同次目录pin，用于校验游标身份和新封段。
+    BehaviorAnalysis::ProjectStorage::Directory directory; // 原循环同次目录pin，用于校验游标身份和新封段。
     const auto directoryStatus = NativeSegmentCount(project, sample, count, canceled,
         callerOwned ? &directory : nullptr); // 目录只枚举一次，不重读已验证正文。
     if (canceled && canceled())
@@ -373,7 +373,7 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
         return result;
     }
     result.totalRecords = count;
-    ActionAnalyze::SampleRecord sampleRecord; // 读取真实冻结采样摘要，不补造machine或boot身份。
+    BehaviorAnalysis::SampleRecord sampleRecord; // 读取真实冻结采样摘要，不补造machine或boot身份。
     const auto sampleStatus = project.ReadSample(sample, sampleRecord);
     if (!sampleStatus)
     {
@@ -384,7 +384,7 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
     if (after > count)
     {
         result.state = NativeHistoryState::Failed;
-        result.problem = ActionAnalyze::ProjectStorage::Failure(ActionAnalyze::ProjectError::InvalidArgument, "nativeHistoryPageAfter");
+        result.problem = BehaviorAnalysis::ProjectStorage::Failure(BehaviorAnalysis::ProjectError::InvalidArgument, "nativeHistoryPageAfter");
         return result;
     }
     result.firstOrdinal = after == UINT64_MAX ? after : after + 1;
@@ -403,7 +403,7 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
         if (!haveIdentity && !directory.pins.empty() && cursorUse == CursorUse::Session)
         {
             result.state = NativeHistoryState::Failed;
-            result.problem = ActionAnalyze::ProjectStorage::WinFailure("nativeHistoryCursorDirectory", GetLastError());
+            result.problem = BehaviorAnalysis::ProjectStorage::WinFailure("nativeHistoryCursorDirectory", GetLastError());
             callerOwned->Reset();
             return result;
         }
@@ -458,17 +458,17 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
             staged->indexHigh = identity.nFileIndexHigh;
             staged->indexLow = identity.nFileIndexLow;
         }
-        if (staged) staged->directory = std::make_shared<ActionAnalyze::ProjectStorage::Directory>(std::move(directory));
+        if (staged) staged->directory = std::make_shared<BehaviorAnalysis::ProjectStorage::Directory>(std::move(directory));
         if (cursorUse != CursorUse::SavePage) result.firstOrdinal = start == UINT64_MAX ? start : start + 1;
         result.verifiedRecords = start; // 复用的只是同一封段pin下此前已验的水位。
     }
-    auto storeHistory = ActionAnalyze::NativeStorePropagationHistoryBuilder::Begin(
+    auto storeHistory = BehaviorAnalysis::NativeStorePropagationHistoryBuilder::Begin(
         project.Info()->projectId, std::string(sample), sampleRecord.info.descriptionHash,
-        staged ? staged->storeHistory : ActionAnalyze::NativeStoreHistorySnapshot{});
-    auto imageWriteHistory = ActionAnalyze::Detection::NativeImageWriteAssociationBuilder::Begin(
+        staged ? staged->storeHistory : BehaviorAnalysis::NativeStoreHistorySnapshot{});
+    auto imageWriteHistory = BehaviorAnalysis::Detection::NativeImageWriteAssociationBuilder::Begin(
         project.Info()->projectId, std::string(sample),
-        staged ? staged->imageWriteAssociationHistory : ActionAnalyze::Detection::NativeImageWriteAssociationSnapshot{});
-    ActionAnalyze::Detection::NativeDestinationEntryHistory destinationEntryHistory(
+        staged ? staged->imageWriteAssociationHistory : BehaviorAnalysis::Detection::NativeImageWriteAssociationSnapshot{});
+    BehaviorAnalysis::Detection::NativeDestinationEntryHistory destinationEntryHistory(
         staged ? staged->destinationEntryHistory : nullptr); // 原封段pin确认前缀后复用，失败不提交。
     for (std::uint64_t index = start; index < end; ++index)
     {
@@ -480,21 +480,21 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
             result.stackReplay.clear();
             return result;
         }
-        std::shared_ptr<ActionAnalyze::ProjectStorage::Handle> sealedPin; // 在Read之前固定同一路径的封段字节。
+        std::shared_ptr<BehaviorAnalysis::ProjectStorage::Handle> sealedPin; // 在Read之前固定同一路径的封段字节。
         if (staged && cursorUse != CursorUse::ResumePage)
         {
-            namespace archive = ks::cli::action_analyze::archive;
+            namespace archive = ks::cli::behavior_analysis::archive;
             const auto name = archive::NameInspectionSegment({archive::StreamKind::Raw, ordinal});
             if (!name)
             {
                 result.state = NativeHistoryState::Failed;
-                result.problem = ActionAnalyze::ProjectStorage::Failure(
-                    ActionAnalyze::ProjectError::Corrupt, "nativeHistorySegmentName");
+                result.problem = BehaviorAnalysis::ProjectStorage::Failure(
+                    BehaviorAnalysis::ProjectError::Corrupt, "nativeHistorySegmentName");
                 result.failedOrdinal = ordinal;
                 return result;
             }
-            sealedPin = std::make_shared<ActionAnalyze::ProjectStorage::Handle>();
-            const auto pin = ActionAnalyze::ProjectStorage::OpenFile(*staged->directory,
+            sealedPin = std::make_shared<BehaviorAnalysis::ProjectStorage::Handle>();
+            const auto pin = BehaviorAnalysis::ProjectStorage::OpenFile(*staged->directory,
                 name->fileName, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, *sealedPin);
             if (!pin && cursorUse == CursorUse::SavePage)
             {
@@ -509,8 +509,8 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
                 return result;
             }
         }
-        ActionAnalyze::ArchivedNativeExecution execution; // 当前待核验段，不提前加入输出。
-        const auto status = ActionAnalyze::ReadNativeExecution(project, sample, ordinal, previous, execution);
+        BehaviorAnalysis::ArchivedNativeExecution execution; // 当前待核验段，不提前加入输出。
+        const auto status = BehaviorAnalysis::ReadNativeExecution(project, sample, ordinal, previous, execution);
         // 首个坏段令整页失败；前缀核验不能伪装为本页或后续段成功。
         if (!status)
         {
@@ -525,8 +525,8 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
         if (!stackHistory.Consume(execution, ordinal, stackReplay, ordinal > after ? currentRules : nullptr))
         {
             result.state = NativeHistoryState::Failed;
-            result.problem = ActionAnalyze::ProjectStorage::Failure(
-                ActionAnalyze::ProjectError::Corrupt, "nativeStackOrderedReplay");
+            result.problem = BehaviorAnalysis::ProjectStorage::Failure(
+                BehaviorAnalysis::ProjectError::Corrupt, "nativeStackOrderedReplay");
             result.failedOrdinal = ordinal;
             result.stackReplayProblem = stackReplay; // 明确保留Rejected，不改成成功空页。
             result.records.clear();
@@ -580,8 +580,8 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
     {
         result.state = canceled && canceled() ? NativeHistoryState::Canceled : NativeHistoryState::Failed;
         if (result.state == NativeHistoryState::Failed)
-            result.problem = ActionAnalyze::ProjectStorage::Failure(
-                ActionAnalyze::ProjectError::Corrupt, "nativeStoreHistoryTransaction");
+            result.problem = BehaviorAnalysis::ProjectStorage::Failure(
+                BehaviorAnalysis::ProjectError::Corrupt, "nativeStoreHistoryTransaction");
         result.records.clear();
         result.stackReplay.clear();
         return result; // 不发布分析失败前已消费的部分链，也不推进caller游标。
@@ -592,8 +592,8 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
     {
         result.state = canceled && canceled() ? NativeHistoryState::Canceled : NativeHistoryState::Failed;
         if (result.state == NativeHistoryState::Failed)
-            result.problem = ActionAnalyze::ProjectStorage::Failure(
-                ActionAnalyze::ProjectError::Corrupt, "nativeImageWriteAssociationTransaction");
+            result.problem = BehaviorAnalysis::ProjectStorage::Failure(
+                BehaviorAnalysis::ProjectError::Corrupt, "nativeImageWriteAssociationTransaction");
         result.records.clear();
         result.stackReplay.clear();
         return result; // 映像分析失败或取消不能单独提交store或Replay的新水位。
@@ -621,9 +621,9 @@ NativeExecutionHistory ReadNativeExecutionHistoryImpl(const ActionAnalyze::Proje
 } // namespace
 
 // 显式分页仍从首段核验到本页末尾；旧页界、真实坐标及正文集合保持兼容。
-NativeExecutionHistory ReadNativeExecutionHistoryPage(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory ReadNativeExecutionHistoryPage(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, std::uint64_t after, std::uint64_t limit, const std::function<bool()>& canceled,
-    const ActionAnalyze::Detection::StackBehaviorRuleDatabase* currentRules,
+    const BehaviorAnalysis::Detection::StackBehaviorRuleDatabase* currentRules,
     const NativeExecutionHistoryVisitor& verifiedPrefix, NativeExecutionHistoryCursor* pagePrefix)
 {
     return ReadNativeExecutionHistoryImpl(project, sample, after, limit, canceled, {}, true,
@@ -631,7 +631,7 @@ NativeExecutionHistory ReadNativeExecutionHistoryPage(const ActionAnalyze::Proje
 }
 
 // 完整前链逐段核验并同步消费，records不收集正文；完整store快照与512展示窗口各自持有。
-NativeExecutionHistory VisitNativeExecutionHistory(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory VisitNativeExecutionHistory(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, const NativeExecutionHistoryVisitor& visitor, const std::function<bool()>& canceled,
     NativeExecutionHistoryCursor* pagePrefix)
 {
@@ -643,7 +643,7 @@ NativeExecutionHistory VisitNativeExecutionHistory(const ActionAnalyze::ProjectD
 }
 
 // 三端流式适配器获得同一循环的原文与状态；旧visitor不需要重复核验前缀。
-NativeExecutionHistory VisitNativeExecutionHistoryProjected(const ActionAnalyze::ProjectDocument& project,
+NativeExecutionHistory VisitNativeExecutionHistoryProjected(const BehaviorAnalysis::ProjectDocument& project,
     std::string_view sample, const NativeExecutionProjectedVisitor& visitor, const std::function<bool()>& canceled,
     NativeExecutionHistoryCursor* callerOwned)
 {
@@ -652,13 +652,13 @@ NativeExecutionHistory VisitNativeExecutionHistoryProjected(const ActionAnalyze:
 
 // 输入同轮成功快照和原来源文档，仅替换其分析成员；JSON子节点继续共享原只读数据。
 JsonValue WithNativeStorePropagationHistory(const JsonValue& source,
-    const std::shared_ptr<const ActionAnalyze::NativeStorePropagationHistory>& history, std::uint64_t ordinal)
+    const std::shared_ptr<const BehaviorAnalysis::NativeStorePropagationHistory>& history, std::uint64_t ordinal)
 {
     const auto* fields = source.asObject(); // 非来源对象或缺快照时保持原值，不生成半成功分析。
     if (!fields || !history)
         return source;
     auto updated = *fields; // 只复制顶层字段，完整native正文不重新解析或序列化。
-    const auto analysis = ActionAnalyze::DescribeNativeStorePropagationHistoryRecord(*history, ordinal);
+    const auto analysis = BehaviorAnalysis::DescribeNativeStorePropagationHistoryRecord(*history, ordinal);
     const auto found = std::find_if(updated.begin(), updated.end(), [](const auto& field) {
         return field.first == "storePropagationAnalysis";
     });
@@ -671,7 +671,7 @@ JsonValue WithNativeStorePropagationHistory(const JsonValue& source,
 
 // 输入已核验原生段及真实段号，生成没有API依赖的来源文档；保留完整绑定和寄存器。
 NativeExecutionHistoryEntry NativeExecutionHistorySource(
-    const ActionAnalyze::ArchivedNativeExecution& execution, std::uint64_t ordinal, const JsonValue& stackReplay)
+    const BehaviorAnalysis::ArchivedNativeExecution& execution, std::uint64_t ordinal, const JsonValue& stackReplay)
 {
     const auto count = [](std::uint64_t value) { // 协议计数用十进制字符串保留64位精度。
         return JsonValue::makeString(std::to_string(value));
@@ -681,11 +681,11 @@ NativeExecutionHistoryEntry NativeExecutionHistorySource(
     entry.nativeSequence = execution.end.lastSequence;
     entry.nativeRecordOffset = execution.recordOffset;
     entry.nativeSha256 = execution.sha256;
-    const bool stack = ActionAnalyze::IsNativeStackInstructionRecordDocument(execution.document); // 新类型只作历史证据。
-    const bool imageLoadJournal = ActionAnalyze::IsNativeImageLoadJournalDocument(execution.document);
-    const bool debugThreadEntry = ActionAnalyze::IsNativeDebugThreadEntryDocument(execution.document);
-    const bool selectedStack = ActionAnalyze::IsNativeSelectedStackDocument(execution.document);
-    const bool selectedEvidence = ActionAnalyze::IsNativeSelectedStackEvidenceDocument(execution.document);
+    const bool stack = BehaviorAnalysis::IsNativeStackInstructionRecordDocument(execution.document); // 新类型只作历史证据。
+    const bool imageLoadJournal = BehaviorAnalysis::IsNativeImageLoadJournalDocument(execution.document);
+    const bool debugThreadEntry = BehaviorAnalysis::IsNativeDebugThreadEntryDocument(execution.document);
+    const bool selectedStack = BehaviorAnalysis::IsNativeSelectedStackDocument(execution.document);
+    const bool selectedEvidence = BehaviorAnalysis::IsNativeSelectedStackEvidenceDocument(execution.document);
     const auto* analysis = stack ? execution.document.find("behaviorAnalysis") : nullptr; // 原分析数组始终原样保留。
     const auto trusted = stack || selectedStack || selectedEvidence ? (stackReplay.isNull() ? NativeStackSingleSegmentReadback(execution.document) : stackReplay) : JsonValue{};
     const auto* available = trusted.find("behaviorAnalysisAvailable"); // 可信状态只保存资格，不重复整个分析数组。
@@ -708,8 +708,8 @@ NativeExecutionHistoryEntry NativeExecutionHistorySource(
         {"exceptionSummary", NativeExceptionHistorySummary(execution.document)},
         {"stackReplay", trusted},
         {"behaviorAnalysis", analysisAvailable && analysis ? *analysis : JsonValue{}},
-        {"destinationEntryWitness", ActionAnalyze::IsNativeExecutionDocument(execution.document) ?
-            ActionAnalyze::Detection::NativeDestinationEntryWitness(execution.document) : JsonValue{}},
+        {"destinationEntryWitness", BehaviorAnalysis::IsNativeExecutionDocument(execution.document) ?
+            BehaviorAnalysis::Detection::NativeDestinationEntryWitness(execution.document) : JsonValue{}},
         {"native", execution.document}
     };
     // 只扩展真正的新历史类型；旧档缺声明时不制造selected字段或默认肯定结论。
@@ -725,9 +725,9 @@ NativeExecutionHistoryEntry NativeExecutionHistorySource(
 // 三端在用户显式准备时调用；只消费原读端已核验的来源，旧档不补造私有绑定资格。
 std::optional<NativeExecutionSiteDraft> PrepareNativeExecutionSiteDraft(const JsonValue& source, bool range)
 {
-    namespace storage = ActionAnalyze::ProjectStorage;
+    namespace storage = BehaviorAnalysis::ProjectStorage;
     const auto* native = source.find("native"); // 唯一原生文档，不从请求IP或下一RIP替代实际指令。
-    if (!native || IsNativeExceptionDocument(*native) || !ActionAnalyze::IsNativeExecutionDocument(*native))
+    if (!native || IsNativeExceptionDocument(*native) || !BehaviorAnalysis::IsNativeExecutionDocument(*native))
     {
         return {};
     }
@@ -927,10 +927,10 @@ JsonValue ApiProcessCreateSourceDocument(const ApiProcessCreateFieldsV1& fields,
 }
 
 // 输出包含匹配类型、原包坐标和完整原生文档；历史来源不转换为活停点或放行票据。
-JsonValue NativeExecutionSourceDocument(int kind, const ActionAnalyze::Detection::EvidenceRef* write,
-    const ActionAnalyze::Detection::EvidenceRef& request,
-    const ActionAnalyze::ArchivedNativeExecution& execution, std::uint64_t ordinal,
-    const ActionAnalyze::Detection::ArchivedGraphRecord& requestRecord, std::optional<std::uint64_t> writeOffset,
+JsonValue NativeExecutionSourceDocument(int kind, const BehaviorAnalysis::Detection::EvidenceRef* write,
+    const BehaviorAnalysis::Detection::EvidenceRef& request,
+    const BehaviorAnalysis::ArchivedNativeExecution& execution, std::uint64_t ordinal,
+    const BehaviorAnalysis::Detection::ArchivedGraphRecord& requestRecord, std::optional<std::uint64_t> writeOffset,
     std::string_view mappingSha256, std::string_view writeSha256, std::string_view requestSha256,
     std::optional<std::pair<std::uint64_t, std::uint64_t>> writtenRange)
 {
@@ -955,7 +955,7 @@ JsonValue NativeExecutionSourceDocument(int kind, const ActionAnalyze::Detection
             {"newProtection", count(fields.newProtection)}, {"enterQpc", count(fields.enterQpc)}, {"returnQpc", count(fields.returnQpc)}});
     }
     JsonValue entry = JsonValue::makeNull(); // 各类入口独立保留原包；没有写入也不借请求构造执行事实。
-    const auto fields = ActionAnalyze::Detection::ReadNativeExecutionRequest(requestRecord); // 同一归一值供详情及作用域共用。
+    const auto fields = BehaviorAnalysis::Detection::ReadNativeExecutionRequest(requestRecord); // 同一归一值供详情及作用域共用。
     if (fields)
     {
         const auto& context = requestRecord.apiContext; // AACT1可选请求寄存器，非原生实际现场。
@@ -1035,7 +1035,7 @@ JsonValue NativeExecutionSourceDocument(int kind, const ActionAnalyze::Detection
         {"nativeEndOffset", count(execution.end.byteOffset)},
         {"nativeSha256", JsonValue::makeString(execution.sha256)},
         {"native", execution.document},
-        {"destinationEntryWitness", ActionAnalyze::Detection::NativeDestinationEntryWitness(execution.document, writtenRange)},
+        {"destinationEntryWitness", BehaviorAnalysis::Detection::NativeDestinationEntryWitness(execution.document, writtenRange)},
         {"commonClockVerified", JsonValue::makeBool(false)},
         {"sourceAuthenticated", JsonValue::makeBool(false)},
         {"regionVersionVerified", JsonValue::makeBool(false)},

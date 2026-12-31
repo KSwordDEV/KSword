@@ -8,7 +8,7 @@
 
 namespace Ksword::Evidence {
 namespace {
-namespace n = ks::cli::action_analyze::control;
+namespace n = ks::cli::behavior_analysis::control;
 namespace c = NativeStackStringCodec;
 using V = JsonValue;
 V Number(std::uint64_t value) { return V::makeU64Text(value, U64Format::Decimal); }

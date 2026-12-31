@@ -5,7 +5,7 @@
 
 namespace Ksword::Features::Network {
 
-// 独立流量页与 ActionAnalyze 弹窗共用同一个设置对象、控件与规则编译器。
+// 独立流量页与 BehaviorAnalysis 弹窗共用同一个设置对象、控件与规则编译器。
 struct TrafficFilterSettings {
     std::vector<ks::r3::monitor::TrafficFilterDraft> drafts{1}; // 未应用草稿，关闭弹窗不丢失。
     std::vector<ks::r3::monitor::TrafficFilterGroup> active; // 显式应用后才替换活动规则。
@@ -17,7 +17,7 @@ struct TrafficFilterSettings {
 HWND CreateTrafficFilterPage(HWND parent, const RECT& bounds,
     std::shared_ptr<TrafficFilterSettings> settings);
 
-// 原生流量监控页工厂：独立于 ActionAnalyze 项目与采样，不自动启动采集。
+// 原生流量监控页工厂：独立于 BehaviorAnalysis 项目与采样，不自动启动采集。
 HWND CreateTrafficMonitorPage(HWND parent, const RECT& bounds);
 
 } // namespace Ksword::Features::Network

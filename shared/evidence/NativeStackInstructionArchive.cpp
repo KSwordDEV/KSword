@@ -3,7 +3,7 @@
 #include <stdexcept>
 
 namespace Ksword::Evidence {
-namespace project = ActionAnalyze;
+namespace project = BehaviorAnalysis;
 
 // 首次实际使用时冻结规则库；坏包同样冻结，后续Describe和重试不读文件。
 void NativeStackInstructionArchive::Initialize()

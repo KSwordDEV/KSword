@@ -3421,7 +3421,7 @@ namespace apimon
             wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{}; // 只含技术范围和错误，不把失败发布为已武装。
             swprintf_s(detail, L"nonimage-execution-unavailable address=0x%llx bytes=%llu error=%lu",
                 address, static_cast<unsigned long long>(bytes), error);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ActionAnalyze", L"TransferHandoff",
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"BehaviorAnalysis", L"TransferHandoff",
                 error, detail, true, 0, ApiCallDuration{});
             WriteHookLastError(savedError);
         }
@@ -4074,7 +4074,7 @@ namespace apimon
             swprintf_s(detail, L"handoff-v2 operation=%llu kind=%lu targetPid=%lu creation=%llu address=0x%llx armed=%u rangeBase=0x%llx rangeBytes=%llu error=%lu",
                 request.operationId, request.kind, request.targetPid, creation, address, armed ? 1u : 0u,
                 response.rangeBase, response.rangeBytes, error);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ActionAnalyze", L"TransferHandoff",
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"BehaviorAnalysis", L"TransferHandoff",
                 error, detail, true, armed ? 1 : 0, ApiCallDuration{}, 0, request.operationId); // 原包结构化编号与准入回执一致。
             WriteHookLastError(savedError);
         }
@@ -4350,7 +4350,7 @@ namespace apimon
                 swprintf_s(detail, L"image-protection-handoff-v2 operation=%llu targetPid=%lu creation=%llu address=0x%llx bytes=%llu protection=%lu phase=%lu accepted=%u error=%lu terminalRequired=%u",
                     operation_, pid_, creation_, span.base, span.bytes, protection_, phase, accepted ? 1u : 0u, error,
                     span.terminalRequired ? 1u : 0u);
-                SendRawEventWithMetrics(m::EventCategory::Memory, L"ActionAnalyze", L"TransferHandoff",
+                SendRawEventWithMetrics(m::EventCategory::Memory, L"BehaviorAnalysis", L"TransferHandoff",
                     error, detail, true, accepted ? 1 : 0, ApiCallDuration{}, 0, operation_);
                 return accepted;
             }
@@ -4453,7 +4453,7 @@ namespace apimon
             wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
             swprintf_s(detail, L"write-observation-preparation operation=%llu kind=%lu targetPid=%lu creation=%llu ready=%u error=%lu",
                 request.operationId, request.kind, request.targetPid, request.targetCreation, ready ? 1u : 0u, error);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ActionAnalyze", L"TransferHandoff",
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"BehaviorAnalysis", L"TransferHandoff",
                 error, detail, true, ready ? 1 : 0, ApiCallDuration{}, 0, request.operationId);
             WriteHookLastError(savedError);
             return request.operationId; // 失败也沿原操作号保存；原内存API返回值及实际长度独立记录。
@@ -7335,7 +7335,7 @@ namespace apimon
             wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
             swprintf_s(detail, L"section-observation operation=%llu kind=%lu targetPid=%lu creation=%llu ready=%u error=%lu",
                 request.operationId, request.kind, request.targetPid, request.targetCreation, ready ? 1u : 0u, error);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ActionAnalyze", L"TransferHandoff",
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"BehaviorAnalysis", L"TransferHandoff",
                 error, detail, true, ready ? 1 : 0, ApiCallDuration{}, 0, request.operationId);
         }
 

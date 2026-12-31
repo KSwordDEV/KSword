@@ -12,7 +12,7 @@
 
 namespace Ksword::Evidence {
 namespace {
-namespace n = ks::cli::action_analyze::control;
+namespace n = ks::cli::behavior_analysis::control;
 using V = JsonValue;
 // 标量编码：无符号整数/枚举统一为规范十进制字符串，缺值保留 JSON null。
 V Number(std::uint64_t value)

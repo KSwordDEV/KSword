@@ -56,7 +56,7 @@ inline bool Envelope(const ks::winapi_monitor::ApiMonitorEventPacket& packet) no
         packet.resultKind == static_cast<std::uint32_t>(m::EventResultKind::EntryOnly) &&
         packet.resultCode == 0 && packet.apiId == 0 && packet.snapshotIndex == 0 && packet.snapshotCount == 0 &&
         packet.snapshotRevision == 0 && packet.hookAddress == 0 &&
-        Text(packet.moduleName) == L"ActionAnalyze" && Text(packet.apiName) == L"CallbackPreEntry";
+        Text(packet.moduleName) == L"BehaviorAnalysis" && Text(packet.apiName) == L"CallbackPreEntry";
 }
 
 inline bool Fields(const ks::winapi_monitor::ApiMonitorEventPacket& packet,

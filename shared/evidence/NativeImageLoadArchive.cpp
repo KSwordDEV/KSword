@@ -1,7 +1,7 @@
 #include "NativeImageLoadArchive.h"
 
 namespace Ksword::Evidence {
-namespace project = ActionAnalyze;
+namespace project = BehaviorAnalysis;
 
 // 返回失败并同时保存首因与当前恢复错误；恢复成功也不抹去首因。
 bool NativeImageLoadArchive::Fail(project::ProjectResult result) noexcept
@@ -19,7 +19,7 @@ bool NativeImageLoadArchive::ReadyToRelease() const noexcept
 
 bool NativeImageLoadArchive::Drain(project::ProjectDocument* document, std::string_view sample,
     std::uint64_t& nextOrdinal, std::optional<std::uint64_t>& previous,
-    std::shared_ptr<const ks::cli::action_analyze::control::NativeImageLoadEvidence> source,
+    std::shared_ptr<const ks::cli::behavior_analysis::control::NativeImageLoadEvidence> source,
     bool retired, bool retry, bool laneBlocked)
 {
     configurationKnown_ = true;

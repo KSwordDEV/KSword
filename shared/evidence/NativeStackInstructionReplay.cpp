@@ -16,7 +16,7 @@
 
 namespace Ksword::Evidence {
 namespace {
-namespace n = ks::cli::action_analyze::control;
+namespace n = ks::cli::behavior_analysis::control;
 using V = JsonValue;
 // Numeric IDs are the existing serializer contract and the companion schema.
 static_assert(static_cast<unsigned>(n::NativeStackGap::BudgetExceeded) == 18);

@@ -97,7 +97,7 @@ bool TryBuildApiCallbackEntryPacket(const ApiCallbackRegistrationIdentity& regis
     packet.pid = entry.currentPid;
     packet.tid = entry.currentTid;
     packet.operationId = entry.operationId;
-    constexpr wchar_t module[] = L"ActionAnalyze", api[] = L"CallbackPreEntry";
+    constexpr wchar_t module[] = L"BehaviorAnalysis", api[] = L"CallbackPreEntry";
     std::copy(std::begin(module), std::end(module), std::begin(packet.moduleName));
     std::copy(std::begin(api), std::end(api), std::begin(packet.apiName));
     std::copy(metadata.definitionSha256.begin(), metadata.definitionSha256.end(), packet.definitionSha256);

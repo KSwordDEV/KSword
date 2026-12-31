@@ -1,8 +1,8 @@
 #pragma once
 
 #include "EvidenceJson.h"
-#include "../../KswordCLI/ActionAnalyze/Control/NativeStackInstructionFacts.h"
-#include "../../KswordCLI/ActionAnalyze/Control/NativeStackVectorWriteEffects.h"
+#include "../../KswordCLI/BehaviorAnalysis/Control/NativeStackInstructionFacts.h"
+#include "../../KswordCLI/BehaviorAnalysis/Control/NativeStackVectorWriteEffects.h"
 
 namespace Ksword::Evidence {
 
@@ -12,10 +12,10 @@ namespace Ksword::Evidence {
 // 原owner冻结的单指令原始事实与派生事实的共同正文；不读现场、不获取控制资格。
 // 此投影不认证外部JSON，也不以正文生成成功代替raw-native刷盘或历史生命周期核验。
 JsonValue NativeStackInstructionDocument(
-    const ks::cli::action_analyze::control::NativeStackFactResult& result);
+    const ks::cli::behavior_analysis::control::NativeStackFactResult& result);
 
 // Full original vector input and all derived bytes/intersections; no frame authority.
 JsonValue NativeStackVectorWriteDocument(
-    const ks::cli::action_analyze::control::NativeStackVectorWriteEvidence& evidence);
+    const ks::cli::behavior_analysis::control::NativeStackVectorWriteEvidence& evidence);
 
 } // namespace Ksword::Evidence

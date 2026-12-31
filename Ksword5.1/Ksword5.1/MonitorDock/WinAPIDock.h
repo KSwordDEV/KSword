@@ -133,7 +133,7 @@ public:
     std::shared_ptr<const ks::monitor::WinAPIFilterSnapshot> eventFilterSnapshot() const;
 
     // GUI线程从原活控件或api-monitor-view.ini冻结四项Raw草稿；首次缺项使用原控件默认，不读PID会话INI。
-    // 返回拥有型值供ActionAnalyze启动使用，调用后修改控件不会影响本轮worker。
+    // 返回拥有型值供BehaviorAnalysis启动使用，调用后修改控件不会影响本轮worker。
     static std::map<std::wstring, std::wstring> freezeRawCaptureOptions();
 
 protected:

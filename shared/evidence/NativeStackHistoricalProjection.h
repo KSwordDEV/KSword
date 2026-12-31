@@ -1,19 +1,19 @@
 #pragma once
 
 #include "NativeStackInstructionReplay.h"
-#include "../../KswordCLI/ActionAnalyze/Project/ProjectNativeExecution.h"
+#include "../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeExecution.h"
 
 #include <map>
 #include <tuple>
 
-namespace Ksword::ActionAnalyze::Detection { struct StackBehaviorRuleDatabase; }
+namespace Ksword::BehaviorAnalysis::Detection { struct StackBehaviorRuleDatabase; }
 
 namespace Ksword::Evidence {
 
 // 同一步执行的最小强身份，只用于消除重复投影；不保留大份pre/post或执行JSON。
 struct NativeStackHistoricalCompletion {
-    ks::cli::action_analyze::control::NativeEventKey event; // 原完成事件。
-    ks::cli::action_analyze::control::ThreadIdentity thread; // 原强线程UUID。
+    ks::cli::behavior_analysis::control::NativeEventKey event; // 原完成事件。
+    ks::cli::behavior_analysis::control::ThreadIdentity thread; // 原强线程UUID。
     std::uint64_t pid = 0, tid = 0; // 原操作系统对象编号。
     std::uint64_t processCreationTime = 0, threadCreationTime = 0; // 原对象创建代次。
     std::uint64_t startIp = 0, endIp = 0, sp = 0; // 原指令起止与完成SP。
@@ -29,19 +29,19 @@ public:
     // record不可来自任意JSON；它必须是ReadNativeExecution本次已核验的结果。
     // 返回false表示派生与历史矛盾，readback仍保留Rejected的明确原因。
     // currentRules仅借用本次冻结库；Verified时在readback单独返回当前分析，绝不改record。
-    bool Consume(const ActionAnalyze::ArchivedNativeExecution& record,
+    bool Consume(const BehaviorAnalysis::ArchivedNativeExecution& record,
         std::uint64_t ordinal, JsonValue& readback,
-        const ActionAnalyze::Detection::StackBehaviorRuleDatabase* currentRules = nullptr);
+        const BehaviorAnalysis::Detection::StackBehaviorRuleDatabase* currentRules = nullptr);
     std::uint64_t LastOrdinal() const noexcept { return ordinal_; }
 
 private:
     using OwnerKey = std::tuple<std::string, std::string, std::string, std::string>;
     struct OwnerState {
         struct SelectedSource {
-            ks::cli::action_analyze::control::NativeSelectedStackRecord record;
+            ks::cli::behavior_analysis::control::NativeSelectedStackRecord record;
             std::uint64_t ordinal = 0;
             std::string sha256;
-            ks::cli::action_analyze::archive::RawEvidenceBoundary end;
+            ks::cli::behavior_analysis::archive::RawEvidenceBoundary end;
         };
         NativeStackInstructionReplay replay; // 只由本owner原始pre/post推进的纯状态。
         std::optional<NativeStackHistoricalCompletion> completed; // 最近已核验step的最小完成身份。
@@ -50,12 +50,12 @@ private:
         std::uint64_t sequence = 0; // 原owner的stack队列序号，断号必须清退。
         std::uint64_t eventSerial = 0; // 连无原始快照的gap也保留历史水位，不能随后倒序认CALL。
         bool unknownPrefix = false; // 缺失前序时不沿后续记录补造帧资格。
-        std::optional<ks::cli::action_analyze::control::NativeSelectedStackRecord> selectedStack;
+        std::optional<ks::cli::behavior_analysis::control::NativeSelectedStackRecord> selectedStack;
         bool selectedStackRetired = false;
         std::map<std::uint64_t, SelectedSource> selectedSources;
         std::uint64_t selectedEvidenceSequence = 0, selectedEvidenceTick = 0;
-        std::map<std::pair<std::uint32_t, std::uint64_t>, ks::cli::action_analyze::control::NativeSelectedStackRecovery> selectedRecovery;
-        std::map<std::pair<std::uint64_t, bool>, ks::cli::action_analyze::control::NativeSelectedStackAckLocation> selectedAcks;
+        std::map<std::pair<std::uint32_t, std::uint64_t>, ks::cli::behavior_analysis::control::NativeSelectedStackRecovery> selectedRecovery;
+        std::map<std::pair<std::uint64_t, bool>, ks::cli::behavior_analysis::control::NativeSelectedStackAckLocation> selectedAcks;
         bool selectedCleanupComplete = false;
     };
     std::map<OwnerKey, OwnerState> owners_; // 完整owner隔离，不按PID或backend单键合并。
