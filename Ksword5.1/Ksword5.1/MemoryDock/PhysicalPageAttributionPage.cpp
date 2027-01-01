@@ -1,6 +1,7 @@
 #include "../UI/KeyboardItemActivation.h"
 #include "../UI/MemoryPageNavigationSchema.h"
 #include "PhysicalPageAttributionPage.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记常驻的结果接收轮询。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -596,6 +597,16 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     };
     auto* timer = new QTimer(this);
     timer->setInterval(150);
+    // 后台任务登记：该定时器从构造起一直运行，负责接收扫描、筛选等后台任务的结果。
+    // 暂停会让页面停在“处理中”，因此不提供暂停和改间隔，只在任务中心如实显示。
+    ks::ui::BackgroundTaskRegistry::Policy resultPolicy; // resultPolicy：结果接收轮询的控制策略。
+    resultPolicy.canPause = false;
+    resultPolicy.canChangeInterval = false;
+    resultPolicy.allowMultipleInstances = false;
+    resultPolicy.minimumIntervalMs = 1;
+    resultPolicy.restriction = QStringLiteral("此轮询负责接收后台结果，不能暂停。");
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.pfn_results"),
+        QStringLiteral("物理页归因结果接收"), QStringLiteral("内存"), timer, std::move(resultPolicy));
     connect(timer, &QTimer::timeout, this, [this] { poll(); });
     timer->start();
     retranslate();

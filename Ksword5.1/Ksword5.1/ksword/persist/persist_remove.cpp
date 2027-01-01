@@ -47,6 +47,8 @@
 
 // 证书私钥删除走 CNG（NCrypt*），主工程链接表里没有这个库。
 #pragma comment(lib, "ncrypt.lib")
+// 删除用户环境变量后广播 WM_SETTINGCHANGE 用到 SendMessageTimeoutW（User32）；主工程已链接，这里写明便于单独编译。
+#pragma comment(lib, "User32.lib")
 
 namespace ks::persist
 {
@@ -64,6 +66,16 @@ namespace ks::persist
 
         // kEmptyKeyMinimumDepth 用途：空容器键删除的最少段数（例如 Software\Ksword，仅在确认为空时）。
         constexpr std::size_t kEmptyKeyMinimumDepth = 2;
+
+        // kUserEnvironmentKey 用途：当前用户环境变量键。它不在 HKCU\Software 之下、子键路径也只有一段，
+        // 只允许“删清单列出的值”这一种处理（值名只取自清单，例如构建脚本写的 KSWORD_QT_DIR），从不删键本身、从不改其它值。
+        constexpr const wchar_t* kUserEnvironmentKey = L"HKCU\\Environment";
+
+        // kUserEnvironmentMinimumDepth 用途：删 HKCU\Environment 下指定值时的最少段数（Environment 只有一段）。
+        constexpr std::size_t kUserEnvironmentMinimumDepth = 1;
+
+        // kEnvironmentBroadcastTimeoutMs 用途：删掉用户环境变量后通知各顶层窗口重新读取时，每个窗口的应答超时（毫秒）。
+        constexpr UINT kEnvironmentBroadcastTimeoutMs = 1000;
 
         // kEtwNameChars 用途：停止 ETW 会话时为会话名与日志文件名各预留的宽字符数。
         constexpr std::size_t kEtwNameChars = 1024;
@@ -155,6 +167,33 @@ namespace ks::persist
         bool IsFileSystemUnit(UnitKind unit)
         {
             return unit == UnitKind::File || unit == UnitKind::Directory || unit == UnitKind::FileSet;
+        }
+
+        // IsUserEnvironmentKey 作用：判断注册表位置是否正是当前用户环境变量键 HKCU\Environment（不区分大小写）。
+        // 调用方式：删指定值时放宽允许根与最少段数、删除后决定是否通知窗口时调用；IsUserEnvironmentKey(operand)。
+        // 传入：location 为规范注册表位置。传出：是该键本身返回 true（其子键不算）。
+        bool IsUserEnvironmentKey(const std::wstring& location)
+        {
+            return SameLocation(location, kUserEnvironmentKey);
+        }
+
+        // NotifyEnvironmentChanged 作用：删掉用户环境变量后广播 WM_SETTINGCHANGE（参数为 "Environment"），
+        //       让资源管理器等程序重新读取环境变量，之后从它们启动的程序就不再带被删的变量。
+        // 调用方式：DeleteOperands 删除 HKCU\Environment 下的值成功后调用；退出阶段不调用，避免拖长退出。
+        // 传入：无。传出：无；广播失败或某个窗口无响应都不影响删除结论。
+        void NotifyEnvironmentChanged()
+        {
+            // broadcastResult：SendMessageTimeoutW 要求的应答输出，这里不使用。
+            DWORD_PTR broadcastResult = 0;
+            // SMTO_ABORTIFHUNG：跳过已挂起的窗口；每个窗口最多等待 kEnvironmentBroadcastTimeoutMs。
+            (void)::SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                reinterpret_cast<LPARAM>(L"Environment"),
+                SMTO_ABORTIFHUNG,
+                kEnvironmentBroadcastTimeoutMs,
+                &broadcastResult);
         }
 
         // ParentDirectory 作用：返回路径最后一个反斜杠之前的部分；没有反斜杠时返回空串。
@@ -927,6 +966,8 @@ namespace ks::persist
                 locate.startupFolder,
                 locate.systemRoot.empty() ? std::wstring() : locate.systemRoot + L"\\Temp",
                 locate.lightDir,
+                locate.desktop,
+                locate.userCache,
             };
             // best：目前找到的最长匹配根。
             std::wstring best;
@@ -1325,6 +1366,7 @@ namespace ks::persist
         }
 
         // DeleteRegistryValues 作用：删除键下清单列出的值（值名只取自清单），不删键本身。
+        // 说明：HKCU\Environment 只有一段，按 kUserEnvironmentMinimumDepth 检查；其余键仍要求至少三段。
         ItemResult DeleteRegistryValues(const std::wstring& location, const std::vector<std::wstring>& valueNames, bool elevated)
         {
             if (valueNames.empty())
@@ -1334,7 +1376,9 @@ namespace ks::persist
             HKEY root = nullptr;
             std::wstring subKey;
             ItemResult rejection;
-            if (!PrepareRegistryItem(location, kTreeMinimumDepth, &root, &subKey, &rejection))
+            // minimumDepth：本键要求的最少段数（环境变量键例外地允许一段）。
+            const std::size_t minimumDepth = IsUserEnvironmentKey(location) ? kUserEnvironmentMinimumDepth : kTreeMinimumDepth;
+            if (!PrepareRegistryItem(location, minimumDepth, &root, &subKey, &rejection))
             {
                 return rejection;
             }
@@ -1445,8 +1489,9 @@ namespace ks::persist
         // CertificateLocation：解析后的证书位置。
         struct CertificateLocation
         {
-            std::wstring storeName;          // storeName：系统存储名（"MY" 或 "ROOT"）。
+            std::wstring storeName;          // storeName：系统存储名（"MY"、"ROOT" 或 "TRUSTEDPUBLISHER"）。
             std::vector<BYTE> thumbprint;    // thumbprint：20 字节 SHA-1 指纹。
+            bool machine = false;            // machine：是否为本机（LocalMachine）存储；本机只允许 ROOT 与 TRUSTEDPUBLISHER。
         };
 
         // HexValue 作用：返回十六进制字符的值；不是十六进制字符返回 -1。
@@ -1464,17 +1509,34 @@ namespace ks::persist
             return -1;
         }
 
-        // ParseCertificateLocation 作用：解析 "CurrentUser\My\<40 位指纹>" 或 "CurrentUser\Root\<指纹>"。
+        // ParseCertificateLocation 作用：解析 "CurrentUser\<My|Root|TrustedPublisher>\<40 位指纹>"，
+        //       或 "LocalMachine\<Root|TrustedPublisher>\<指纹>"（只用于构建脚本导入的驱动测试证书，删除需要管理员）。
+        // 传入：location 为重新检查得到的规范位置；parsed 为输出。传出：格式与存储名都在白名单内返回 true。
         bool ParseCertificateLocation(const std::wstring& location, CertificateLocation* parsed)
         {
-            const std::wstring prefix = L"CurrentUser\\";
-            if (location.size() <= prefix.size() || ::_wcsnicmp(location.c_str(), prefix.c_str(), prefix.size()) != 0)
+            // userPrefix / machinePrefix：两种存储位置前缀；prefixLength：识别出的前缀长度。
+            const std::wstring userPrefix = L"CurrentUser\\";
+            const std::wstring machinePrefix = L"LocalMachine\\";
+            std::size_t prefixLength = 0;
+            if (location.size() > userPrefix.size()
+                && ::_wcsnicmp(location.c_str(), userPrefix.c_str(), userPrefix.size()) == 0)
+            {
+                prefixLength = userPrefix.size();
+                parsed->machine = false;
+            }
+            else if (location.size() > machinePrefix.size()
+                && ::_wcsnicmp(location.c_str(), machinePrefix.c_str(), machinePrefix.size()) == 0)
+            {
+                prefixLength = machinePrefix.size();
+                parsed->machine = true;
+            }
+            else
             {
                 return false;
             }
 
             // rest：存储名与指纹，形如 "My\ABCD..."。
-            const std::wstring rest = location.substr(prefix.size());
+            const std::wstring rest = location.substr(prefixLength);
             const std::size_t separator = rest.find(L'\\');
             if (separator == std::wstring::npos)
             {
@@ -1482,13 +1544,18 @@ namespace ks::persist
             }
             const std::wstring store = rest.substr(0, separator);
             const std::wstring hex = rest.substr(separator + 1);
-            if (::_wcsicmp(store.c_str(), L"MY") == 0)
+            // 存储白名单：当前用户 MY / ROOT / TRUSTEDPUBLISHER；本机只允许 ROOT 与 TRUSTEDPUBLISHER（从不碰本机个人存储）。
+            if (!parsed->machine && ::_wcsicmp(store.c_str(), L"MY") == 0)
             {
                 parsed->storeName = L"MY";
             }
             else if (::_wcsicmp(store.c_str(), L"ROOT") == 0)
             {
                 parsed->storeName = L"ROOT";
+            }
+            else if (::_wcsicmp(store.c_str(), L"TRUSTEDPUBLISHER") == 0)
+            {
+                parsed->storeName = L"TRUSTEDPUBLISHER";
             }
             else
             {
@@ -1521,6 +1588,21 @@ namespace ks::persist
         HCERTSTORE OpenCurrentUserStore(const std::wstring& storeName, bool readOnly)
         {
             DWORD flags = static_cast<DWORD>(CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG);
+            if (readOnly)
+            {
+                flags |= static_cast<DWORD>(CERT_STORE_READONLY_FLAG);
+            }
+            // physicalName：系统存储名与物理存储名，用反斜杠分隔。
+            const std::wstring physicalName = storeName + L"\\.Default";
+            return ::CertOpenStore(CERT_STORE_PROV_PHYSICAL_W, 0, 0, flags, physicalName.c_str());
+        }
+
+        // OpenLocalMachineStore 作用：打开本机的物理证书存储（"<存储>\.Default"），只用于删除驱动测试证书。
+        // 说明：只开 .Default 物理存储，不涉及组策略或企业分发的证书；可写打开需要管理员，未提权时由调用方按需管理员处理。
+        // 传入：storeName 为 "ROOT" 或 "TRUSTEDPUBLISHER"；readOnly 为是否只读。传出：句柄或 nullptr。
+        HCERTSTORE OpenLocalMachineStore(const std::wstring& storeName, bool readOnly)
+        {
+            DWORD flags = static_cast<DWORD>(CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_OPEN_EXISTING_FLAG);
             if (readOnly)
             {
                 flags |= static_cast<DWORD>(CERT_STORE_READONLY_FLAG);
@@ -1731,8 +1813,10 @@ namespace ks::persist
                 return ItemSkipped(RemoveFailure::LocationChanged, 0);
             }
 
-            // 以可写方式打开已有存储；存储不存在时证书自然也不存在。
-            HCERTSTORE store = OpenCurrentUserStore(parsed.storeName, false);
+            // 以可写方式打开已有存储（本机存储需要管理员）；存储不存在时证书自然也不存在。
+            HCERTSTORE store = parsed.machine
+                ? OpenLocalMachineStore(parsed.storeName, false)
+                : OpenCurrentUserStore(parsed.storeName, false);
             if (store == nullptr)
             {
                 const DWORD error = ::GetLastError();
@@ -1750,8 +1834,9 @@ namespace ks::persist
             }
 
             // keyInfo：删除证书前读出的私钥信息；deleteKey：是否随证书删除私钥；keepForeignKey：私钥不是 KSword 会建的那种，保留并记为残留。
+            // 本机存储里只登记了不带私钥的驱动测试证书，即使读到私钥信息也从不删（那不是当前用户的私钥）。
             const std::vector<BYTE> keyInfo = ReadKeyProvInfo(context);
-            bool deleteKey = !keyInfo.empty();
+            bool deleteKey = !keyInfo.empty() && !parsed.machine;
             bool keepForeignKey = false;
             if (deleteKey && parsed.storeName == L"ROOT" && CertificateExistsInStore(L"MY", parsed.thumbprint))
             {
@@ -2253,6 +2338,8 @@ namespace ks::persist
 
             // 累加结果；删掉的文件与注册表键向上清理确认已空的父级（只在允许根之内）。
             const bool cleanParents = IsFileSystemUnit(row.unit) || row.unit == UnitKind::RegistryKey;
+            // environmentChanged：本次是否删掉了 HKCU\Environment 下的值（需要通知各窗口重新读取环境变量）。
+            bool environmentChanged = false;
             for (std::size_t index = 0; index < results.size() && index < operands.size(); ++index)
             {
                 ApplyItemResult(results[index], outcome, &attempted);
@@ -2260,6 +2347,15 @@ namespace ks::persist
                 {
                     RemoveEmptyParents(session.locate, operands[index]);
                 }
+                if (row.unit == UnitKind::RegistryValue && results[index].removed && IsUserEnvironmentKey(operands[index]))
+                {
+                    environmentChanged = true;
+                }
+            }
+            // 交互删除时广播环境变量已变化；退出阶段不广播，避免在 10 秒上限内等待无响应的窗口。
+            if (environmentChanged && !options.exitPhase)
+            {
+                NotifyEnvironmentChanged();
             }
             return attempted;
         }
@@ -2380,11 +2476,14 @@ namespace ks::persist
             }
             // 注册表子项同样必须严格位于允许根之内（HKCU\Software、HKLM\SOFTWARE、KswordARK 服务键），
             // 与文件系统的允许根检查对称；清单位置都满足，这里只防将来清单写错。
+            // 唯一例外：“删指定值”的行可以是 HKCU\Environment 本身（只删清单列出的 KSword 专用变量，键与其它值不动）。
             if (row->unit == UnitKind::RegistryKey || row->unit == UnitKind::RegistryValue)
             {
                 for (const std::wstring& operand : operands)
                 {
-                    if (!IsInsideAllowedRoot(session->locate, operand))
+                    // environmentValues：本项是否为环境变量键下的指定值删除。
+                    const bool environmentValues = row->unit == UnitKind::RegistryValue && IsUserEnvironmentKey(operand);
+                    if (!environmentValues && !IsInsideAllowedRoot(session->locate, operand))
                     {
                         return SkipOutcome(outcome, target, RemoveFailure::LocationChanged, 0);
                     }

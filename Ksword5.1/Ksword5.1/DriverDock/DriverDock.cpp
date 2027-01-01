@@ -1,5 +1,6 @@
 #include "../UI/AsyncOperation.h"
 #include "DriverDock.Internal.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记内核调试输出捕获会话。
 #include "../UI/AsyncOperation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableFreezeSupport.h"
@@ -513,6 +514,14 @@ DriverDock::DriverDock(QWidget* parent)
     m_serviceStatusOperation->setStateChangedCallback(recoverDelivery);
     m_serviceRegistrationOperation->setStateChangedCallback(recoverDelivery);
     updateDebugCaptureButtonState();
+
+    // 后台任务登记：内核调试输出捕获开始后由独立后台线程持续读取，切到其他页面也不停。
+    // 任务中心只读取捕获是否在运行（与本页“捕获运行中”状态同源），开始与停止仍在本页操作。
+    ks::ui::BackgroundTaskRegistry::External debugCaptureSession; // debugCaptureSession：只读取捕获会话是否存在。
+    debugCaptureSession.running = [this]() { return m_debugCaptureSession != nullptr; };
+    ks::ui::BackgroundTaskRegistry::instance().addExternal(QStringLiteral("driver.debug_output"),
+        QStringLiteral("内核调试输出捕获"), QStringLiteral("驱动"), this, std::move(debugCaptureSession),
+        QStringLiteral("此会话由所属页面管理，不能在这里暂停。"));
 
     info << initEvent
         << driverText("driver.log.initialized", QStringLiteral("[DriverDock] 驱动页初始化完成。"))

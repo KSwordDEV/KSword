@@ -2,7 +2,7 @@
 //
 // 清单是这个页面唯一的白名单：页面不做任何按名字猜测的扫描，删除接口也只接受清单里的位置。
 // 清单写错不会报错，只会安静地删错东西或漏掉东西，所以这里守住几条不变式：
-// - ID 唯一且与设计清单（83 项盘点 + 空父级 + 7 项补充 = 91 项）一一对应；
+// - ID 唯一且与设计清单（83 项盘点 + 空父级 + 7 项补充 + 11 项覆盖补齐 = 102 项）一一对应；
 // - 每个位置模板以根标记开头，且没有任何位置等于根本身（HKCU\Software\Ksword、主程序目录、%TEMP% 等）；
 // - 共享位置只看不改、位置不固定的条目从不删除、退出时回写的条目不能立即删除；
 // - 大体积条目不进退出队列（唯一例外在本文件里点名登记）；
@@ -11,7 +11,7 @@
 // 期望值全部写成字面量，不调用被测实现计算。
 //
 // 断言条数（scripts/ksword-expected-suites.json 的 minAssertions 依据，全部无条件执行）：
-//   身份与查找 12、文字 3、位置 13、处理方式 15、逐项抽查 10，合计 53。
+//   身份与查找 12、文字 3、位置 13、处理方式 15、逐项抽查 12，合计 55。
 // 每条“逐项”不变式只计一次断言：遍历全部条目，未通过的条目 ID 打到错误输出，再按整体结果断言一次。
 
 #include "TestSupport.h"
@@ -47,6 +47,9 @@ constexpr const wchar_t* kSuiteName = L"PERSIST catalog";
 // kExpectedIds：设计清单的全部 ID（persist-inventory.json 的 83 项、empty_containers、补充的 7 项）。
 // 补充项之一 qs_detail_layout：列表页右侧详情面板的收起 / 关闭状态（DetailLayout 设置组）。
 // 补充项之一 qs_verdict_guidance：列表下方原因与建议说明条的关闭状态（VerdictGuidance 设置组）。
+// 覆盖补齐的 11 项（最后三行）：构建脚本写的环境变量、虚拟定位写的两处系统设置、安装程序的快捷方式与界面图片、
+// KSword MCP 的 npm 运行环境与源码安装目录、开启诊断或性能采集的构建才写的两份记录、
+// 构建时签名脚本导入的驱动测试证书（当前用户与本机各一条）。
 constexpr const char* kExpectedIds[] = {
     "qs_navigator", "qs_detail_layout", "qs_verdict_guidance", "qs_guides", "qs_mouseless_tutorial", "qs_safety_confirm", "qs_safety_kvm",
     "qs_privacy_online_scan", "qs_plugin_marketplace", "qs_process_columns", "qs_process_gpu",
@@ -71,8 +74,11 @@ constexpr const char* kExpectedIds[] = {
     "temp_launcher_bundle", "reg_light_workspace", "other_light_extracted_driver", "empty_containers",
     "sys_autostart_run_values", "sys_autostart_startup_shortcuts", "sys_autostart_signin_tasks",
     "sys_autostart_task_folder", "cfg_taskbar_layout_ini",
+    "sys_build_env_vars", "sys_location_default", "sys_location_provider_policy", "other_setup_shortcuts",
+    "temp_setup_character_png", "cache_mcp_npm_runtime", "other_mcp_source_install", "log_perf_trace", "log_api_monitor_profile",
+    "cert_driver_test_signing_user", "cert_driver_test_signing_machine",
 };
-static_assert(std::size(kExpectedIds) == 91, "the design catalog has 91 entries");
+static_assert(std::size(kExpectedIds) == 102, "the design catalog has 102 entries");
 
 // RootMarker：位置模板的根标记与对应的 Root 值。
 struct RootMarker {
@@ -91,6 +97,8 @@ constexpr RootMarker kRootMarkers[] = {
     {L"%Startup%", Root::StartupFolder},
     {L"<volumes>", Root::FixedVolumes},
     {L"<light>", Root::LightDir},
+    {L"%Desktop%", Root::Desktop},
+    {L"<usercache>", Root::UserCache},
     {L"HKCU", Root::Hkcu},
     {L"HKLM", Root::Hklm},
 };
@@ -99,6 +107,7 @@ constexpr RootMarker kRootMarkers[] = {
 constexpr std::wstring_view kForbiddenRoots[] = {
     L"<exe>", L"%LOCALAPPDATA%", L"%APPDATA%", L"%TEMP%", L"%SystemRoot%", L"%SystemRoot%\\Temp",
     L"%SystemRoot%\\System32", L"%ProgramData%", L"%Startup%", L"<volumes>", L"<light>",
+    L"%Desktop%", L"<usercache>", L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs",
     L"HKCU", L"HKLM", L"HKCU\\Software", L"HKLM\\SOFTWARE", L"HKCU\\Software\\Ksword",
     L"HKCU\\Software\\Classes", L"HKCU\\Software\\Microsoft", L"HKLM\\SOFTWARE\\Microsoft",
     L"HKLM\\SYSTEM", L"HKLM\\SYSTEM\\CurrentControlSet\\Services", L"\\",
@@ -319,6 +328,8 @@ bool IsFileSystemRoot(Root root) {
     case Root::StartupFolder:
     case Root::FixedVolumes:
     case Root::LightDir:
+    case Root::Desktop:
+    case Root::UserCache:
         return true;
     default:
         return false;
@@ -439,7 +450,7 @@ bool HasNonAsciiText(const char* text) {
 // TestIdentity：ID、数量、查找与排序（12 条）。
 void TestIdentity(KswordTests::Suite& suite) {
     const std::vector<EntryDef>& entries = Catalog();
-    suite.expect(entries.size() == std::size(kExpectedIds), L"catalog has exactly 91 entries");
+    suite.expect(entries.size() == std::size(kExpectedIds), L"catalog has exactly 102 entries");
 
     ExpectEveryEntry(suite, L"id is lowercase ascii with digits and underscores", [](const EntryDef& entry) {
         if (entry.id == nullptr || *entry.id == '\0') {
@@ -843,7 +854,7 @@ void TestHandling(KswordTests::Suite& suite) {
     suite.expect(allUsed, L"every validator is used by at least one entry");
 }
 
-// TestSpotChecks：逐项抽查设计里点名的决定（10 条）。
+// TestSpotChecks：逐项抽查设计里点名的决定（12 条）。
 void TestSpotChecks(KswordTests::Suite& suite) {
     const EntryDef* navigator = FindEntry("qs_navigator");
     suite.expect(navigator != nullptr && navigator->defaultHandling == Handling::ExitOnly &&
@@ -911,6 +922,31 @@ void TestSpotChecks(KswordTests::Suite& suite) {
     suite.expect(empties != nullptr && empties->validator == ValidatorId::EmptyContainer &&
             empties->defaultHandling == Handling::Deletable && empties->removal == Removal::Recycle,
         L"empty containers are listed only through the empty check");
+
+    // 环境变量只删构建脚本写的两个 KSWORD_ 前缀值：键是 HKCU\Environment 本身、从不整键删除，
+    // 通用的 QTDIR、QtMsBuild 不在值名里（可能是用户或 Qt 安装程序设置的）。
+    const EntryDef* buildEnvironment = FindEntry("sys_build_env_vars");
+    suite.expect(buildEnvironment != nullptr && buildEnvironment->unit == UnitKind::RegistryValue &&
+            buildEnvironment->removal == Removal::DeleteValues && buildEnvironment->pattern != nullptr &&
+            std::wstring_view(buildEnvironment->pattern) == L"HKCU\\Environment" &&
+            buildEnvironment->valueNames != nullptr &&
+            std::wstring_view(buildEnvironment->valueNames) == L"KSWORD_QT_DIR;KSWORD_QT_MSBUILD" &&
+            buildEnvironment->program == Program::BuildScript,
+        L"environment entry removes only the two KSWORD_ build variables");
+
+    // 虚拟定位写的两处系统设置都交虚拟定位页处理，此页从不删除。
+    bool locationHandedOff = true;
+    for (const char* id : {"sys_location_default", "sys_location_provider_policy"}) {
+        const EntryDef* location = FindEntry(id);
+        const bool handedOff = location != nullptr && location->defaultHandling == Handling::OwnerPage &&
+            location->removal == Removal::None && HasFlag(*location, flag::SharedOwnership) &&
+            location->ownerKey != nullptr && std::string_view(location->ownerKey) == "page:misc/misc.location";
+        if (!handedOff) {
+            locationHandedOff = false;
+            ReportOffender(L"virtual location hand-off", id);
+        }
+    }
+    suite.expect(locationHandedOff, L"virtual location settings are handed to the location page");
 }
 
 }  // namespace

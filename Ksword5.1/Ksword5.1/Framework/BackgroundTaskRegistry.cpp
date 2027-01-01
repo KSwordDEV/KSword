@@ -178,6 +178,9 @@ namespace ks::ui
     bool BackgroundTaskRegistry::addExternal(const QString& id, const QString& title, const QString& group,
         QObject* owner, External binding, const QString& restriction)
     {
+        // 与 addTimer 一致：旧所有者已经销毁、只剩空壳的同 ID 登记先移除，
+        // 避免页面重建后新会话因为残留条目登记失败、在任务列表里永远不出现。
+        if (!id.isEmpty() && m_entries.contains(id) && !m_entries[id].owner) m_entries.remove(id);
         if (!owner || id.isEmpty() || owner->thread() != thread() || QThread::currentThread() != thread()
             || m_entries.contains(id) || !binding.running) return false;
         Entry entry;

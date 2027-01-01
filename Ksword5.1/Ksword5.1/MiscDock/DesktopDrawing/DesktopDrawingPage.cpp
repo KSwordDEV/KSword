@@ -1,4 +1,5 @@
 #include "DesktopDrawingPage.h"
+#include "../../Framework/BackgroundTaskRegistry.h" // 登记桌面绘制帧定时器。
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
 #include "../../UI/ParameterForm.h"     // 绘制设置三个分区的字段行与说明行。
@@ -204,6 +205,16 @@ namespace ks::misc
         initializeUi();
         m_timer = new QTimer(this);
         m_timer->setTimerType(Qt::PreciseTimer);
+        // 后台任务登记：开始绘制后按页内帧率持续重绘，切到其他页面也不停，属于常驻任务。
+        // 帧率由页面设置，停止走页面按钮或 Ctrl+Alt+F10（同时注销热键），任务中心只显示不控制。
+        ks::ui::BackgroundTaskRegistry::Policy drawPolicy; // drawPolicy：桌面绘制帧定时器的控制策略。
+        drawPolicy.canPause = false;
+        drawPolicy.canChangeInterval = false;
+        drawPolicy.allowMultipleInstances = false;
+        drawPolicy.minimumIntervalMs = 1;
+        drawPolicy.restriction = QStringLiteral("此会话由所属页面管理，不能在这里暂停。");
+        ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("misc.desktop_drawing"),
+            QStringLiteral("桌面绘制"), QStringLiteral("杂项"), m_timer, std::move(drawPolicy));
         connect(m_timer, &QTimer::timeout, this, &DesktopDrawingPage::drawFrame);
         connect(qApp, &QCoreApplication::aboutToQuit, this, &DesktopDrawingPage::stopDrawing);
         qApp->installNativeEventFilter(this);

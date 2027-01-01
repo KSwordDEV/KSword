@@ -1,6 +1,7 @@
 #include "../UI/KeyboardItemActivation.h"
 #include "MemoryDock.Internal.h"
 #include "MemoryDebugPage.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记工作台目标存活检查。
 #include "../UI/AsyncOperation.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/ToolbarMetrics.h"
@@ -1313,6 +1314,16 @@ void MemoryDock::initializeWorkbenchLivenessTimer()
     // 本定时器只驱动工作台目标存活核验，地址簿值读取由统一组件管理。
     m_workbenchLivenessTimer = new QTimer(this);
     m_workbenchLivenessTimer->setInterval(1000);
+    // 后台任务登记：工作台目标存活检查从创建起每秒运行，目标退出后靠它停止读写，
+    // 属于安全检查，不提供暂停和改间隔。
+    ks::ui::BackgroundTaskRegistry::Policy livenessPolicy; // livenessPolicy：工作台目标存活检查的控制策略。
+    livenessPolicy.canPause = false;
+    livenessPolicy.canChangeInterval = false;
+    livenessPolicy.allowMultipleInstances = false;
+    livenessPolicy.minimumIntervalMs = 1;
+    livenessPolicy.restriction = QStringLiteral("此检查确认目标进程仍然存在，不能暂停。");
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.workbench_liveness"),
+        QStringLiteral("内存工作台目标存活检查"), QStringLiteral("内存"), m_workbenchLivenessTimer, std::move(livenessPolicy));
     m_workbenchLivenessTimer->start();
     // 视图与定时器创建顺序不固定，两处均通过幂等方法完成接线。
     connectWorkbenchLiveness();

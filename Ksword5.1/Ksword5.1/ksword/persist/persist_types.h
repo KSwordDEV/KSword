@@ -53,6 +53,9 @@ namespace ks::persist
         Launcher,         // Launcher.exe
         Light,            // KswordARKLight.exe
         ApiMonitor,       // 注入目标进程的 API 监控组件
+        Setup,            // 安装程序 KswordSetup.exe
+        BuildScript,      // 仓库里的构建环境脚本（Setup-QtPaths.ps1）
+        Mcp,              // KSword MCP 服务（pip / npm / 源码安装）
         Count             // 程序总数，只用于遍历
     };
 
@@ -129,6 +132,8 @@ namespace ks::persist
         StartupFolder,   // %Startup%：当前用户启动文件夹
         FixedVolumes,    // <volumes>：每个固定卷的根目录（例如 C:）
         LightDir,        // <light>：KswordARKLight 所在目录（与主程序不同目录时才有）
+        Desktop,         // %Desktop%：当前用户桌面（FOLDERID_Desktop，含重定向）
+        UserCache,       // <usercache>：当前用户主目录下的 .cache（KSword MCP 的 npm 运行环境在这里）
         Hkcu,            // HKCU
         Hklm,            // HKLM
         TaskScheduler    // 以 \ 开头的任务计划程序路径
@@ -176,7 +181,7 @@ namespace ks::persist
         LivePidItems,            // 文件名带 PID 的文件集：PID 仍存活的文件从本行排除
         EtwSessionOwner,         // other_etw_session_residue：按会话名 PID 判断归属
         DwmAgentLoaded,          // other_dwm_agent_copy：被 dwm.exe 载入时重启后删除
-        DebuggerSessionInUse,    // temp_debugger_payload_sessions：有进程映像位于该目录下时先关闭程序
+        DebuggerSessionInUse,    // temp_debugger_payload_sessions、两个 KSword MCP 目录：有进程映像位于该目录下时先关闭程序
         VolatilityInUse,         // cache_volatility_symbols：Volatility 进程运行时先关闭程序
         CeSessionsInUse,         // cfg_ce_backend_options：CE 隔离副本运行时先关闭程序
         X96dbgInUse,             // temp_x96dbg_sessions：插件目录里的 x64dbg 运行时先关闭程序

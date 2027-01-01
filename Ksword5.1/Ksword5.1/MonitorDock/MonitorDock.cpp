@@ -4773,8 +4773,9 @@ MonitorDock::MonitorDock(QWidget* parent)
     taskPolicy_monitor_wmi_drain.canChangeInterval = false;
     taskPolicy_monitor_wmi_drain.minimumIntervalMs = 1;
     taskPolicy_monitor_wmi_drain.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    // 分组写所属页面（监控），与限制说明里的“所属页面”对应。
     ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("monitor.wmi_drain"), QStringLiteral("WMI 事件排空"),
-        QStringLiteral("事件采集"), m_wmiUiUpdateTimer, std::move(taskPolicy_monitor_wmi_drain));
+        QStringLiteral("监控"), m_wmiUiUpdateTimer, std::move(taskPolicy_monitor_wmi_drain));
     connect(m_wmiUiUpdateTimer, &QTimer::timeout, this, [this]() {
         flushWmiPendingRows();
     });
@@ -6561,8 +6562,9 @@ void MonitorDock::initializeEtwTab()
     taskPolicy_monitor_etw_drain.canChangeInterval = false;
     taskPolicy_monitor_etw_drain.minimumIntervalMs = 1;
     taskPolicy_monitor_etw_drain.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    // 分组写所属页面（监控），与限制说明里的“所属页面”对应。
     ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("monitor.etw_drain"), QStringLiteral("ETW 事件排空"),
-        QStringLiteral("事件采集"), m_etwUiUpdateTimer, std::move(taskPolicy_monitor_etw_drain));
+        QStringLiteral("监控"), m_etwUiUpdateTimer, std::move(taskPolicy_monitor_etw_drain));
 
     // 规则编辑和时间轴拖动可能连续触发几十次变更。只在输入稳定后启动一次磁盘扫描。
     m_etwArchiveFilterDebounceTimer = new QTimer(this);

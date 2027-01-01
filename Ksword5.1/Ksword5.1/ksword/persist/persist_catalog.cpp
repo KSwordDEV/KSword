@@ -24,7 +24,7 @@ namespace ks::persist
 {
     namespace
     {
-        // kMainEntries 作用：主程序条目静态表（47 项）；只读，进程生命周期内地址不变。
+        // kMainEntries 作用：主程序条目静态表（49 项）；只读，进程生命周期内地址不变。
         // 调用方式：只由 detail::AppendMainCatalogEntries 整表复制进 Catalog() 的静态表。
         const EntryDef kMainEntries[] =
         {
@@ -228,6 +228,17 @@ namespace ks::persist
                 L"%SystemRoot%\\Temp\\KswordApiMon\\clipboard_stacks_{PID}.log", nullptr,
                 Removal::Recycle, Handling::Deletable, flag::NeedsAdmin, nullptr, nullptr,
                 "剪贴板保护调用栈日志", "剪贴板保护拦截调用时写入", "无法查看这些拦截记录", ValidatorId::LivePidItems},
+            // API 监控性能记录：只有开启诊断构建的 API 监控组件在被监控进程里写入，每个进程一份；PID 仍存活的文件从本行排除。
+            {"log_api_monitor_profile", Category::Log, Program::ApiMonitor, Notice::Silent, UnitKind::FileSet, Root::SystemRoot,
+                L"%SystemRoot%\\Temp\\KswordApiMon\\profile_{PID}.jsonl", nullptr,
+                Removal::Recycle, Handling::Deletable, flag::NeedsAdmin, nullptr, nullptr,
+                "API 监控性能记录", "只有开启诊断的 API 监控组件在被监控程序里写入", "无功能影响", ValidatorId::LivePidItems},
+            // 性能采集记录：只有开启性能采集的构建（正式构建默认关闭）在运行时写入主程序目录，写不进时写临时目录；
+            // 用 KSWORD_PERF_TRACE 指定了别的位置时不在此检查。两处汇总成一行。
+            {"log_perf_trace", Category::Log, Program::Main, Notice::Silent, UnitKind::File, Root::ExeDir,
+                L"<exe>\\ksword_perf_trace.jsonl;%TEMP%\\ksword_perf_trace.jsonl", nullptr,
+                Removal::Recycle, Handling::Deletable, 0, nullptr, nullptr,
+                "性能采集记录", "只有开启性能采集的构建运行时写入，正式版不写", "无功能影响", ValidatorId::None},
 
             // ======== 缓存 ========
 
@@ -278,13 +289,15 @@ namespace ks::persist
                 "离线注册表未保存副本", "离线编辑配置单元后未保存时保留", "未保存的修改彻底丢失", ValidatorId::None},
             // 异常退出留下的临时文件：本次运行可能正在使用同名临时项，只能退出后删除（执行时还有别的主程序实例则跳过）。
             // 说明：不列 %TEMP%\Ksword5.1-*（QTemporaryDir 默认名），该模式会同时匹配启动追踪日志，造成重复行。
+            // 说明：<exe>\.kswordsetup-staging-* 是安装程序覆盖安装时的暂存目录，安装成功会自己删掉，中途崩溃才会留在主程序目录。
             {"temp_crash_residue", Category::Temp, Program::Main, Notice::Silent, UnitKind::FileSet, Root::Temp,
                 L"%TEMP%\\ksword-wmi-*.kswmi;"
                 L"%TEMP%\\ksword-process-scan-*;"
                 L"%TEMP%\\KSword-decompile-*;"
                 L"%TEMP%\\ksword-ce-bridge-*;"
                 L"%TEMP%\\ksword-mcp-ioctl-*.bin;"
-                L"<exe>\\plugin\\.ksword-plugin-*", nullptr,
+                L"<exe>\\plugin\\.ksword-plugin-*;"
+                L"<exe>\\.kswordsetup-staging-*", nullptr,
                 Removal::Recycle, Handling::ExitOnly, flag::LargeVolume, nullptr, nullptr,
                 "异常退出留下的临时文件", "正常运行会自动清理，崩溃或强制结束才会留下", "无功能影响", ValidatorId::None,
                 HandlingReason::CurrentSession},
@@ -313,9 +326,9 @@ namespace ks::persist
         // 传入：无。传出：先主程序条目、再系统条目，按 Category 稳定排序后的完整表（按值返回）。
         std::vector<EntryDef> BuildCatalog()
         {
-            // entries：输出表；预留 96 项，容纳当前 91 项与少量新增，避免追加时反复扩容。
+            // entries：输出表；预留 112 项，容纳当前 102 项与少量新增，避免追加时反复扩容。
             std::vector<EntryDef> entries;
-            entries.reserve(96);
+            entries.reserve(112);
 
             // 两部分按源码顺序追加：主程序条目在前，系统与兄弟程序条目在后。
             detail::AppendMainCatalogEntries(&entries);

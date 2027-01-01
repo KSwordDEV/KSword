@@ -1625,6 +1625,16 @@ public:
         m_messageSnapshotOperation = new ks::ui::AsyncOperation(this);
         m_messageFlushTimer = new QTimer(this);
         m_messageFlushTimer->setInterval(40);
+        // 后台任务登记：窗口详情打开期间，消息计数与消息列表每 40ms 合并刷新一次，窗口被遮挡也不停。
+        // 每个详情窗口各有一份，按临时实例登记；暂停只停刷新，消息仍在后台记录。
+        ks::ui::BackgroundTaskRegistry::Policy messagePolicy; // messagePolicy：窗口消息列表刷新的控制策略。
+        messagePolicy.canPause = true;
+        messagePolicy.canChangeInterval = true;
+        messagePolicy.allowMultipleInstances = true;
+        messagePolicy.minimumIntervalMs = 20;
+        messagePolicy.restriction = QStringLiteral("临时实例的间隔只在本次运行生效。");
+        ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("windows.message_view"),
+            QStringLiteral("窗口消息列表刷新"), QStringLiteral("窗口"), m_messageFlushTimer, std::move(messagePolicy));
         connect(m_messageFlushTimer, &QTimer::timeout, this, [this] { flushDeferredMessageRows(); });
         m_messageFlushTimer->start();
         m_runtimeOperation = new ks::ui::AsyncOperation(this);
@@ -3706,6 +3716,16 @@ OtherDock::OtherDock(QWidget* parent, PageScope scope, const QVector<quint32>& p
     m_thumbnailLabel->installEventFilter(this);
     m_previewTimer = new QTimer(this);
     m_previewTimer->setInterval(1000);
+    // 后台任务登记：预览定时器从构造起每秒运行（预览不可见时只记下待截图标记）。
+    // 窗口页可能同时存在多份（窗口页与进程详情内嵌），按临时实例登记，间隔只在本次运行生效。
+    ks::ui::BackgroundTaskRegistry::Policy previewPolicy; // previewPolicy：窗口预览刷新的控制策略。
+    previewPolicy.canPause = true;
+    previewPolicy.canChangeInterval = true;
+    previewPolicy.allowMultipleInstances = true;
+    previewPolicy.minimumIntervalMs = 200;
+    previewPolicy.restriction = QStringLiteral("临时实例的间隔只在本次运行生效。");
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("windows.preview"),
+        QStringLiteral("窗口预览刷新"), QStringLiteral("窗口"), m_previewTimer, std::move(previewPolicy));
     connect(m_previewTimer, &QTimer::timeout, this, [this] {
         m_previewCaptureDue = true;
         if (m_previewWidget->isVisible()) scheduleWindowSelectionUi();

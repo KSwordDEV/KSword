@@ -2,13 +2,15 @@
 // ksword/persist/persist_catalog_system.cpp
 // 命名空间：ks::persist
 // 作用：
-// - detail::AppendSystemCatalogEntries 的实现：注册表业务记录与备份、系统设置、开机自启、服务、驱动、
-//   证书、其它内容、兄弟程序（Taskbar / HUD / Launcher / KswordARKLight）与空父级条目（44 项）；
+// - detail::AppendSystemCatalogEntries 的实现：注册表业务记录与备份、系统设置（含构建脚本写的环境变量、虚拟定位）、
+//   开机自启、服务、驱动、证书、其它内容、安装程序与 KSword MCP、兄弟程序（Taskbar / HUD / Launcher / KswordARKLight）
+//   与空父级条目（53 项）；
 // - 主程序自己的设置、配置、布局、日志、缓存、转储、临时文件在 persist_catalog.cpp。
 // 约定：
 // - 只依赖 persist_types.h 与标准库，不调用任何 Win32 API，也不依赖 Qt；
 // - 共享位置（多个程序共用、无法确认由 KSword 写入）只看不改：处理方式为仅查看或原页面处理，删除方法为 None；
-// - 系统设置（测试签名、系统代理、防火墙规则、IFEO、开机自启）交给原页面，此页不改；
+// - 系统设置（测试签名、系统代理、防火墙规则、IFEO、开机自启、虚拟定位）交给原页面，此页不改；
+//   唯一例外是构建脚本写的 KSWORD_QT_* 环境变量：此页只删这两个值，键与其它环境变量不动；
 // - 没有任何条目的位置等于根本身：HKCU\Software\Ksword 等根只在空父级清理里按“确认已空”处理；
 // - 字段顺序见 EntryDef（persist_types.h）。
 // ============================================================
@@ -147,6 +149,33 @@ namespace ks::persist
                 Removal::None, Handling::ViewOnly, flag::NeedsAdmin, nullptr, nullptr,
                 "空的开机自启任务文件夹", "第一次启用计划任务方式时创建，撤销任务后仍留着", "无功能影响",
                 ValidatorId::TaskFolderEmpty, HandlingReason::TaskSchedulerFolder},
+            // 构建环境变量：仓库里的 Setup-QtPaths.ps1 默认把 Qt 路径写进当前用户环境变量（加 -NoUserEnvironment 才不写）。
+            // 只登记带 KSWORD_ 前缀的两个变量，删除时只删这两个值，HKCU\Environment 键与其它变量不动；
+            // 脚本同时写入的 QTDIR、QtMsBuild 是 Qt 工具通用的变量名，可能本来就是用户或 Qt 安装程序设置的，无法确认归属，此页不删。
+            // 说明：主程序、KswordCLI、Launcher、Taskbar、HUD、Light、安装程序、TaskmgrHijack.ps1 与 MCP 服务都不持久写环境变量，
+            //       只在本进程或启动的子进程里临时设置（进程退出即消失），所以没有其它环境变量条目。
+            {"sys_build_env_vars", Category::SystemSetting, Program::BuildScript, Notice::Partial, UnitKind::RegistryValue,
+                Root::Hkcu,
+                L"HKCU\\Environment", L"KSWORD_QT_DIR;KSWORD_QT_MSBUILD",
+                Removal::DeleteValues, Handling::Deletable, 0, nullptr, nullptr,
+                "Qt 构建路径环境变量", "运行 Setup-QtPaths.ps1 配置构建环境时",
+                "重新构建 KSword 前需再运行该脚本；脚本同时写入的 QTDIR、QtMsBuild 其他 Qt 工具也会用，此页不删",
+                ValidatorId::None},
+            // 虚拟定位写入的系统默认位置：lfsvc 的 DefaultLocation 键只放行 SYSTEM 与位置服务，键存在时通常显示“无法读取”；
+            // Windows 设置里的“默认位置”也写同一组值，无法确认由 KSword 写入，交虚拟定位页查看与清除（该页可经驱动读取）。
+            {"sys_location_default", Category::SystemSetting, Program::Main, Notice::OnRequest, UnitKind::RegistryValue, Root::Hklm,
+                L"HKLM\\SYSTEM\\CurrentControlSet\\Services\\lfsvc\\Service\\Configuration\\DefaultLocation",
+                L"Latitude;Longitude;Altitude;ErrorRadius;AltitudeAccuracy",
+                Removal::None, Handling::OwnerPage, flag::SharedOwnership | flag::NeedsAdmin, nullptr, "page:misc/misc.location",
+                "系统默认位置（虚拟定位）", "在虚拟定位页应用坐标时；Windows 设置里的默认位置也写这里",
+                "通过 Windows 位置服务取位置的程序不再拿到这个坐标", ValidatorId::None},
+            // 关闭 Windows 定位提供程序的策略值：虚拟定位页为避免网络定位覆盖虚拟坐标而写入；组策略也可能设置同一个值，交虚拟定位页处理。
+            {"sys_location_provider_policy", Category::SystemSetting, Program::Main, Notice::OnRequest, UnitKind::RegistryValue,
+                Root::Hklm,
+                L"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors", L"DisableWindowsLocationProvider;",
+                Removal::None, Handling::OwnerPage, flag::SharedOwnership | flag::NeedsAdmin, nullptr, "page:misc/misc.location",
+                "关闭 Windows 定位的策略（虚拟定位）", "在虚拟定位页关闭 Windows 自带定位时；组策略也可能设置",
+                "Windows 恢复网络定位，可能覆盖虚拟坐标", ValidatorId::None},
 
             // ======== 服务 ========
 
@@ -206,6 +235,25 @@ namespace ks::persist
                 Removal::Recycle, Handling::Deletable, flag::SensitivePrivateKeys | flag::RebuiltOnPageOpen, nullptr, nullptr,
                 "HTTPS 解析证书文件夹", "打开网络页时创建，解析时写入证书和私钥", "根证书需要重新生成并重新信任",
                 ValidatorId::ProxyActiveExitOnly},
+            // 驱动测试签名证书（当前用户）：构建主程序时构建后步骤运行仓库里的 Sign-KswordArkDriverTest.ps1
+            // （构建驱动时变体签名失败也会回退到它），每次都把自签名测试证书导入当前用户的受信任根与受信任发布者（每个存储一行）。
+            // 私钥以脚本里写明的密码保存在仓库 .cert 文件夹，拿到仓库的人都能签出这台电脑信任的程序；删除受信任根里的副本时 Windows 会再确认一次。
+            {"cert_driver_test_signing_user", Category::Certificate, Program::BuildScript, Notice::Partial, UnitKind::Certificate,
+                Root::None,
+                L"CurrentUser\\Root\\Subject=CN=KswordARK Test Signing Certificate;"
+                L"CurrentUser\\TrustedPublisher\\Subject=CN=KswordARK Test Signing Certificate", nullptr,
+                Removal::DeleteCertificate, Handling::Deletable, 0, nullptr, nullptr,
+                "驱动测试签名证书（当前用户）", "构建 KSword 时由签名脚本导入",
+                "用测试证书签名的驱动与程序不再受信任，下次构建会重新导入", ValidatorId::None},
+            // 驱动测试签名证书（本机）：以管理员身份构建时，签名脚本把同一张证书导入本机的受信任根与受信任发布者，影响所有账户；
+            // 只检查本机 .Default 物理存储，删除需要管理员，从不删私钥（本机副本不带私钥）。
+            {"cert_driver_test_signing_machine", Category::Certificate, Program::BuildScript, Notice::Partial, UnitKind::Certificate,
+                Root::None,
+                L"LocalMachine\\Root\\Subject=CN=KswordARK Test Signing Certificate;"
+                L"LocalMachine\\TrustedPublisher\\Subject=CN=KswordARK Test Signing Certificate", nullptr,
+                Removal::DeleteCertificate, Handling::Deletable, flag::NeedsAdmin, nullptr, nullptr,
+                "驱动测试签名证书（本机）", "以管理员身份构建 KSword 时由签名脚本导入",
+                "所有账户都不再信任用测试证书签名的驱动，测试签名模式下这些驱动无法加载", ValidatorId::None},
 
             // ======== 其他 ========
 
@@ -244,11 +292,13 @@ namespace ks::persist
                 "扫描器修改备份", "用扫描器修改文件时在原文件旁备份", "无法回滚对这些文件的修改", ValidatorId::None},
             // 遗留的 ETW 会话：每个会话一行；KswordEtw 与本进程 PID 的会话只能退出时删除，其它存活进程的为先关闭程序。
             // KswordARKLight-ETW-<PID>-* 由 KswordARKLight 与 KswordCLI 的 ETW 监控创建，写入程序标为主程序与 Light 共用；
+            // KSword-BehaviorAnalysis-Network-* 由 KswordCLI 行为分析的网络采样创建，名称末尾是随机 ID 而不是 PID，
+            // 附加判定取不到 PID 时只显示、不停止（无法确认采样是否仍在进行）。
             // 网络审计用的 KswordNetworkAudit 是 WFP 动态会话名，不是 ETW 会话，不列入。
             {"other_etw_session_residue", Category::Other, Program::SharedWithLight, Notice::Silent, UnitKind::EtwSession, Root::None,
                 L"KswordEtw;KswordProcessTrace-{PID}-*;KswordDiskMonitorFileIo-{PID}-*;"
                 L"KswordDirectKernelCall-{PID}-*;Ksword.ProcessNet.*;KSword.ProcessCpuCore.{PID};KSwordSecureDesk.*;"
-                L"KswordARKLight-ETW-{PID}-*", nullptr,
+                L"KswordARKLight-ETW-{PID}-*;KSword-BehaviorAnalysis-Network-*", nullptr,
                 Removal::StopSession, Handling::Deletable, flag::NeedsAdmin, nullptr, nullptr,
                 "遗留的 ETW 会话", "监控运行时创建，异常退出才会遗留", "无功能影响", ValidatorId::EtwSessionOwner},
             // 旧数据文件夹：旧版本写入，当前版本不读。
@@ -267,6 +317,36 @@ namespace ks::persist
                 Removal::None, Handling::ViewOnly, 0, nullptr, nullptr,
                 "KswordARKLight 释放的驱动文件", "Light 启用 R0 时释放", "驱动无法再启动；与主程序同目录时主程序也无法加载驱动",
                 ValidatorId::LightExtractedDriver, HandlingReason::LightReenable},
+
+            // ======== 安装程序与 KSword MCP ========
+
+            // 安装程序创建的快捷方式：桌面与开始菜单各一个，汇总成一行；只在安装时勾选了对应选项才有。
+            // 开始菜单按默认位置（%APPDATA% 下的“开始菜单\程序”）检查；删掉后只清理空的 KswordARK 文件夹，“程序”文件夹是止点。
+            {"other_setup_shortcuts", Category::Other, Program::Setup, Notice::OnRequest, UnitKind::File, Root::Desktop,
+                L"%Desktop%\\KswordARK.lnk;%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\KswordARK\\KswordARK.lnk", nullptr,
+                Removal::Recycle, Handling::Deletable, 0, nullptr, nullptr,
+                "安装程序创建的快捷方式", "用安装程序安装并勾选创建快捷方式时", "桌面和开始菜单里不再有 KSword 入口", ValidatorId::None},
+            // 安装程序界面图片：每次运行安装程序都释放到临时目录，安装结束后不清理。
+            // 说明：提权续装用的状态文件（%TEMP%\ksw*.tmp）名称太泛，按名称无法确认归属，不列入；续装成功时安装程序会自己删掉它。
+            {"temp_setup_character_png", Category::Temp, Program::Setup, Notice::Silent, UnitKind::File, Root::Temp,
+                L"%TEMP%\\KswordSetupCharacter.png", nullptr,
+                Removal::Recycle, Handling::Deletable, 0, nullptr, nullptr,
+                "安装程序界面图片", "每次运行安装程序时释放，之后不清理", "无功能影响", ValidatorId::None},
+            // KSword MCP 的 npm 运行环境：npm 包入口在用户主目录 .cache\ksword-mcp 下按版本建独立 Python 环境（可能上百 MB）；
+            // 可能很大，不进退出队列；该环境里的 Python 仍在运行（AI 客户端开着）时为“先关闭程序”。
+            // 用 KSWORD_MCP_CACHE_DIR 改过位置的不在此检查；AI 客户端配置文件里的 ksword 条目由客户端管理，此页不碰。
+            {"cache_mcp_npm_runtime", Category::Cache, Program::Mcp, Notice::Partial, UnitKind::Directory, Root::UserCache,
+                L"<usercache>\\ksword-mcp", nullptr,
+                Removal::Recycle, Handling::Deletable, flag::LargeVolume, nullptr, nullptr,
+                "KSword MCP 运行环境（npm）", "AI 客户端用 npm 方式启动 KSword MCP 时创建", "下次启动 KSword MCP 时重新下载依赖",
+                ValidatorId::DebuggerSessionInUse},
+            // KSword MCP 源码安装目录：安装指南示例的默认位置；装在别处的不在此检查。
+            // 可能很大，不进退出队列；其中的 Python 在运行时为“先关闭程序”。
+            {"other_mcp_source_install", Category::Other, Program::Mcp, Notice::OnRequest, UnitKind::Directory, Root::LocalAppData,
+                L"%LOCALAPPDATA%\\KSwordMCP", nullptr,
+                Removal::Recycle, Handling::Deletable, flag::LargeVolume, nullptr, nullptr,
+                "KSword MCP 安装目录", "按安装指南从源码安装 KSword MCP 时", "AI 客户端里的 KSword MCP 无法启动，需要重新安装",
+                ValidatorId::DebuggerSessionInUse},
 
             // ======== 兄弟程序：按发行包布局假定与主程序同目录 ========
 
@@ -313,6 +393,8 @@ namespace ks::persist
             // 说明：不列 HKCU\Software\Ksword 根本身，该根下还有唯一副本，只在删除内容后的空父级清理里按“确认已空”处理。
             // 说明：不列 %LOCALAPPDATA%\KswordARK 与其下的 CrashDumps：崩溃处理只在启动时建一次转储目录，
             //       运行中删掉后本次崩溃就写不出转储；两者每次启动都会重建，列出来也没有意义。
+            // 后半段（从 ContextMenuCleaner 起）是各条目自己的中间层键与目录：内容被原页面或用户手动删光后留下的空壳，
+            // 同样只在确认为空时列出；后半段内子层排在父层之前。子层删掉后，删除流程本身也会向上清理确认已空的父层。
             {"empty_containers", Category::Other, Program::Main, Notice::Silent, UnitKind::Directory, Root::Hkcu,
                 L"HKCU\\Software\\Ksword\\Ksword5.1;"
                 L"HKCU\\Software\\KSword\\NetworkDock;"
@@ -327,7 +409,34 @@ namespace ks::persist
                 L"<exe>\\config;"
                 L"<exe>\\logs;"
                 L"<exe>\\dwm-agent;"
-                L"<exe>\\ContextMenuBackups", nullptr,
+                L"<exe>\\ContextMenuBackups;"
+                L"HKCU\\Software\\KSword\\ContextMenuCleaner;"
+                L"HKCU\\Software\\KSword\\NetworkPolicies;"
+                L"HKCU\\Software\\KSword\\StartupManager\\RegistryBackups;"
+                L"HKCU\\Software\\KSword\\StartupManager\\StartupFolderBackups;"
+                L"HKCU\\Software\\KSword\\StartupManager;"
+                L"HKCU\\Software\\Ksword\\Ksword5.1\\Safety;"
+                L"HKCU\\Software\\Ksword\\Ksword5.1\\ProcessDock;"
+                L"HKLM\\SOFTWARE\\KSword\\StartupManager\\RegistryBackups;"
+                L"HKLM\\SOFTWARE\\KSword\\StartupManager\\StartupFolderBackups;"
+                L"HKLM\\SOFTWARE\\KSword\\StartupManager;"
+                L"HKLM\\SOFTWARE\\KSword;"
+                L"HKLM\\SOFTWARE\\KswordARKLight;"
+                L"%LOCALAPPDATA%\\Ksword\\Ksword5.1\\etw_archive;"
+                L"%LOCALAPPDATA%\\Ksword\\Ksword5.1\\api_monitor_archive;"
+                L"%LOCALAPPDATA%\\Ksword\\Ksword5.1\\registry-backups;"
+                L"%LOCALAPPDATA%\\Ksword\\Ksword5.1\\memory_workbench;"
+                L"%LOCALAPPDATA%\\Ksword\\Ksword5.1\\ContextMenuBackups;"
+                L"%LOCALAPPDATA%\\KSword\\StartupManager\\Parking;"
+                L"%LOCALAPPDATA%\\KSword\\StartupManager;"
+                L"%LOCALAPPDATA%\\KSword\\sessions;"
+                L"%ProgramData%\\KSwordStartupManager\\Parking;"
+                L"%ProgramData%\\KSwordStartupManager;"
+                L"%TEMP%\\KSword\\sessions;"
+                L"%TEMP%\\KSword\\MetadataBackups;"
+                L"%SystemRoot%\\Temp\\KswordApiMon;"
+                L"<exe>\\plugin\\x96dbg\\sessions;"
+                L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\KswordARK", nullptr,
                 Removal::Recycle, Handling::Deletable, 0, nullptr, nullptr,
                 "空的 KSword 文件夹和注册表键", "删除内容后留下，或启动时创建", "无功能影响", ValidatorId::EmptyContainer},
         };

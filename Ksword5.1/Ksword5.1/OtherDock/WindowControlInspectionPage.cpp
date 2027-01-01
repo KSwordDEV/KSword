@@ -1,4 +1,5 @@
 #include "../Framework.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记控件检查的跟踪定时器。
 #include "WindowControlInspection.h"
 #include "WindowControlInspectionInput.h"
 #include "WindowControlInspectionOverlay.h"
@@ -221,6 +222,16 @@ namespace ks::control_inspection
                 m_status = new QLabel(T("等待首次检查"), this); m_statusText = m_status->text(); m_status->setWordWrap(true); layout->addWidget(m_status);
                 m_detail = window(); m_detail->installEventFilter(this);
                 m_timer.setInterval(40); connect(&m_timer, &QTimer::timeout, this, [this] { tick(); }); m_timer.start();
+                // 后台任务登记：控件检查页存在期间每 40ms 跟踪光标和目标窗口（页内暂停时只跳过处理），
+                // 每个窗口详情各有一份，按临时实例登记；页内“暂停检查”仍是主要入口。
+                ks::ui::BackgroundTaskRegistry::Policy trackPolicy; // trackPolicy：控件检查跟踪的控制策略。
+                trackPolicy.canPause = true;
+                trackPolicy.canChangeInterval = true;
+                trackPolicy.allowMultipleInstances = true;
+                trackPolicy.minimumIntervalMs = 20;
+                trackPolicy.restriction = QStringLiteral("临时实例的间隔只在本次运行生效。");
+                ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("windows.control_inspection"),
+                    QStringLiteral("控件检查跟踪"), QStringLiteral("窗口"), &m_timer, std::move(trackPolicy));
                 m_clock.start();
                 connect(m_pick, &QToolButton::clicked, this, [this] { setPick(m_pick->isChecked()); });
                 connect(m_pause, &QToolButton::clicked, this, [this] { setPaused(m_pause->isChecked()); });

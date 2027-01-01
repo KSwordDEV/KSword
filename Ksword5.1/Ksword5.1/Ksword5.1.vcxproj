@@ -640,6 +640,9 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSections.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportEntry.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportExport.cpp" />
+    <ClCompile Include="BehaviorAnalysis\CaptureEndState.cpp" />
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.End.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.CaptureEnd.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -1473,6 +1476,7 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportHtml.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportHtmlParts.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportEntry.h" />
+    <ClInclude Include="BehaviorAnalysis\CaptureEndState.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />

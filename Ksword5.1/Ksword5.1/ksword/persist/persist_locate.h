@@ -31,6 +31,8 @@ namespace ks::persist
         std::wstring programData;                // programData：%ProgramData%；取不到时为空。
         std::wstring startupFolder;              // startupFolder：%Startup%（当前用户启动文件夹）；取不到时为空。
         std::wstring lightDir;                   // lightDir：<light>，KswordARKLight 所在目录；与主程序同目录或无法确定时为空。
+        std::wstring desktop;                    // desktop：%Desktop%，当前用户桌面（已知文件夹，含重定向）；取不到时为空。
+        std::wstring userCache;                  // userCache：<usercache>，当前用户主目录下的 .cache（不要求已存在）；取不到主目录时为空。
         std::vector<std::wstring> fixedVolumes;  // fixedVolumes：<volumes>，每个固定卷根（形如 "C:"）。
     };
 

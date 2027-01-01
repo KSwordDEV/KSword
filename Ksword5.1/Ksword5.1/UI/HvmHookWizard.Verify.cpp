@@ -20,6 +20,7 @@
 #include "HvmViewDialog.h"
 #include "HvmWriteAccessGate.h"
 #include "ThemeStatusRole.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记“每秒观察”轮询定时器。
 #include "../Internationalization/LanguageManager.h"
 
 #include <QAbstractItemView>
@@ -845,6 +846,16 @@ namespace ks::ui
         connect(pollTimer, &QTimer::timeout, this, [this]() {
             startVerifyResident();
         });
+        // 后台任务登记：点“开始每秒观察”后一直轮询计数与事件环，窗口被遮挡也不停。
+        // 每次打开向导都是新窗口，按临时实例登记；任务中心暂停只停后续读取，不改常驻状态。
+        ks::ui::BackgroundTaskRegistry::Policy observePolicy; // observePolicy：每秒观察的控制策略。
+        observePolicy.canPause = true;
+        observePolicy.canChangeInterval = true;
+        observePolicy.allowMultipleInstances = true;
+        observePolicy.minimumIntervalMs = 250;
+        observePolicy.restriction = QStringLiteral("临时实例的间隔只在本次运行生效。");
+        ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("hvm.hook_wizard_observe"),
+            QStringLiteral("Hook 向导每秒观察"), QStringLiteral("虚拟化"), pollTimer, std::move(observePolicy));
 
         connect(m_verifyRefreshButton, &QPushButton::clicked, this, [this]() {
             startVerifyStatic();

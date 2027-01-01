@@ -479,6 +479,17 @@ bool PassiveApiCaptureOwner::retryRetainedCleanup()
     std::unique_lock lock(m_receiptMutex); // 等待时释放锁，UI始终能回读原恢复状态。
     if (m_collectionFinished)
     {
+        // 收尾已确认完成时丢弃排队的重试，不再调用 attemptCaptureCleanup。判断依据（四项同时成立）：
+        // 1) m_collectionFinished：采集线程已退出，之后只有本登记任务会访问原接收槽与写入器；
+        // 2) 写入器已关闭（Info() 为空）：attemptCaptureCleanup 只在全部责任确认后关闭原 writer；
+        // 3) 最近发布的回执 cleanupUnconfirmed 与 captureRecoveryPending 都为假：API 采集、网络策略与启动入口都已确认；
+        // 4) 没有保留的网络策略 owner。
+        // 典型来源是页面确认清洁后释放登记引用：登记析构会交接一次首次调度；此时再读取收尾说明会访问已关闭的项目。
+        const bool writerClosed = !m_captureDocument || m_captureDocument->Info() == nullptr; // 原 writer 是否已归还。
+        if (writerClosed && !m_receipt.cleanupUnconfirmed && !m_receipt.captureRecoveryPending && !m_networkIsolation)
+        {
+            return true; // 责任已全部结清，登记可以归还租约。
+        }
         // 原worker因投影异常退出后，登记仍持有原接收槽；本入口串行重试，不创建替代采集。
         auto current = m_receipt; // 锁外更新副本，GUI始终只读已发布状态。
         lock.unlock();

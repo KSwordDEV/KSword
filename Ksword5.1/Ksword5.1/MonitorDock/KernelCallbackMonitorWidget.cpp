@@ -2,6 +2,7 @@
 #include <QMessageBox>
 #include "../UI/StructuredFieldView.h"
 #include "KernelCallbackMonitorWidget.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记内核回调监控会话与入表定时器。
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/ThemeBinding.h"
 
@@ -624,6 +625,29 @@ KernelCallbackMonitorWidget::KernelCallbackMonitorWidget(QWidget* parent)
     initializeConnections();
     updateActionState();
     updateStatusLabel();
+
+    // 后台任务登记：监控会话由后台线程读取驱动回调事件，页面切走也不停；
+    // 入表定时器从构造起一直运行。会话暂停复用页面原有的“暂停事件入表”（后台继续读取），停止仍在本页。
+    auto& taskRegistry = ks::ui::BackgroundTaskRegistry::instance(); // taskRegistry：全局后台任务登记表。
+    ks::ui::BackgroundTaskRegistry::External captureSession; // captureSession：读取运行/暂停状态并委托原暂停入口。
+    captureSession.running = [this]() { return m_captureRunning.load(); };
+    captureSession.paused = [this]() { return m_paused.load(); };
+    captureSession.pause = [this](const bool paused) {
+        if (!m_captureRunning.load()) return false;
+        setPaused(paused);
+        return m_paused.load() == paused;
+    };
+    taskRegistry.addExternal(QStringLiteral("monitor.kernel_callback"), QStringLiteral("内核回调监控"),
+        QStringLiteral("监控"), this, std::move(captureSession),
+        QStringLiteral("通过页面原有的暂停按钮暂停或继续；停止仍在所属页面操作。"));
+    ks::ui::BackgroundTaskRegistry::Policy drainPolicy; // drainPolicy：事件入表定时器不能暂停或改间隔。
+    drainPolicy.canPause = false;
+    drainPolicy.canChangeInterval = false;
+    drainPolicy.allowMultipleInstances = false;
+    drainPolicy.minimumIntervalMs = 1;
+    drainPolicy.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    taskRegistry.addTimer(QStringLiteral("monitor.kernel_callback_drain"), QStringLiteral("内核回调事件排空"),
+        QStringLiteral("监控"), m_uiTimer, std::move(drainPolicy));
 }
 
 KernelCallbackMonitorWidget::~KernelCallbackMonitorWidget()

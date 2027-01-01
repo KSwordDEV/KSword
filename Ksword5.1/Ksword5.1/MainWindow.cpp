@@ -9638,6 +9638,13 @@ void MainWindow::initPrivilegeStatusButtons()
     m_privilegeStatusTimer->setInterval(1500);
     ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("app.privilege_status"),
         QStringLiteral("权限与驱动状态"), QStringLiteral("主窗口"), m_privilegeStatusTimer, {});
+    // 后台任务登记：驱动日志读取线程在驱动装载后自动启动，持续读取 R0 日志设备，驱动停止或退出时结束。
+    // 任务中心只读取线程运行标记；它跟随驱动生命周期，不提供暂停入口。
+    ks::ui::BackgroundTaskRegistry::External r0LogSession; // r0LogSession：只读取驱动日志读取线程的运行标记。
+    r0LogSession.running = [this]() { return m_r0DriverLogPollerRunning.load(); };
+    ks::ui::BackgroundTaskRegistry::instance().addExternal(QStringLiteral("driver.r0_log"),
+        QStringLiteral("驱动日志读取"), QStringLiteral("驱动"), this, std::move(r0LogSession),
+        QStringLiteral("随驱动加载自动运行，驱动停止或退出主程序时结束。"));
     connect(m_privilegeStatusTimer, &QTimer::timeout, this, [this]() {
         refreshPrivilegeStatusButtons();
     });

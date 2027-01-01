@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "MemoryDebugExecutionPanel.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记调试会话状态刷新。
 #include "../UI/ShortcutRegistry.h"
 #include "../../../shared/debug/CooperativeDebugClient.h"
 #include "../Internationalization/LanguageManager.h"
@@ -251,6 +252,17 @@ namespace ks::ui
         });
         poll_ = new QTimer(this);
         poll_->setInterval(1000);
+        // 后台任务登记：调试会话状态刷新从构造起一直运行（发出执行请求后短时改为 50ms 追赶），
+        // 间隔由本面板自行切换，任务中心只提供暂停，恢复后按原条件继续刷新。
+        ks::ui::BackgroundTaskRegistry::Policy statePolicy; // statePolicy：调试状态刷新的控制策略。
+        statePolicy.canPause = true;
+        statePolicy.canChangeInterval = false;
+        statePolicy.allowMultipleInstances = false;
+        statePolicy.minimumIntervalMs = 1;
+        statePolicy.restriction = QStringLiteral("间隔沿用原页面设置；暂停只阻止后续采样。");
+        statePolicy.inFlight = [this]() { return busy_; };
+        ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.debug_state"),
+            QStringLiteral("调试会话状态刷新"), QStringLiteral("内存"), poll_, std::move(statePolicy));
         connect(poll_, &QTimer::timeout, this, [this]()
         {
             if (!busy_ && ((mode_ == 1 && connected_) || (mode_ == 0 && ownsPause_)

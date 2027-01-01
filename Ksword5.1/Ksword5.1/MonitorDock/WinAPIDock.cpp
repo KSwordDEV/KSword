@@ -1,5 +1,6 @@
 #include "MonitorCanonicalExport.h"
 #include "WinAPIDock.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记 WinAPI 监控会话与入表定时器。
 #include "WinAPIEventTableModel.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeItemForeground.h"
@@ -50,6 +51,23 @@ WinAPIDock::WinAPIDock(QWidget* parent)
     initializeConnections();
     updateActionState();
     updateStatusLabel();
+
+    // 后台任务登记：监控会话通过管道持续接收目标进程的 API 事件，页面切走也不停；
+    // 入表定时器从构造起一直运行。会话没有暂停功能，停止仍在本页；入表定时器不能单独暂停。
+    auto& taskRegistry = ks::ui::BackgroundTaskRegistry::instance(); // taskRegistry：全局后台任务登记表。
+    ks::ui::BackgroundTaskRegistry::External pipeSession; // pipeSession：只读取会话运行标记。
+    pipeSession.running = [this]() { return m_pipeRunning.load(); };
+    taskRegistry.addExternal(QStringLiteral("monitor.winapi"), QStringLiteral("WinAPI 监控"),
+        QStringLiteral("监控"), this, std::move(pipeSession),
+        QStringLiteral("此会话由所属页面管理，不能在这里暂停。"));
+    ks::ui::BackgroundTaskRegistry::Policy drainPolicy; // drainPolicy：事件入表定时器不能暂停或改间隔。
+    drainPolicy.canPause = false;
+    drainPolicy.canChangeInterval = false;
+    drainPolicy.allowMultipleInstances = false;
+    drainPolicy.minimumIntervalMs = 1;
+    drainPolicy.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    taskRegistry.addTimer(QStringLiteral("monitor.winapi_drain"), QStringLiteral("WinAPI 事件排空"),
+        QStringLiteral("监控"), m_uiFlushTimer, std::move(drainPolicy));
 
     info << initEvent << "[WinAPIDock] WinAPI 监控页初始化完成。" << eol;
 }

@@ -2227,16 +2227,12 @@ private:
         static_cast<CodeTextEdit*>(m_eventLogEditor)->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
         m_eventLogEditor->document()->setMaximumBlockCount(4096);
         eventLogLayout->addWidget(m_eventLogEditor, 1);
+        // m_eventLogFlushTimer：有新事件行且日志窗口可见时才启动一次的 16ms 合并刷新（单次定时器），
+        // 属于防抖，不是常驻轮询；原先对它的后台任务登记因单次定时器被拒绝、从未在任务列表出现，现已移除。
+        // 真正常驻的驱动回调等待线程由 CallbackPromptManager 自己登记（kernel.callback_prompt）。
         m_eventLogFlushTimer = new QTimer(this);
         m_eventLogFlushTimer->setSingleShot(true);
         m_eventLogFlushTimer->setInterval(16);
-    ks::ui::BackgroundTaskRegistry::Policy taskPolicy_kernel_callback_events;
-    taskPolicy_kernel_callback_events.canPause = false;
-    taskPolicy_kernel_callback_events.canChangeInterval = false;
-    taskPolicy_kernel_callback_events.minimumIntervalMs = 1;
-    taskPolicy_kernel_callback_events.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
-    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("kernel.callback_events"), QStringLiteral("回调事件排空"),
-        QStringLiteral("事件采集"), m_eventLogFlushTimer, std::move(taskPolicy_kernel_callback_events));
         connect(m_eventLogFlushTimer, &QTimer::timeout, this, [this]() { flushEventLogWindow(); });
         connect(openArchiveButton, &QPushButton::clicked, this, [this]() { openCompleteEventLog(); });
         m_eventLogEditor->installEventFilter(this);
@@ -2330,8 +2326,9 @@ private:
     taskPolicy_kernel_file_events.canChangeInterval = false;
     taskPolicy_kernel_file_events.minimumIntervalMs = 1;
     taskPolicy_kernel_file_events.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    // 分组写所属页面（内核），与限制说明里的“所属页面”对应，便于在任务列表里找到停止入口。
     ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("kernel.file_events"), QStringLiteral("文件监控事件排空"),
-        QStringLiteral("事件采集"), m_fileMonitorDrainTimer, std::move(taskPolicy_kernel_file_events));
+        QStringLiteral("内核"), m_fileMonitorDrainTimer, std::move(taskPolicy_kernel_file_events));
 
         mainSplitter->setStretchFactor(0, 3);
         mainSplitter->setStretchFactor(1, 7);

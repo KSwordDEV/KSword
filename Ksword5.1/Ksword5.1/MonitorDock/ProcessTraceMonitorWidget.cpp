@@ -2,6 +2,7 @@
 #include "ProcessTraceEventMetadata.h"
 #include "MonitorEventFilterProjection.h"
 #include "ProcessTraceMonitorWidget.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记进程定向监控会话与定时器。
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/MainSurfaceStyle.h"
@@ -56,8 +57,51 @@ ProcessTraceMonitorWidget::ProcessTraceMonitorWidget(QWidget* parent)
     refreshAvailableProcessListAsync();
     updateActionState();
     updateStatusLabel();
+    registerBackgroundTasks();
 
     info << initEvent << "[ProcessTraceMonitorWidget] 进程定向监控页初始化完成。" << eol;
+}
+
+// registerBackgroundTasks 作用：把进程定向监控的 ETW 会话、事件入表定时器和进程树刷新定时器登记到任务中心。
+// 调用方式：构造函数末尾调用一次（定时器已由 initializeUi 创建）。
+// 传入传出：无；登记结果只影响任务中心显示与控制，不改变原有启动、停止和间隔。
+void ProcessTraceMonitorWidget::registerBackgroundTasks()
+{
+    auto& taskRegistry = ks::ui::BackgroundTaskRegistry::instance(); // taskRegistry：全局后台任务登记表。
+
+    // captureSession：会话由后台线程读取 ETW，页面切走也不停；暂停复用页面原有暂停/继续流程，停止仍在本页。
+    ks::ui::BackgroundTaskRegistry::External captureSession;
+    captureSession.running = [this]() { return m_capture && m_capture->m_captureRunning.load(); };
+    captureSession.paused = [this]() { return m_capture && m_capture->m_capturePaused.load(); };
+    captureSession.pause = [this](const bool paused) {
+        if (!m_capture || !m_capture->m_captureRunning.load()) return false;
+        setMonitoringPaused(paused);
+        return m_capture->m_capturePaused.load() == paused;
+    };
+    taskRegistry.addExternal(QStringLiteral("monitor.process_trace"), QStringLiteral("进程定向监控"),
+        QStringLiteral("监控"), this, std::move(captureSession),
+        QStringLiteral("通过页面原有的暂停按钮暂停或继续；停止仍在所属页面操作。"));
+
+    // drainPolicy：事件入表定时器在会话期间运行，不能暂停或改间隔。
+    ks::ui::BackgroundTaskRegistry::Policy drainPolicy;
+    drainPolicy.canPause = false;
+    drainPolicy.canChangeInterval = false;
+    drainPolicy.allowMultipleInstances = false;
+    drainPolicy.minimumIntervalMs = 1;
+    drainPolicy.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    taskRegistry.addTimer(QStringLiteral("monitor.process_trace_drain"), QStringLiteral("进程定向事件排空"),
+        QStringLiteral("监控"), m_uiUpdateTimer, std::move(drainPolicy));
+
+    // treePolicy：会话期间每 2 秒补做进程快照维护进程树，可暂停、可调间隔；恢复时要求会话仍在运行。
+    ks::ui::BackgroundTaskRegistry::Policy treePolicy;
+    treePolicy.canPause = true;
+    treePolicy.canChangeInterval = true;
+    treePolicy.allowMultipleInstances = false;
+    treePolicy.minimumIntervalMs = 500;
+    treePolicy.eligible = [this]() { return m_capture && m_capture->m_captureRunning.load(); };
+    treePolicy.inFlight = [this]() { return m_capture && m_capture->m_runtimeRefreshPending.load(); };
+    taskRegistry.addTimer(QStringLiteral("monitor.process_trace_tree"), QStringLiteral("进程定向进程树刷新"),
+        QStringLiteral("监控"), m_runtimeRefreshTimer, std::move(treePolicy));
 }
 
 ProcessTraceMonitorWidget::~ProcessTraceMonitorWidget()

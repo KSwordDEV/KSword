@@ -1,6 +1,7 @@
 #include "../UI/MemoryPageNavigationSchema.h"
 #include "../UI/StructuredFieldView.h"
 #include "SystemMemoryAuditPage.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记系统内存自动采样定时器。
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/ThemeBinding.h"
 #include "PhysicalPageAttributionPage.h"
@@ -1255,6 +1256,17 @@ void SystemMemoryAuditPage::initializeUi()
 
     m_autoRefreshTimer = new QTimer(this);
     m_autoRefreshTimer->setInterval(m_intervalSpin->value() * 1000);
+    // 后台任务登记：“自动刷新”勾选时页面隐藏也继续采样，属于常驻采样。
+    // 间隔由页内秒数框控制，任务中心只提供暂停；恢复时仍要求“自动刷新”处于勾选。
+    ks::ui::BackgroundTaskRegistry::Policy autoRefreshPolicy; // autoRefreshPolicy：系统内存自动采样的控制策略。
+    autoRefreshPolicy.canPause = true;
+    autoRefreshPolicy.canChangeInterval = false;
+    autoRefreshPolicy.allowMultipleInstances = false;
+    autoRefreshPolicy.minimumIntervalMs = 1000;
+    autoRefreshPolicy.restriction = QStringLiteral("间隔沿用原页面设置；暂停只阻止后续采样。");
+    autoRefreshPolicy.eligible = [this]() { return m_autoRefreshCheck != nullptr && m_autoRefreshCheck->isChecked(); };
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.system_audit"),
+        QStringLiteral("系统内存自动采样"), QStringLiteral("内存"), m_autoRefreshTimer, std::move(autoRefreshPolicy));
     m_autoRefreshTimer->start();
 
     // 首次下发主题样式；之后由 changeEvent 的调色板分支重下发。

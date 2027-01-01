@@ -1,5 +1,6 @@
 #include "NetworkDock.NavigationData.h"
 #include "NetworkAuditPage.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记交叉视图自动刷新定时器。
 #include "NetworkQosProgramTarget.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
@@ -964,6 +965,17 @@ NetworkAuditPage::NetworkAuditPage(QWidget* parent)
     initializeUi();
     m_crossAutoRefreshTimer = new QTimer(this);
     m_crossAutoRefreshTimer->setInterval(2200);
+    // 后台任务登记：交叉视图“自动刷新”打开后定时器一直运行（页面不可见时跳过刷新），属于常驻轮询。
+    // 间隔与按钮提示里的 2.2 秒保持一致，任务中心只提供暂停，恢复时仍要求“自动刷新”处于打开。
+    ks::ui::BackgroundTaskRegistry::Policy crossPolicy; // crossPolicy：交叉视图自动刷新的控制策略。
+    crossPolicy.canPause = true;
+    crossPolicy.canChangeInterval = false;
+    crossPolicy.allowMultipleInstances = false;
+    crossPolicy.minimumIntervalMs = 1;
+    crossPolicy.restriction = QStringLiteral("间隔沿用原页面设置；暂停只阻止后续采样。");
+    crossPolicy.eligible = [this]() { return m_crossAutoRefreshButton != nullptr && m_crossAutoRefreshButton->isChecked(); };
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("network.audit_cross_view"),
+        QStringLiteral("交叉视图自动刷新"), QStringLiteral("网络"), m_crossAutoRefreshTimer, std::move(crossPolicy));
     initializeConnections();
 }
 

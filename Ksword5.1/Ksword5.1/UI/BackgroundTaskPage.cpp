@@ -278,7 +278,13 @@ namespace ks::ui
             found = true;
             m->selection->setText(i18n::displayText(task.title));
             m->interval->setSpecialValueText(task.intervalMs ? QString{} : i18n::sourceText(QStringLiteral("会话控制")));
-            m->interval->setRange(task.minimumIntervalMs, task.maximumIntervalMs);
+            // 间隔由所属页面控制的任务（不可在此修改）可能超出策略范围；
+            // 只读展示时把范围放宽到实际间隔，避免数值框把真实间隔截断成上下限。
+            const int rangeLow = task.canChangeInterval ? task.minimumIntervalMs
+                : qMin(task.minimumIntervalMs, task.intervalMs); // rangeLow：数值框下限。
+            const int rangeHigh = task.canChangeInterval ? task.maximumIntervalMs
+                : qMax(task.maximumIntervalMs, task.intervalMs); // rangeHigh：数值框上限。
+            m->interval->setRange(rangeLow, rangeHigh);
             const int interval = m->drafts.value(task.id, task.intervalMs);
             if (previous != m->id || m->interval->value() != interval) m->interval->setValue(interval);
             m->interval->setEnabled(task.canChangeInterval);

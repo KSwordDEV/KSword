@@ -2,6 +2,7 @@
 #include "MonitorTableExport.h"
 #include "MonitorEventFilterProjection.h"
 #include "DirectKernelCallMonitorWidget.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记直接内核调用监控会话与入表定时器。
 #include "../UI/ProcessSelector.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableContextMenu.h"
@@ -383,6 +384,29 @@ DirectKernelCallMonitorWidget::DirectKernelCallMonitorWidget(QWidget* parent)
     reloadSyscallMap();
     updateActionState();
     updateStatusLabel();
+
+    // 后台任务登记：监控会话由后台线程读取 ETW，页面切走也不停；入表定时器在会话期间运行。
+    // 会话暂停复用页面原有的“暂停事件入表”，停止仍在本页；入表定时器不能单独暂停。
+    auto& taskRegistry = ks::ui::BackgroundTaskRegistry::instance(); // taskRegistry：全局后台任务登记表。
+    ks::ui::BackgroundTaskRegistry::External captureSession; // captureSession：读取运行/暂停状态并委托原暂停入口。
+    captureSession.running = [this]() { return m_captureRunning.load(); };
+    captureSession.paused = [this]() { return m_capturePaused.load(); };
+    captureSession.pause = [this](const bool paused) {
+        if (!m_captureRunning.load()) return false;
+        setCapturePaused(paused);
+        return m_capturePaused.load() == paused;
+    };
+    taskRegistry.addExternal(QStringLiteral("monitor.direct_kernel_call"), QStringLiteral("直接内核调用监控"),
+        QStringLiteral("监控"), this, std::move(captureSession),
+        QStringLiteral("通过页面原有的暂停按钮暂停或继续；停止仍在所属页面操作。"));
+    ks::ui::BackgroundTaskRegistry::Policy drainPolicy; // drainPolicy：事件入表定时器不能暂停或改间隔。
+    drainPolicy.canPause = false;
+    drainPolicy.canChangeInterval = false;
+    drainPolicy.allowMultipleInstances = false;
+    drainPolicy.minimumIntervalMs = 1;
+    drainPolicy.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    taskRegistry.addTimer(QStringLiteral("monitor.direct_kernel_call_drain"), QStringLiteral("直接内核调用事件排空"),
+        QStringLiteral("监控"), m_uiUpdateTimer, std::move(drainPolicy));
 }
 
 DirectKernelCallMonitorWidget::~DirectKernelCallMonitorWidget()

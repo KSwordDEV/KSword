@@ -2,6 +2,7 @@
 #include "MemoryDebugPage.h"
 #include "MemoryDebugExecutionPanel.h"
 #include "MemoryDock.WorkbenchServices.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记调试目标存活检查。
 #include "../UI/AdaptivePageScroll.h"
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/FlowLayout.h"
@@ -250,6 +251,16 @@ namespace ks::ui
         // 每秒只探测已持有的身份锚点；进程退出后由新模式门禁拒绝读写和过期结果。
         livenessTimer_ = new QTimer(this);
         livenessTimer_->setInterval(1000);
+        // 后台任务登记：存活检查从构造起每秒运行，目标退出后靠它拒绝读写和过期结果，
+        // 属于安全检查，不提供暂停和改间隔。
+        ks::ui::BackgroundTaskRegistry::Policy livenessPolicy; // livenessPolicy：目标存活检查的控制策略。
+        livenessPolicy.canPause = false;
+        livenessPolicy.canChangeInterval = false;
+        livenessPolicy.allowMultipleInstances = false;
+        livenessPolicy.minimumIntervalMs = 1;
+        livenessPolicy.restriction = QStringLiteral("此检查确认目标进程仍然存在，不能暂停。");
+        ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.debug_liveness"),
+            QStringLiteral("内存调试目标存活检查"), QStringLiteral("内存"), livenessTimer_, std::move(livenessPolicy));
         connect(livenessTimer_, &QTimer::timeout, this, [this]()
         {
             if (view_->target().identityAnchored())

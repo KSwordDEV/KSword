@@ -1,5 +1,6 @@
 #include "ProcessNetworkPage.h"
 #include "ProcessNetworkController.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记进程网络页的报文轮询。
 #include "../../../shared/usermode/backend/network/NetworkPolicy.h"
 #include "../ArkDriverClient/ArkDriverNetworkPolicy.h"
 #include "../Internationalization/LanguageManager.h"
@@ -310,6 +311,16 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
         pollPackets();
         if (++m_state->ticks % 5 == 0 && isVisible()) refreshConnections();
     }); s.timer->start();
+    // 后台任务登记：进程详情的网络页存在期间每 200ms 取出捕获到的报文，每 5 次顺带刷新连接表。
+    // 每个进程详情各有一份，按临时实例登记；报文需要持续取出，不提供暂停，连接刷新节奏依赖该间隔。
+    ks::ui::BackgroundTaskRegistry::Policy packetPolicy; // packetPolicy：进程报文与连接刷新的控制策略。
+    packetPolicy.canPause = false;
+    packetPolicy.canChangeInterval = false;
+    packetPolicy.allowMultipleInstances = true;
+    packetPolicy.minimumIntervalMs = 1;
+    packetPolicy.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("process.network_packets"),
+        QStringLiteral("进程报文与连接刷新"), QStringLiteral("进程"), s.timer, std::move(packetPolicy));
     updateRateSnapshot(target); updateButtons(); refreshConnections(); refreshPolicies();
 }
 ProcessNetworkPage::~ProcessNetworkPage()
