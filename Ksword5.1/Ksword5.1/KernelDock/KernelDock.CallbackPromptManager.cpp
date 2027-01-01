@@ -2,6 +2,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/FlatButtonTheme.h"
 #include "KernelDock.CallbackPromptManager.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记常驻的驱动回调等待线程。
 #include "../UI/AsyncOperation.h"
 
 #include "../theme.h"
@@ -193,6 +194,15 @@ CallbackPromptManager::CallbackPromptManager(QWidget* hostWindow, QObject* paren
     {
         qApp->installEventFilter(this);
     }
+
+    // 后台任务登记：驱动回调等待线程是常驻原生会话（start 后一直等待驱动询问），
+    // 任务中心只读取 m_running 运行标记；驱动回调需要及时答复，因此不提供暂停入口。
+    // 管理器是全局单例，析构时登记随 destroyed 自动移除。
+    ks::ui::BackgroundTaskRegistry::External promptSession; // promptSession：只读运行状态，不提供暂停委托。
+    promptSession.running = [this]() { return m_running.load(); };
+    ks::ui::BackgroundTaskRegistry::instance().addExternal(QStringLiteral("kernel.callback_prompt"),
+        QStringLiteral("驱动回调询问"), QStringLiteral("内核"), this, std::move(promptSession),
+        QStringLiteral("驱动回调需要及时答复，不能暂停；退出主程序时结束。"));
 }
 
 CallbackPromptManager::~CallbackPromptManager()

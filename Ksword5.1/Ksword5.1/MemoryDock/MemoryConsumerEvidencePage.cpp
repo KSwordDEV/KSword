@@ -1,5 +1,6 @@
 #include "../UI/MemoryPageNavigationSchema.h"
 #include "MemoryConsumerEvidencePage.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记常驻的结果接收轮询。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -432,6 +433,16 @@ MemoryConsumerEvidencePage::MemoryConsumerEvidencePage(QWidget* parent) : QWidge
     connect(m_traceStart, &QPushButton::clicked, this, [this] { startTrace(); });
     connect(m_traceStop, &QPushButton::clicked, this, [this] { stopTrace(); });
     auto* poll = new QTimer(this); poll->setInterval(150);
+    // 后台任务登记：该定时器从构造起一直运行，负责接收 GPU 采集和记录器的后台结果及收尾。
+    // 暂停会让页面停在“处理中”，因此不提供暂停和改间隔，只在任务中心如实显示。
+    ks::ui::BackgroundTaskRegistry::Policy resultPolicy; // resultPolicy：结果接收轮询的控制策略。
+    resultPolicy.canPause = false;
+    resultPolicy.canChangeInterval = false;
+    resultPolicy.allowMultipleInstances = false;
+    resultPolicy.minimumIntervalMs = 1;
+    resultPolicy.restriction = QStringLiteral("此轮询负责接收后台结果，不能暂停。");
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.consumer_results"),
+        QStringLiteral("内存占用证据结果接收"), QStringLiteral("内存"), poll, std::move(resultPolicy));
     connect(poll, &QTimer::timeout, this, [this] { pollGpu(); }); poll->start();
     retranslate(); m_traceStop->setEnabled(false);
 }

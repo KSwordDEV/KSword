@@ -296,6 +296,8 @@ private:
     void stopMonitoring();
     void stopMonitoringInternal(bool ownerClosing);
     void setMonitoringPaused(bool paused);
+    // registerBackgroundTasks：构造末尾调用一次，把监控会话与两个定时器登记到任务中心；无入参无返回。
+    void registerBackgroundTasks();
     void refreshTrackedProcessSnapshotAsync();
     static void seedTrackedProcessTree(CaptureState& state, const std::vector<ks::process::ProcessRecord>& processList);
     static void syncTrackedProcessTree(CaptureState& state, const std::vector<ks::process::ProcessRecord>& processList, std::uint64_t snapshotVersion);

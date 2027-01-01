@@ -2866,8 +2866,9 @@ void NetworkFirewallPage::initializeUi()
     taskPolicy_network_firewall_events.canChangeInterval = false;
     taskPolicy_network_firewall_events.minimumIntervalMs = 1;
     taskPolicy_network_firewall_events.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+    // 分组写所属页面（网络），与限制说明里的“所属页面”对应。
     ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("network.firewall_events"), QStringLiteral("防火墙事件排空"),
-        QStringLiteral("事件采集"), m_liveFlushTimer, std::move(taskPolicy_network_firewall_events));
+        QStringLiteral("网络"), m_liveFlushTimer, std::move(taskPolicy_network_firewall_events));
 }
 
 void NetworkFirewallPage::initializeEventMonitorUi()

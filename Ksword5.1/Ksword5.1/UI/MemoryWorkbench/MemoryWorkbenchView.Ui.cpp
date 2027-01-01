@@ -30,6 +30,7 @@
 
 #include "../MemoryPageNavigationSchema.h"
 #include "MemoryWorkbenchView.h"
+#include "../../Framework/BackgroundTaskRegistry.h" // 登记工作台实时刷新定时器。
 #include <QHideEvent>
 #include <QTimer>
 #include "../ToolbarMetrics.h"
@@ -142,6 +143,18 @@ namespace ks::ui
         liveRefreshCheckBox_->setToolTip(QStringLiteral("每秒重读一次；磁盘传输（DDMA）通道不可用"));
         liveRefreshTimer_ = new QTimer(this);
         liveRefreshTimer_->setInterval(1000);
+        // 后台任务登记：勾选“实时刷新”后页面隐藏也按间隔重读内存，属于常驻轮询。
+        // 工作台可能同时存在多个（内存页与调试页各一个），按临时实例登记；
+        // 间隔沿用工作台设置，任务中心只提供暂停，恢复时仍要求“实时刷新”处于勾选。
+        ks::ui::BackgroundTaskRegistry::Policy livePolicy; // livePolicy：实时刷新的控制策略。
+        livePolicy.canPause = true;
+        livePolicy.canChangeInterval = false;
+        livePolicy.allowMultipleInstances = true;
+        livePolicy.minimumIntervalMs = 1;
+        livePolicy.restriction = QStringLiteral("间隔沿用原页面设置；暂停只阻止后续采样。");
+        livePolicy.eligible = [this]() { return liveRefreshCheckBox_ != nullptr && liveRefreshCheckBox_->isChecked(); };
+        ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("memory.workbench_live"),
+            QStringLiteral("内存工作台实时刷新"), QStringLiteral("内存"), liveRefreshTimer_, std::move(livePolicy));
 
         // sidebarExpandButton_（修复缺陷 1）：侧栏被自动或手动折叠后唯一的展开
         // 入口；复用 ToggleSidebar 动作已登记的 memwb_bookmarks 图标，初始侧栏

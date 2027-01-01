@@ -1,4 +1,5 @@
 #include "BugcheckGuardPage.h"
+#include "../../Framework/BackgroundTaskRegistry.h" // 登记蓝屏前截图等待的常驻查询。
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
 #include "../../UI/ParameterForm.h"     // 实验性控制分区的字段行与说明行。
@@ -254,6 +255,13 @@ namespace ks::misc
         : QWidget(parent)
     {
         m_screenshotOperation = new ks::ui::AsyncOperation(this);
+        // 后台任务登记：勾选“蓝屏前尝试截图”后，后台每 10ms 向驱动查询一次守护状态，
+        // 直到蓝屏守护触发或被取消，属于常驻轮询。任务中心只读取是否在运行，取消仍在本页操作。
+        ks::ui::BackgroundTaskRegistry::External watcherSession; // watcherSession：截图等待的运行状态。
+        watcherSession.running = [this]() { return m_screenshotOperation != nullptr && m_screenshotOperation->isInFlight(); };
+        ks::ui::BackgroundTaskRegistry::instance().addExternal(QStringLiteral("misc.bugcheck_screenshot_watch"),
+            QStringLiteral("蓝屏前截图等待"), QStringLiteral("杂项"), this, std::move(watcherSession),
+            QStringLiteral("此会话由所属页面管理，不能在这里暂停。"));
         initializeUi();
         m_screenshotOperation->setStateChangedCallback([this]() {
             if (!m_screenshotOperation->isInFlight() && m_screenshotWatcherArmed

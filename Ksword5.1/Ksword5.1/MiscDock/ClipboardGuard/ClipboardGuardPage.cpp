@@ -1,4 +1,5 @@
 #include "ClipboardGuardPage.h"
+#include "../../Framework/BackgroundTaskRegistry.h" // 登记剪贴板防护的常驻定时器。
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
@@ -318,6 +319,28 @@ namespace ks::misc
         // 扫描本身在 QThreadPool 后台线程执行，缩短间隔不会卡 UI 线程，
         // 代价只是后台扫描更频繁（单次扫描本身通常在数十毫秒量级）。
         m_processPollTimer->setInterval(1000);
+
+        // 后台任务登记：事件刷新定时器从构造起一直运行；进程扫描在首次进入页面后一直运行。
+        // 两者都是常驻任务，登记到任务中心，不改变启动时机和间隔。
+        auto& taskRegistry = ks::ui::BackgroundTaskRegistry::instance(); // taskRegistry：全局后台任务登记表。
+        // flushPolicy：事件排空不能暂停，沿用其他事件排空任务的限制说明。
+        ks::ui::BackgroundTaskRegistry::Policy flushPolicy;
+        flushPolicy.canPause = false;
+        flushPolicy.canChangeInterval = false;
+        flushPolicy.allowMultipleInstances = false;
+        flushPolicy.minimumIntervalMs = 1;
+        flushPolicy.restriction = QStringLiteral("事件队列必须随会话排空；请使用所属页面的停止入口。");
+        taskRegistry.addTimer(QStringLiteral("misc.clipboard_guard.events"), QStringLiteral("剪贴板防护事件排空"),
+            QStringLiteral("杂项"), m_uiFlushTimer, std::move(flushPolicy));
+        // scanPolicy：进程扫描负责给新进程加防护，暂停会留下防护空档，因此不提供暂停。
+        ks::ui::BackgroundTaskRegistry::Policy scanPolicy;
+        scanPolicy.canPause = false;
+        scanPolicy.canChangeInterval = false;
+        scanPolicy.allowMultipleInstances = false;
+        scanPolicy.minimumIntervalMs = 1;
+        scanPolicy.restriction = QStringLiteral("暂停会让新启动的进程得不到防护，不能在这里暂停。");
+        taskRegistry.addTimer(QStringLiteral("misc.clipboard_guard.process_scan"), QStringLiteral("剪贴板防护进程扫描"),
+            QStringLiteral("杂项"), m_processPollTimer, std::move(scanPolicy));
     }
 
     void ClipboardGuardPage::initializeConnections()

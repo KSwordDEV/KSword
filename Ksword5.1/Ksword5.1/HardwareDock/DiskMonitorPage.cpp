@@ -1,4 +1,5 @@
 #include "DiskMonitorPage.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记磁盘采样定时器与文件级 ETW 会话。
 #include "../UI/AsyncUiDispatcher.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableContextMenu.h"
@@ -1124,6 +1125,26 @@ DiskMonitorPage::DiskMonitorPage(QWidget* parent)
     {
         refreshNow();
     });
+
+    // 后台任务登记：首轮采样后采样定时器一直运行（页面隐藏也不停），属于常驻采样；
+    // 文件级 ETW 会话同样随页面常驻。两项都登记到任务中心，不改变原有启动时机和间隔。
+    // samplingPolicy：可暂停、可调间隔；恢复时只在首轮采样已开始后重新启动定时器。
+    ks::ui::BackgroundTaskRegistry::Policy samplingPolicy;
+    samplingPolicy.canPause = true;
+    samplingPolicy.canChangeInterval = true;
+    samplingPolicy.allowMultipleInstances = false;
+    samplingPolicy.minimumIntervalMs = 250;
+    samplingPolicy.eligible = [this]() { return m_initialSamplingStarted; };
+    samplingPolicy.inFlight = [this]() { return m_samplingState->m_processSamplingInProgress.load(); };
+    auto& taskRegistry = ks::ui::BackgroundTaskRegistry::instance(); // taskRegistry：全局后台任务登记表。
+    taskRegistry.addTimer(QStringLiteral("hardware.disk_activity"), QStringLiteral("磁盘活动采样"),
+        QStringLiteral("硬件"), m_refreshTimer, std::move(samplingPolicy));
+    // etwSession：只读取 ETW 会话运行标记；会话由本页启动与结束，不提供暂停委托。
+    ks::ui::BackgroundTaskRegistry::External etwSession;
+    etwSession.running = [this]() { return m_samplingState->m_fileActivityEtwRunning.load(); };
+    taskRegistry.addExternal(QStringLiteral("hardware.disk_file_etw"), QStringLiteral("文件级磁盘活动 ETW"),
+        QStringLiteral("硬件"), this, std::move(etwSession),
+        QStringLiteral("此会话由所属页面管理，不能在这里暂停。"));
 
     // 首轮采样放到事件循环后执行，让父级 Tab 切换先完成绘制，避免构造函数阻塞用户点击。
     QTimer::singleShot(120, this, [this]()

@@ -1,4 +1,5 @@
 #include "HvmEventDialog.h"
+#include "../Framework/BackgroundTaskRegistry.h" // 登记虚拟化事件读取定时器。
 #include "./SecondaryPageLayout.h"
 #include "./ToolbarMetrics.h"
 #include "./VisibleTableWidget.h"
@@ -144,6 +145,17 @@ void HvmEventDialog::buildUi()
 
     m_pollTimer = new QTimer(this);
     m_pollTimer->setInterval(kPollIntervalMs);
+    // 后台任务登记：事件窗口打开期间每 500ms 读取一次虚拟化事件（页内暂停时跳过），窗口被遮挡也不停。
+    // 每次打开都是新窗口，按临时实例登记；任务中心暂停与页内暂停一样只停后续读取，未读事件保留在驱动里。
+    ks::ui::BackgroundTaskRegistry::Policy eventPolicy; // eventPolicy：虚拟化事件读取的控制策略。
+    eventPolicy.canPause = true;
+    eventPolicy.canChangeInterval = true;
+    eventPolicy.allowMultipleInstances = true;
+    eventPolicy.minimumIntervalMs = 100;
+    eventPolicy.restriction = QStringLiteral("临时实例的间隔只在本次运行生效。");
+    eventPolicy.inFlight = [this]() { return m_pollInFlight; };
+    ks::ui::BackgroundTaskRegistry::instance().addTimer(QStringLiteral("hvm.event_view"),
+        QStringLiteral("虚拟化事件读取"), QStringLiteral("虚拟化"), m_pollTimer, std::move(eventPolicy));
     connect(m_pollTimer, &QTimer::timeout, this, [this]() {
         poll();
     });
