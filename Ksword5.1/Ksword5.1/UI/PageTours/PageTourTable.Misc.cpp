@@ -38,34 +38,35 @@ namespace ks::ui::page_tours
             {"misc", "misc.bugcheck", 1, "ks_bugcheck_control", "暂停设置", "设置蓝屏前暂停的秒数，勾选风险确认后才能开启。"},
             {"misc", "misc.bugcheck", 1, "ks_bugcheck_enable", "拦截开关", "开启后蓝屏前会先暂停，时间设得太长电脑会一直卡住。"},
             // ---- 杂项 › Shell 关联管理 › IE右键菜单 ----
-            {"misc", "misc.shell:ie", 1, "", "IE 快捷菜单", "查看和清理 IE 浏览器快捷菜单里加入的项目。"},
-            {"misc", "misc.shell:ie", 1, "ks_context_ie_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
-            {"misc", "misc.shell:ie", 1, "ks_context_ie_delete", "删除选中", "删除选中项，不可撤销，操作前请先点上方的备份按钮。"},
+            // 删除步骤改为“删除前自动备份”（原文让用户手动先备份），按表规则这几页版本号加一。
+            {"misc", "misc.shell:ie", 2, "", "IE 快捷菜单", "查看和清理 IE 浏览器快捷菜单里加入的项目。"},
+            {"misc", "misc.shell:ie", 2, "ks_context_ie_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
+            {"misc", "misc.shell:ie", 2, "ks_context_ie_delete", "删除选中", "删除选中项。删除前会自动备份，可用上方“恢复备份”选文件还原。"},
             // ---- 杂项 › Shell 关联管理 › 桌面右键菜单 ----
-            {"misc", "misc.shell:desktop", 1, "", "桌面快捷菜单", "查看和清理桌面空白处快捷菜单里的项目。"},
-            {"misc", "misc.shell:desktop", 1, "ks_context_desktop_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
-            {"misc", "misc.shell:desktop", 1, "ks_context_desktop_delete", "删除选中", "删除选中项，不可撤销，操作前请先点上方的备份按钮。"},
+            {"misc", "misc.shell:desktop", 2, "", "桌面快捷菜单", "查看和清理桌面空白处快捷菜单里的项目。"},
+            {"misc", "misc.shell:desktop", 2, "ks_context_desktop_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
+            {"misc", "misc.shell:desktop", 2, "ks_context_desktop_delete", "删除选中", "删除选中项。删除前会自动备份，可用上方“恢复备份”选文件还原。"},
             // ---- 杂项 › Shell 关联管理 › 文件右键菜单 ----
-            {"misc", "misc.shell:file", 1, "", "文件快捷菜单", "查看和清理文件快捷菜单里第三方程序加入的项目。"},
-            {"misc", "misc.shell:file", 1, "ks_context_file_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
-            {"misc", "misc.shell:file", 1, "ks_context_file_delete", "删除选中", "删除选中项，不可撤销，操作前请先点上方的备份按钮。"},
+            {"misc", "misc.shell:file", 2, "", "文件快捷菜单", "查看和清理文件快捷菜单里第三方程序加入的项目。"},
+            {"misc", "misc.shell:file", 2, "ks_context_file_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
+            {"misc", "misc.shell:file", 2, "ks_context_file_delete", "删除选中", "删除选中项。删除前会自动备份，可用上方“恢复备份”选文件还原。"},
             // ---- 杂项 › Shell 关联管理 › URL 绑定 ----
             {"misc", "misc.shell:url", 1, "", "URL 绑定", "查看各种网址协议由哪个程序打开，也可以清理。"},
             {"misc", "misc.shell:url", 1, "ks_context_url_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
             {"misc", "misc.shell:url", 1, "ks_context_url_delete", "删除选中", "删除选中项，删除前会自动备份，可用“恢复上次删除”还原。"},
             {"misc", "misc.shell:url", 1, "ks_context_url_restore_url", "恢复上次删除", "还原上一次删除前自动保存的网址绑定。"},
             // ---- 杂项 › Shell 关联管理 › 文件打开方式 ----
-            {"misc", "misc.shell:open_with", 1, "", "文件打开方式", "查看和清理文件“打开方式”列表里的程序。"},
-            {"misc", "misc.shell:open_with", 1, "ks_context_open_with_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
-            {"misc", "misc.shell:open_with", 1, "ks_context_open_with_delete", "删除选中", "删除选中项，不可撤销，操作前请先点上方的备份按钮。"},
+            {"misc", "misc.shell:open_with", 2, "", "文件打开方式", "查看和清理文件“打开方式”列表里的程序。"},
+            {"misc", "misc.shell:open_with", 2, "ks_context_open_with_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
+            {"misc", "misc.shell:open_with", 2, "ks_context_open_with_delete", "删除选中", "删除选中项。删除前会自动备份，可用上方“恢复备份”选文件还原。"},
             // ---- 杂项 › Shell 关联管理 › 格式右键菜单 ----
-            {"misc", "misc.shell:format", 1, "", "格式快捷菜单", "按文件格式查看和清理快捷菜单里的项目。"},
-            {"misc", "misc.shell:format", 1, "ks_context_format_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
-            {"misc", "misc.shell:format", 1, "ks_context_format_delete", "删除选中", "删除选中项，不可撤销，操作前请先点上方的备份按钮。"},
+            {"misc", "misc.shell:format", 2, "", "格式快捷菜单", "按文件格式查看和清理快捷菜单里的项目。"},
+            {"misc", "misc.shell:format", 2, "ks_context_format_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
+            {"misc", "misc.shell:format", 2, "ks_context_format_delete", "删除选中", "删除选中项。删除前会自动备份，可用上方“恢复备份”选文件还原。"},
             // ---- 杂项 › Shell 关联管理 › 资源管理器主页第三方程序 ----
-            {"misc", "misc.shell:explorer", 1, "", "主页第三方项", "查看和清理第三方程序加入资源管理器主页的项目。"},
-            {"misc", "misc.shell:explorer", 1, "ks_context_explorer_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
-            {"misc", "misc.shell:explorer", 1, "ks_context_explorer_delete", "删除选中", "删除选中项，不可撤销，操作前请先点上方的备份按钮。"},
+            {"misc", "misc.shell:explorer", 2, "", "主页第三方项", "查看和清理第三方程序加入资源管理器主页的项目。"},
+            {"misc", "misc.shell:explorer", 2, "ks_context_explorer_table", "关联列表", "列出本类全部关联项，选中一行可查看详细信息。"},
+            {"misc", "misc.shell:explorer", 2, "ks_context_explorer_delete", "删除选中", "删除选中项。删除前会自动备份，可用上方“恢复备份”选文件还原。"},
             // ---- 杂项 › 应用控制 › AppLocker ----
             {"misc", "misc.app:applocker", 1, "", "应用白名单", "查看 AppLocker 应用白名单是否启用，以及它有哪些规则。"},
             {"misc", "misc.app:applocker", 1, "ks_app_control_applocker_table", "规则列表", "列出 AppLocker 的每条规则、作用对象和风险提示。"},

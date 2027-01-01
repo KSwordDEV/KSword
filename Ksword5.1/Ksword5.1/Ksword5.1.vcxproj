@@ -366,6 +366,7 @@
     <ClCompile Include="MiscDock\ContextMenuCleaner\ContextMenuCleanerTab.Registry.cpp" />
     <ClCompile Include="MiscDock\ContextMenuCleaner\ContextMenuCleanerTab.BackupFile.cpp" />
     <ClCompile Include="MiscDock\ContextMenuCleaner\ContextMenuCleanerTab.Latency.cpp" />
+    <ClCompile Include="MiscDock\ContextMenuCleaner\ContextMenuCleanerTab.Delete.cpp" />
     <ClCompile Include="MemoryDock\MemoryDock.cpp" />
     <ClCompile Include="MemoryDock\MemoryDock.KernelExecutableMemory.cpp" />
     <ClCompile Include="MemoryDock\MemoryDock.KernelMemoryEvidence.cpp" />
@@ -2885,6 +2886,7 @@
     <ClCompile Include="ServerDock\ServiceDock.Verdict.cpp" />
     <ClCompile Include="DriverDock\DriverDock.IntegrityVerdict.cpp" />
     <ClCompile Include="DriverDock\DriverDock.CrossViewVerdict.cpp" />
+    <ClCompile Include="DriverDock\DriverDock.ServiceControlGuard.cpp" />
     <ClCompile Include="KernelDock\KernelHookVerdict.cpp" />
     <ClCompile Include="KernelDock\KernelCallbackVerdict.cpp" />
     <ClCompile Include="KernelDock\KernelDock.HookVerdict.cpp" />

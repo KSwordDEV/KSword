@@ -206,9 +206,9 @@ void ContextMenuCleanerTab::initializeUi()
     m_backupButton = new QPushButton(QIcon(QStringLiteral(":/Icon/log_copy.svg")),
         contextBodySource(ContextBody::Backup), m_pageToolbar);
     m_backupButton->setObjectName(QStringLiteral("ks_context_backup"));
+    // 备份按钮释义：说明导出范围、存放位置，以及删除和测量耗时前都会自动做同样的备份。
     m_backupButton->setToolTip(QStringLiteral(
-        "把全部七类 Shell 关联注册表导出成 JSON 文件，存放在 exe 同级目录的 ContextMenuBackups 下。\n"
-        "测量耗时会自动先做一次同样的备份。"));
+        "把全部七类 Shell 关联注册表导出成 JSON 文件，存放在程序所在目录的 ContextMenuBackups 文件夹。\n删除和测量耗时前会自动先做一次同样的备份。"));
     m_restoreBackupButton = new QPushButton(QIcon(QStringLiteral(":/Icon/codeeditor_undo.svg")),
         contextBodySource(ContextBody::RestoreBackup), m_pageToolbar);
     m_restoreBackupButton->setObjectName(QStringLiteral("ks_context_restore_backup"));
@@ -359,11 +359,11 @@ void ContextMenuCleanerTab::createAreaPage(const MenuArea area)
     areaWidgets->refreshButton->setToolTip(QStringLiteral("重新枚举当前分类的 Shell 关联注册表项目"));
     areaWidgets->deleteButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_terminate.svg")), contextBodySource(ContextBody::Delete), areaWidgets->toolbarWidget);
     areaWidgets->deleteButton->setObjectName(contextAreaTarget(areaIndex, "delete"));
-    // 备份口径按分类不同，挂在删除按钮上比页首一段通用说明更贴近实际动作。
+    // 七类删除前都会自动整份备份；URL 绑定页另有“恢复上次删除”，释义里多写一个还原入口。
     areaWidgets->deleteButton->setToolTip(
         area == MenuArea::UrlBinding
-            ? QStringLiteral("删除表格选中项对应的注册表子树或值。本分类删除前会自动备份，可用「恢复上次删除」还原；更改后通常需要重启 Explorer 或相关程序才会完全刷新。")
-            : QStringLiteral("删除表格选中项对应的注册表子树或值。本分类不会自动备份；更改后通常需要重启 Explorer 或相关程序才会完全刷新。"));
+            ? QStringLiteral("删除选中项。删除前会自动备份，可用上方「恢复备份」或「恢复上次删除」还原；通常要重启 Explorer 或相关程序才完全刷新。")
+            : QStringLiteral("删除选中项。删除前会自动备份，可用上方「恢复备份」还原；通常要重启 Explorer 或相关程序才完全刷新。"));
     if (area == MenuArea::UrlBinding)
     {
         areaWidgets->restoreButton = new QPushButton(
@@ -812,149 +812,8 @@ void ContextMenuCleanerTab::showAreaContextMenu(const MenuArea area, const QPoin
     }
 }
 
-void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
-{
-    const QPointer<ContextMenuCleanerTab> alive(this);
-    settleShellTransaction();
-    if (!alive || shellBusy()) return;
-    AreaWidgets* areaWidgets = widgetsForArea(area);
-    if (areaWidgets == nullptr || areaWidgets->tableBuilding)
-    {
-        return;
-    }
-
-    const QVector<int> selectedIndexes = selectedEntryIndexes(area);
-    if (selectedIndexes.isEmpty())
-    {
-        QMessageBox::information(this, QStringLiteral("Shell 关联管理"), QStringLiteral("请先选择需要删除的注册表项目。"));
-        return;
-    }
-
-    QStringList targetPaths;
-    QVector<ContextMenuEntry> targets;
-    int machineScopeTargetCount = 0;
-    for (const int entryIndex : selectedIndexes)
-    {
-        if (entryIndex < 0 || entryIndex >= areaWidgets->entries.size())
-        {
-            continue;
-        }
-        const ContextMenuEntry& entry = areaWidgets->entries.at(entryIndex);
-        if (!entry.canDelete)
-        {
-            continue;
-        }
-        targets.push_back(entry);
-        if (entry.rootKey == HKEY_LOCAL_MACHINE)
-        {
-            ++machineScopeTargetCount;
-        }
-        targetPaths.push_back(registryTargetPathText(
-            entry.rootLabel,
-            entry.subKeyPath,
-            entry.deleteKind == DeleteKind::RegistryValue,
-            entry.valueName));
-    }
-    if (targets.isEmpty())
-    {
-        QMessageBox::information(
-            this,
-            QStringLiteral("Shell 关联管理"),
-            QStringLiteral("选中项属于受保护的系统注册，当前页面不允许删除。"));
-        return;
-    }
-
-    const QString previewText = targetPaths.mid(0, 8).join('\n');
-    const QString moreText = targetPaths.size() > 8
-        ? QStringLiteral("\n... 另有 %1 项").arg(targetPaths.size() - 8)
-        : QString();
-    const QString machineScopeWarning = machineScopeTargetCount > 0
-        ? QStringLiteral("\n\n高风险警告：其中 %1 项位于 HKLM，修改会影响所有用户，错误删除可能使协议、应用入口或系统功能失效。KSword 不限制此操作，但只应在确认目标属于第三方软件时继续；恢复 HKLM 备份需要管理员权限。")
-            .arg(machineScopeTargetCount)
-        : QString();
-    QString nonUrlPreviewText = previewText;
-    if (machineScopeTargetCount > 0)
-    {
-        nonUrlPreviewText = ks::i18n::sourceText(QStringLiteral(
-            "高风险警告：其中 %1 项位于 HKLM，修改会影响所有用户，错误删除可能使协议、应用入口或系统功能失效。KSword 不限制此操作，但只应在确认目标属于第三方软件时继续。"))
-            .arg(machineScopeTargetCount);
-        nonUrlPreviewText += QStringLiteral("\n\n");
-        nonUrlPreviewText += previewText;
-    }
-    const QString confirmationText = area == MenuArea::UrlBinding
-        ? QStringLiteral("将删除 %1 个 URL 绑定注册表子树。删除前会自动备份，可通过“恢复上次删除”还原。%2\n\n%3%4")
-            .arg(targetPaths.size())
-            .arg(machineScopeWarning)
-            .arg(previewText)
-            .arg(moreText)
-        // 非 URL 绑定分支同样提示 HKLM 影响所有用户；此分支不做备份，因此警告里不提“恢复备份”。
-        : ks::i18n::sourceText(QStringLiteral("将删除 %1 个注册表子树或值。此操作不会自动备份，删除后通常需要重启 Explorer 或相关程序才会完全生效。\n\n%2%3"))
-            .arg(QString::number(targetPaths.size()), nonUrlPreviewText, moreText);
-    if (!beginShellAction()) return;
-    const auto confirmButton = QMessageBox::warning(this,
-        QStringLiteral("确认删除注册表项目"), confirmationText,
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (!alive) return;
-    if (confirmButton != QMessageBox::Yes) { endShellAction(); return; }
-    submitShellTransaction(QStringLiteral("正在删除注册表项目"), [targets, area]() {
-        ShellTransactionResult result;
-        if (area == MenuArea::UrlBinding && !createUrlBindingBackup(targets, &result.error))
-        { result.stage = ShellTransactionStage::BackupFailed; return result; } // No target mutation before a complete published backup.
-        result.stage = ShellTransactionStage::Completed;
-        for (const ContextMenuEntry& entry : targets)
-        {
-            QString errorText;
-            const QString path = registryTargetPathText(entry.rootLabel, entry.subKeyPath,
-                entry.deleteKind == DeleteKind::RegistryValue, entry.valueName);
-            bool ok = entry.canDelete;
-            if (area == MenuArea::UrlBinding) ok = ok && isUrlBindingDeletionAllowed(entry);
-            if (ok)
-                ok = entry.deleteKind == DeleteKind::RegistryValue
-                    ? deleteRegistryValueWithView(entry.rootKey, entry.subKeyPath, entry.valueName,
-                        entry.viewFlag, entry.cleanupOpenWithMru, &errorText)
-                    : deleteRegistryTreeWithView(entry.rootKey, entry.subKeyPath, entry.viewFlag, &errorText);
-            else errorText = QStringLiteral("执行时安全校验拒绝删除");
-            if (ok) ++result.count;
-            else result.failures.push_back(QStringLiteral("%1：%2").arg(path, errorText));
-            kLogEvent event;
-            if (ok) warn << event << "[ContextMenuCleanerTab] 删除 Shell 关联注册表项目成功, path="
-                << path.toStdString() << eol;
-            else err << event << "[ContextMenuCleanerTab] 删除 Shell 关联注册表项目失败, path="
-                << path.toStdString() << ", error=" << errorText.toStdString() << eol;
-        }
-        result.ok = result.failures.isEmpty();
-        return result;
-    }, [this, area](const ShellTransactionResult& result) {
-        const QPointer<ContextMenuCleanerTab> alive(this);
-        if (result.stage == ShellTransactionStage::BackupFailed)
-        {
-            QMessageBox::critical(this, QStringLiteral("URL 绑定备份失败"),
-                QStringLiteral("删除已取消，因为无法建立可恢复备份：\n\n%1").arg(result.error));
-            return;
-        }
-        refreshArea(area);
-        if (result.stage != ShellTransactionStage::Completed)
-        {
-            QMessageBox::warning(this, QStringLiteral("Shell 关联管理"),
-                result.stage == ShellTransactionStage::NotAccepted
-                    ? QStringLiteral("事务未被接受，未执行注册表修改。")
-                    : QStringLiteral("后台事务未返回可确认的完成状态；可能已部分执行。请刷新后核对实际注册表：%1").arg(result.error));
-            return;
-        }
-        if (result.failures.isEmpty())
-            QMessageBox::information(this, QStringLiteral("Shell 关联管理"),
-                QStringLiteral("已删除 %1 项。建议重启 Explorer 或相关程序后确认变化。").arg(result.count));
-        else
-        {
-            const bool handled = ks::ui::promptForPrivilegeFailure(this,
-                QStringLiteral("清理 Shell 关联注册表项目"), result.failures.first());
-            if (!alive) return;
-            if (!handled) QMessageBox::warning(this, QStringLiteral("Shell 关联管理"),
-                QStringLiteral("成功删除 %1 项，失败 %2 项：\n\n%3")
-                    .arg(result.count).arg(result.failures.size()).arg(result.failures.join('\n')));
-        }
-    });
-}
+// deleteSelectedEntries / runDeleteTransaction 的实现在 ContextMenuCleanerTab.Delete.cpp：
+// 删除前自动整份备份；备份失败时先说明原因，用户确认后才不备份删除。
 
 void ContextMenuCleanerTab::copySelectedEntries(const MenuArea area) const
 {

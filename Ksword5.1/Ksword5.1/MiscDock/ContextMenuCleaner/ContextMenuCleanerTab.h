@@ -178,11 +178,20 @@ namespace ks::misc
         // - 返回：无。
         void showAreaContextMenu(MenuArea area, const QPoint& localPosition);
 
-        // deleteSelectedEntries：
+        // deleteSelectedEntries（实现在 ContextMenuCleanerTab.Delete.cpp）：
         // - 输入 area：目标分区；
-        // - 处理：收集表格选中行，确认后删除对应注册表子树并刷新；
-        // - 返回：无，失败信息通过 QMessageBox 与日志反馈。
+        // - 处理：收集表格选中行，确认后交给 runDeleteTransaction 先整份导出备份文件再删除；
+        // - 返回：无，备份位置、失败信息通过 QMessageBox 与日志反馈。
         void deleteSelectedEntries(MenuArea area);
+
+        // runDeleteTransaction（实现在 ContextMenuCleanerTab.Delete.cpp）：
+        // - 调用：deleteSelectedEntries 确认后以 skipFileBackup=false 调用一次；备份文件导出失败、
+        //   用户在询问框里选择“不备份仍然删除”后，再以 skipFileBackup=true 调用一次；调用前须已 beginShellAction；
+        // - 输入 area：目标分区；targets：确认前冻结的删除目标；backupScopes：目标对应的备份范围；
+        //   skipFileBackup：true 时跳过整份备份文件，URL 绑定页的“恢复上次删除”备份照常建立且失败仍不删除；
+        // - 返回：无，结果由事务收尾回调弹窗反馈。
+        void runDeleteTransaction(MenuArea area, const QVector<ContextMenuEntry>& targets,
+            const QVector<shell_transaction::Key>& backupScopes, bool skipFileBackup);
 
         // isUrlBindingDeletionAllowed：
         // - 输入 entry：准备删除的 URL 绑定快照；
@@ -277,7 +286,8 @@ namespace ks::misc
         // 背景：右键菜单注册表散布在多个根键与 32/64 视图下。一旦本程序在测量过程中
         // 异常退出，就可能留下"临时禁用"的覆盖项，用户会看到菜单残缺。
         // 所以：① 开始测量前自动整份导出；② 恢复备份前也先把当前状态整份导出（加时间戳），
-        // 因为"恢复备份"本身也是遗弃当前状态。
+        // 因为"恢复备份"本身也是遗弃当前状态；③ 七类删除前都自动整份导出（文件名带 -before-delete），
+        // 并把本次删除目标作为额外范围写进同一份备份；导出失败时先说明原因，用户确认后才不备份删除。
 
         // contextMenuBackupDirectory：
         // - 输入：无；

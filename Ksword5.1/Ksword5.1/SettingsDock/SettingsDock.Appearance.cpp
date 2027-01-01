@@ -340,8 +340,9 @@ void SettingsDock::initializeAppearanceTab()
     m_backgroundTranslucencyMaterialCombo->addItem(QStringLiteral("自动（有背景图直透，无图磨砂）"), QStringLiteral("auto"));
     m_backgroundTranslucencyMaterialCombo->addItem(QStringLiteral("磨砂玻璃"), QStringLiteral("acrylic"));
     m_backgroundTranslucencyMaterialCombo->addItem(QStringLiteral("直透桌面（完全透明）"), QStringLiteral("desktop"));
-    m_backgroundTranslucencyMaterialCombo->setToolTip(QStringLiteral("磨砂玻璃：由系统实时模糊窗口后方内容并叠加主题着色。直透桌面：透明区域清晰地直接看到桌面。自动：设置了背景图时直透，没有背景图时用磨砂玻璃。修改后立即生效。"));
-    languageManager.bindToolTip(m_backgroundTranslucencyMaterialCombo, QStringLiteral("settings.background.translucency_material.tooltip"), QStringLiteral("磨砂玻璃：由系统实时模糊窗口后方内容并叠加主题着色。直透桌面：透明区域清晰地直接看到桌面。自动：设置了背景图时直透，没有背景图时用磨砂玻璃。修改后立即生效。"));
+    // 提示文字：改动只标记为待应用，点设置窗口底部“应用”后才切换材质（无需重启）。
+    m_backgroundTranslucencyMaterialCombo->setToolTip(QStringLiteral("磨砂玻璃：由系统实时模糊窗口后方内容并叠加主题着色。直透桌面：透明区域清晰地直接看到桌面。自动：设置了背景图时直透，没有背景图时用磨砂玻璃。点击“应用”后生效，无需重启。"));
+    languageManager.bindToolTip(m_backgroundTranslucencyMaterialCombo, QStringLiteral("settings.background.translucency_material.tooltip"), QStringLiteral("磨砂玻璃：由系统实时模糊窗口后方内容并叠加主题着色。直透桌面：透明区域清晰地直接看到桌面。自动：设置了背景图时直透，没有背景图时用磨砂玻璃。点击“应用”后生效，无需重启。"));
     languageManager.bindComboBoxItem(m_backgroundTranslucencyMaterialCombo, 0, QStringLiteral("settings.background.translucency_material.auto"), QStringLiteral("自动（有背景图直透，无图磨砂）"));
     languageManager.bindComboBoxItem(m_backgroundTranslucencyMaterialCombo, 1, QStringLiteral("settings.background.translucency_material.acrylic"), QStringLiteral("磨砂玻璃"));
     languageManager.bindComboBoxItem(m_backgroundTranslucencyMaterialCombo, 2, QStringLiteral("settings.background.translucency_material.desktop"), QStringLiteral("直透桌面（完全透明）"));
@@ -363,11 +364,12 @@ void SettingsDock::initializeAppearanceTab()
     m_backgroundBlurRadiusSlider->setRange(0, 100);
     m_backgroundBlurRadiusSlider->setSingleStep(1);
     m_backgroundBlurRadiusSlider->setPageStep(5);
-    m_backgroundBlurRadiusSlider->setToolTip(QStringLiteral("把背景图模糊成毛玻璃质感，数值越大越糊。仅作用于背景图：磨砂玻璃是由 Windows 合成的，它的模糊半径由系统固定，应用无法调整。修改后立即生效。"));
+    // 提示文字：拖动只标记为待应用，点设置窗口底部“应用”后才重建背景（无需重启）。
+    m_backgroundBlurRadiusSlider->setToolTip(QStringLiteral("把背景图模糊成毛玻璃质感，数值越大越糊。仅作用于背景图：磨砂玻璃是由 Windows 合成的，它的模糊半径由系统固定，应用无法调整。点击“应用”后生效，无需重启。"));
     languageManager.bindToolTip(
         m_backgroundBlurRadiusSlider,
         QStringLiteral("settings.background.blur_radius.tooltip"),
-        QStringLiteral("把背景图模糊成毛玻璃质感，数值越大越糊。仅作用于背景图：磨砂玻璃是由 Windows 合成的，它的模糊半径由系统固定，应用无法调整。修改后立即生效。"));
+        QStringLiteral("把背景图模糊成毛玻璃质感，数值越大越糊。仅作用于背景图：磨砂玻璃是由 Windows 合成的，它的模糊半径由系统固定，应用无法调整。点击“应用”后生效，无需重启。"));
     blurRadiusLayout->addWidget(m_backgroundBlurRadiusSlider, 1);
 
     // m_backgroundBlurRadiusValueLabel 作用：展示当前模糊半径强度。
@@ -390,11 +392,12 @@ void SettingsDock::initializeAppearanceTab()
     m_acrylicTintOpacitySlider->setRange(0, 100);
     m_acrylicTintOpacitySlider->setSingleStep(1);
     m_acrylicTintOpacitySlider->setPageStep(5);
-    m_acrylicTintOpacitySlider->setToolTip(QStringLiteral("“磨砂玻璃”效果上叠加的主题着色浓度。调到 0% 接近纯模糊，调高则更接近实色背景、前景文字更易读。仅在透明背景效果为磨砂玻璃时生效，修改后立即生效。"));
+    // 提示文字：拖动只标记为待应用，点设置窗口底部“应用”后才更新着色（无需重启）。
+    m_acrylicTintOpacitySlider->setToolTip(QStringLiteral("“磨砂玻璃”效果上叠加的主题着色浓度。调到 0% 接近纯模糊，调高则更接近实色背景、前景文字更易读。仅在透明背景效果为磨砂玻璃时起作用；点击“应用”后生效，无需重启。"));
     languageManager.bindToolTip(
         m_acrylicTintOpacitySlider,
         QStringLiteral("settings.background.acrylic_tint.tooltip"),
-        QStringLiteral("“磨砂玻璃”效果上叠加的主题着色浓度。调到 0% 接近纯模糊，调高则更接近实色背景、前景文字更易读。仅在透明背景效果为磨砂玻璃时生效，修改后立即生效。"));
+        QStringLiteral("“磨砂玻璃”效果上叠加的主题着色浓度。调到 0% 接近纯模糊，调高则更接近实色背景、前景文字更易读。仅在透明背景效果为磨砂玻璃时起作用；点击“应用”后生效，无需重启。"));
     acrylicTintLayout->addWidget(m_acrylicTintOpacitySlider, 1);
 
     // m_acrylicTintOpacityValueLabel 作用：展示磨砂着色不透明度。
@@ -417,11 +420,12 @@ void SettingsDock::initializeAppearanceTab()
     m_desktopTintOpacitySlider->setRange(0, 100);
     m_desktopTintOpacitySlider->setSingleStep(1);
     m_desktopTintOpacitySlider->setPageStep(5);
-    m_desktopTintOpacitySlider->setToolTip(QStringLiteral("“直透桌面”时窗口自绘的主题着色浓度。调到 0% 几乎完全透出桌面（仍保留最低限度的鼠标响应），调高则界面更实、文字更易读。没有背景图时生效，修改后立即生效。"));
+    // 提示文字：拖动只标记为待应用，点设置窗口底部“应用”后才更新着色（无需重启）。
+    m_desktopTintOpacitySlider->setToolTip(QStringLiteral("“直透桌面”时窗口自绘的主题着色浓度。调到 0% 几乎完全透出桌面（仍保留最低限度的鼠标响应），调高则界面更实、文字更易读。没有背景图时起作用；点击“应用”后生效，无需重启。"));
     languageManager.bindToolTip(
         m_desktopTintOpacitySlider,
         QStringLiteral("settings.background.desktop_tint.tooltip"),
-        QStringLiteral("“直透桌面”时窗口自绘的主题着色浓度。调到 0% 几乎完全透出桌面（仍保留最低限度的鼠标响应），调高则界面更实、文字更易读。没有背景图时生效，修改后立即生效。"));
+        QStringLiteral("“直透桌面”时窗口自绘的主题着色浓度。调到 0% 几乎完全透出桌面（仍保留最低限度的鼠标响应），调高则界面更实、文字更易读。没有背景图时起作用；点击“应用”后生效，无需重启。"));
     desktopTintLayout->addWidget(m_desktopTintOpacitySlider, 1);
 
     // m_desktopTintOpacityValueLabel 作用：展示直透着色不透明度。
