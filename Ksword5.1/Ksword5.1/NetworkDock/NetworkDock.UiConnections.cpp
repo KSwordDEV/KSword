@@ -9,6 +9,7 @@
 #include "../UI/TableContextMenu.h"
 #include "NetworkAuditPage.h"
 #include "NetworkFirewallPage.h"
+#include "NetworkQosProgramTarget.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../PluginHost.h"
 #include "../OnlineScan/SandboxUploadActions.h"
@@ -858,6 +859,31 @@ void NetworkDock::initializeConnections()
             contextMenu.addSeparator();
             QAction* trackProcessAction = contextMenu.addAction(QIcon(":/Icon/log_track.svg"), QStringLiteral("跟踪此进程"));
             QAction* gotoProcessDetailAction = contextMenu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("转到进程详细信息"));
+
+            // ---- 为此程序限速：按锚定行的 PID 冻结程序路径，只切到 QoS 管理页预填，用户确认保存后才写入系统 ----
+            // qosCandidateRows / qosAnchorRow：与执行动作时相同的锚定规则（右键行优先，否则取多选首行）。
+            const std::vector<int> qosCandidateRows = collectTargetRows();
+            const int qosAnchorRow = index.isValid()
+                ? index.row()
+                : (qosCandidateRows.empty() ? -1 : qosCandidateRows.front());
+            // qosProcessId / qosProcessName：锚定行记录的 PID 与进程名，进程名用来发现 PID 已被复用。
+            std::uint32_t qosProcessId = 0;
+            QString qosProcessName;
+            if (qosAnchorRow >= 0 && qosAnchorRow < m_packetTable->rowCount())
+            {
+                const QString qosPidText =
+                    m_packetTable->cell(qosAnchorRow, toPacketColumn(PacketTableColumn::Pid)).toString();
+                if (!tryParsePidText(qosPidText, qosProcessId))
+                {
+                    qosProcessId = 0;
+                }
+                qosProcessName =
+                    m_packetTable->cell(qosAnchorRow, toPacketColumn(PacketTableColumn::ProcessName)).toString();
+            }
+            const ks::network_ui::NetworkQosProgramTarget qosTarget =
+                ks::network_ui::ResolveNetworkQosProgramTarget(qosProcessId, qosProcessName);
+            QAction* const programQosAction = ks::network_ui::AddNetworkQosProgramAction(&contextMenu, qosTarget);
+
             QAction* uploadVirusTotalAction = ks::online_scan::addVirusTotalSandboxMenu(
                 &contextMenu,
                 this,
@@ -1063,6 +1089,14 @@ void NetworkDock::initializeConnections()
                 if (anchorRow >= 0)
                 {
                     gotoProcessDetailByTableRow(anchorRow);
+                }
+            }
+            else if (selectedAction == programQosAction)
+            {
+                // 使用弹菜单前冻结的程序路径；只切页预填新建草稿，不保存策略。
+                if (qosTarget.available())
+                {
+                    openQosDraftForProgram(qosTarget.imagePath);
                 }
             }
             else if (selectedAction == uploadVirusTotalAction)

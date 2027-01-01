@@ -266,6 +266,34 @@ private:
     void settleExportReceipt(const QString& errorText);
     void applyFilterAndRefresh();
 
+    // ===================== 工具栏“启用 / 禁用 / 删除所选”（实现见 StartupDock.SelectionActions.cpp） =====================
+    // StartupSelectionAction：工具栏上的三种所选动作。
+    enum class StartupSelectionAction
+    {
+        Enable,  // Enable：启用所选。
+        Disable, // Disable：禁用所选。
+        Delete   // Delete：永久删除所选。
+    };
+    // StartupSelectionSnapshot：当前分类里被选中的条目（只记下标，点击时才复制条目）。
+    struct StartupSelectionSnapshot
+    {
+        bool fromRegistryTree = false; // fromRegistryTree：来自高级注册表树（单选，走单项处理函数，与树右键菜单一致）。
+        std::vector<int> entryIndices; // entryIndices：选中条目在 m_entryList 中的下标，按表格行顺序。
+        QString emptyReason;           // emptyReason：entryIndices 为空时给用户看的原因（已翻译）。
+    };
+    // initializeSelectionActionButtons：创建三个图标按钮（不接信号），由 initializeToolbar 放进工具行。
+    void initializeSelectionActionButtons();
+    // connectSelectionActionButtons：接好点击与选中变化信号，由 initializeConnections 在分类表格创建后调用。
+    void connectSelectionActionButtons();
+    // captureSelectionSnapshot：按当前分类读取选中条目；列表未就绪或没有可操作条目时写明原因。
+    StartupSelectionSnapshot captureSelectionSnapshot() const;
+    // selectionActionBlockReason：判断动作能否用于所选条目；返回空字符串表示可以执行，否则返回原因。
+    QString selectionActionBlockReason(StartupSelectionAction action, const StartupSelectionSnapshot& snapshot) const;
+    // refreshSelectionActionButtons：按当前选中与操作状态刷新三个按钮的可用状态与悬停说明。
+    void refreshSelectionActionButtons();
+    // runSelectionAction：点击时重新冻结所选条目，调用右键菜单使用的同一套处理函数。
+    void runSelectionAction(StartupSelectionAction action);
+
     // ===================== 工具 =====================
     static QString categoryToText(StartupCategory category);
     int findEntryIndexByTableRow(StartupCategory category, int row) const;
@@ -304,6 +332,9 @@ private:
     QPushButton* m_refreshButton = nullptr;   // m_refreshButton：刷新按钮。
     QPushButton* m_exportButton = nullptr;    // m_exportButton：导出按钮。
     QPushButton* m_copyButton = nullptr;      // m_copyButton：复制按钮。
+    QPushButton* m_enableSelectedButton = nullptr;  // m_enableSelectedButton：启用所选启动项。
+    QPushButton* m_disableSelectedButton = nullptr; // m_disableSelectedButton：禁用所选启动项。
+    QPushButton* m_deleteSelectedButton = nullptr;  // m_deleteSelectedButton：永久删除所选启动项（危险动作）。
     QLineEdit* m_filterEdit = nullptr;        // m_filterEdit：关键词过滤输入框。
     QCheckBox* m_hideMicrosoftCheck = nullptr; // m_hideMicrosoftCheck：隐藏微软项开关。
     QCheckBox* m_hideEmptyPathCheck = nullptr; // m_hideEmptyPathCheck：隐藏无条目注册表路径开关。

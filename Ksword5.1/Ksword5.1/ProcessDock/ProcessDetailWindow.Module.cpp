@@ -10,6 +10,7 @@
 #include "../MemoryDock/MemoryDock.h"
 #include "../UI/InlineProgressStrip.h"
 #include "ProcessProgressStrips.h"
+#include "ProcessScannerEntry.h" // 模块右键“用扫描器分析映像”：与进程列表右键共用判定与跳转。
 #include <Shellapi.h>
 #include <QSet>
 
@@ -692,6 +693,20 @@ void ProcessDetailWindow::showModuleContextMenu(const QPoint& localPosition)
         "process.detail.module.file_detail", QStringLiteral("文件属性…"),
         QStringLiteral("通过文件页面查看所选模块的落盘文件详情"));
     fileDetailAction->setEnabled(QFileInfo(modulePath).isFile());
+    // 用扫描器分析映像：与进程列表右键是同一个入口，作用于所选模块的落盘文件；
+    // 弹菜单时冻结模块路径，路径为空或文件不存在时灰显并在悬停说明里写原因。
+    const process_scanner_entry::ScannerMenuTarget scannerTarget =
+        process_scanner_entry::ResolveScannerMenuTarget(modulePath, 1); // scannerTarget：冻结的模块文件与灰显原因。
+    QAction* scannerAction = process_scanner_entry::AddScannerMenuAction(
+        &contextMenu,
+        ks::ui::MakeThemeAccentIcon(QIcon(QStringLiteral(":/Icon/disk_analyze.svg"))),
+        scannerTarget,
+        ks::i18n::sourceText(QStringLiteral("在扫描器中填入此模块的文件，点“扫描”开始分析"))); // scannerAction：供下方分发比较。
+    // 与本菜单其它动作一致：强制显示图标。
+    if (scannerAction != nullptr)
+    {
+        scannerAction->setIconVisibleInMenu(true);
+    }
 
     // R3/R0 Dump 直接列出，保留惯用名称与对应图标。
     contextMenu.addSeparator();
@@ -770,6 +785,12 @@ void ProcessDetailWindow::showModuleContextMenu(const QPoint& localPosition)
     if (selectedAction == fileDetailAction)
     {
         emit requestOpenFileDetailByPath(modulePath);
+        return;
+    }
+    if (selectedAction == scannerAction)
+    {
+        // 只读弹菜单前冻结的模块路径；主窗口排队切到杂项“扫描器”页并预填，随后被带到前台。
+        process_scanner_entry::OpenFileInScannerFromMenu(scannerTarget.filePath);
         return;
     }
     // 内存动作均走同一惰性请求，不让各菜单项复制附加和首显时序。

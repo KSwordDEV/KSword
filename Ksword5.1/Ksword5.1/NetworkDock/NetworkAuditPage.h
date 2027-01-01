@@ -72,6 +72,12 @@ public:
     // - 返回：无。
     using PortDiagnosisHandler = std::function<void(quint16, bool)>;
 
+    // ProgramQosHandler：
+    // - 输入 imagePath：弹菜单前按本行 PID 冻结的程序完整路径；
+    // - 处理：由 NetworkDock 注入“切到 QoS 管理页并把路径填进新建限速草稿”的实现，只预填不保存；
+    // - 返回：无。
+    using ProgramQosHandler = std::function<void(const QString&)>;
+
     // 构造函数：
     // - 输入 parent：Qt 父控件，可为空；
     // - 处理：构建只读审计页 UI；首轮异步刷新在页面首次显示时触发；
@@ -134,6 +140,13 @@ public:
     // - 入参 handler：为空时右键菜单不显示“诊断此端口”；
     // - 返回：无。
     void setPortDiagnosisHandler(PortDiagnosisHandler handler);
+
+    // setProgramQosHandler：
+    // - 作用：由 NetworkDock 注入 TCP/UDP 表右键“为此程序限速”的跳转实现；
+    // - 调用方式：只有同一 Dock 内存在 QoS 管理页时才注入；
+    // - 入参 handler：为空时右键菜单不显示“为此程序限速”；
+    // - 返回：无。
+    void setProgramQosHandler(ProgramQosHandler handler);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -616,6 +629,7 @@ private:
     UdpEndpointBlockRuleHandler m_udpEndpointBlockRuleHandler; // NSI UDP endpoint 的未来流量阻断预填。
     TcpConnectionBlockRuleHandler m_tcpConnectionBlockRuleHandler; // TCP 行阻断规则预填；为空时不显示该项。
     PortDiagnosisHandler m_portDiagnosisHandler; // TCP/UDP 行“诊断此端口”的切页预填实现；为空时不显示该项。
+    ProgramQosHandler m_programQosHandler; // TCP/UDP 行“为此程序限速”的切页预填实现；为空时不显示该项。
     std::shared_ptr<NetworkAuditAsyncState> m_asyncState; // 跨线程回投共享状态；析构先清空 owner。
     std::atomic_bool m_refreshInProgress{ false };
     std::atomic_bool m_initialRefreshRequested{ false };

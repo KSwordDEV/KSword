@@ -2742,6 +2742,7 @@
     <ClInclude Include="FileDock\FileAnalysisResultWindow.h" />
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h" />
     <ClInclude Include="NetworkDock\HttpsRootTrustRow.h" />
+    <ClInclude Include="NetworkDock\NetworkQosProgramTarget.h" />
     <ClInclude Include="UI\VerdictTableSupport.h" />
     <ClInclude Include="UI\VerdictAdapters.h" />
     <ClInclude Include="ServerDock\ServiceVerdict.h" />
@@ -2753,6 +2754,7 @@
     <ClInclude Include="MemoryDock\MemoryDock.EvidenceVerdict.h" />
     <ClInclude Include="ProcessDock\ProcessCrossViewVerdict.h" />
     <ClInclude Include="ProcessDock\ProcessDockVerdictPages.h" />
+    <ClInclude Include="ProcessDock\ProcessScannerEntry.h" />
     <ClInclude Include="UI\DetailCardPane.h" />
     <ClInclude Include="UI\DetailSidePanel.h" />
     <ClInclude Include="UI\CollectionSummaryOverlayLayout.h" />
@@ -2848,6 +2850,7 @@
     <ClCompile Include="ProcessDock\ProcessDock.ListDetail.cpp" />
     <ClCompile Include="StartupDock\StartupEntryDetail.cpp" />
     <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp" />
+    <ClCompile Include="StartupDock\StartupDock.SelectionActions.cpp" />
     <ClCompile Include="UI\FeatureNavigatorPersistence.cpp" />
     <ClCompile Include="UI\FeatureNavigatorPresentation.cpp" />
     <ClCompile Include="UI\FeatureNavigatorMotion.cpp" />
@@ -2891,6 +2894,8 @@
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp" />
     <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp" />
     <ClCompile Include="NetworkDock\HttpsRootTrustRow.cpp" />
+    <ClCompile Include="NetworkDock\NetworkQosProgramTarget.cpp" />
+    <ClCompile Include="NetworkDock\NetworkQosPage.Prefill.cpp" />
     <ClCompile Include="UI\VerdictTableSupport.cpp" />
     <ClCompile Include="UI\VerdictAdapters.cpp" />
     <ClCompile Include="ServerDock\ServiceVerdict.cpp" />
@@ -2909,6 +2914,7 @@
     <ClCompile Include="MemoryDock\MemoryDock.EvidenceVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.CrossViewVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp" />
+    <ClCompile Include="ProcessDock\ProcessScannerEntry.cpp" />
     <ClCompile Include="UI\DetailCardPane.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Adaptive.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Keyboard.cpp" />

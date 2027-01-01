@@ -572,6 +572,8 @@ void NetworkQosPage::reset()
     m_protocol->setCurrentIndex(0);
     m_enabled->setChecked(true);
     m_identity->setText(L("新建 QoS 策略草稿；保存后才会应用。"));
+    // 记录新建草稿的快照：之后的修改才算“未保存”。
+    m_draftBaseline = form();
     updateButtons();
 }
 QosPolicy NetworkQosPage::form() const
@@ -643,6 +645,8 @@ void NetworkQosPage::setForm(const QosPolicy &p)
     m_enabled->setChecked(p.enabled);
     m_identity->setText(m_managed ? L("编辑策略草稿：%1；保存后才会应用。").arg(m_editingId)
                                 : L("系统 / 提供者策略（只读）") + QStringLiteral("\n") + m_editingId);
+    // 记录载入后的快照：之后的修改才算“未保存”。
+    m_draftBaseline = form();
     updateButtons();
 }
 void NetworkQosPage::importPolicy()
@@ -736,6 +740,9 @@ void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool
     // 进度行：应用后紧接着重新读取列表，两步都在一次事务里完成，显示忙碌滑块与用时。
     // 已接受的写入事务不可取消，因此不提供取消按钮。
     m_progress->start(QStringLiteral("正在应用 QoS 策略…"));
+    // draftGeneration：提交时编辑区的代次；保存期间编辑区被“为此程序限速”换成新草稿后，
+    // 回写不再改动编辑区，避免新草稿被旧策略覆盖或误认成旧策略的编辑。
+    const std::uint64_t draftGeneration = m_draftGeneration;
     const std::uint64_t accepted = m_operation->submitTransaction<int, Result>(
         0,
         [operation = std::move(operation)](int) {
@@ -745,8 +752,8 @@ void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool
                 r.list = ListQosPolicies();
             return r;
         },
-        [this, updateEditor](const Result &r, std::uint64_t generation) {
-            if (updateEditor && r.action.success && !r.action.policyId.empty()) {
+        [this, updateEditor, draftGeneration](const Result &r, std::uint64_t generation) {
+            if (updateEditor && m_draftGeneration == draftGeneration && r.action.success && !r.action.policyId.empty()) {
                 m_editingId = QString::fromStdWString(r.action.policyId);
                 m_identity->setText(m_editingId);
             }
@@ -758,11 +765,11 @@ void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool
                     const auto snapshot = std::make_shared<const Result>(r);
                     const auto submission = ks::ui::ResultTableHost::submitGroup(
                         this, QStringLiteral("network-qos"), {ks::ui::ResultTableHost::ensure(m_table)},
-                        [this, snapshot, generation, updateEditor] {
+                        [this, snapshot, generation, updateEditor, draftGeneration] {
                             if (!m_operation->isCurrent(generation))
                                 return;
                             publishPolicies(snapshot->list.entries, QString::fromStdWString(snapshot->action.policyId));
-                            if (updateEditor) {
+                            if (updateEditor && m_draftGeneration == draftGeneration) {
                                 const auto found = std::find_if(m_policies.cbegin(), m_policies.cend(), [&](const auto& policy) { return policy.policyId == snapshot->action.policyId; });
                                 if (found != m_policies.cend()) setForm(*found);
                             }
@@ -772,8 +779,12 @@ void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool
                 }
                 else
                 {
-                    if (updateEditor && !r.action.policyId.empty())
+                    if (updateEditor && m_draftGeneration == draftGeneration && !r.action.policyId.empty())
+                    {
                         m_editingId = QString::fromStdWString(r.action.policyId);
+                        // 已保存成功：编辑区内容就是刚写入的策略，作为新快照，不再算“未保存”。
+                        m_draftBaseline = form();
+                    }
                     m_status->setText(L("操作已执行，但策略列表刷新失败：%1")
                                           .arg(ks::i18n::LanguageManager::instance().displayText(
                                               QString::fromStdWString(r.list.diagnostic))));

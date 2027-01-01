@@ -4,21 +4,167 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ThemePreviewWidget.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/ThemedMessageBox.h"
+#include "../TaskbarCompanion/TaskbarIntroDialog.h"
 #include "../theme.h"
 
+#include <QAbstractButton>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDialog>
 #include <QFontDatabase>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolButton>
+
+namespace
+{
+    // AutostartPendingChoice 作用：设置里还有未应用改动时，用户在确认框里的选择。
+    enum class AutostartPendingChoice
+    {
+        ApplyThenOpen,   // 先应用改动，再关闭设置并打开开机自启窗口。
+        DiscardThenOpen, // 放弃改动，关闭设置并打开开机自启窗口。
+        Cancel           // 留在设置窗口，不做任何事。
+    };
+
+    // createAutostartSection 作用：
+    // - 创建启动页的“开机自启”分区：一行说明和一个打开开机自启窗口的按钮；
+    // - 调用方式：initializeStartupTab 调用一次，把返回的分区加入启动行为列；
+    // - 入参 parent：分区的父控件；
+    // - 出参 openButtonOut：写入“打开开机自启设置”按钮，供调用方连接点击；可为空；
+    // - 返回：已按设置分区样式整理好的 QGroupBox。
+    QGroupBox* createAutostartSection(QWidget* parent, QPushButton** openButtonOut)
+    {
+        // autostartGroupBox：开机自启分区，标题与“工具”菜单里的“KSword 开机自启”对应。
+        auto* autostartGroupBox = new QGroupBox(ks::i18n::sourceText(QStringLiteral("开机自启")), parent);
+        // autostartLayout：分区内的纵向布局，先放说明再放按钮行。
+        auto* autostartLayout = new QVBoxLayout(autostartGroupBox);
+        autostartLayout->setSpacing(8);
+
+        // autostartHintLabel：说明开机自启在哪个窗口、哪一页设置，以及那里能做什么。
+        // 自启页所在窗口的标题是“桌面状态条（Taskbar）”，写明窗口名，打开后不至于以为开错了窗口。
+        auto* autostartHintLabel = new QLabel(
+            ks::i18n::sourceText(QStringLiteral("KSword、Taskbar 和 HUD 的开机自启在“桌面状态条”窗口的“开机自启”页中设置，可选择自启方式、查看状态或撤销。")),
+            autostartGroupBox);
+        autostartHintLabel->setWordWrap(true);
+        autostartLayout->addWidget(autostartHintLabel);
+
+        // autostartButtonLayout：按钮行，按钮靠左，右侧留空。
+        auto* autostartButtonLayout = new QHBoxLayout();
+        autostartButtonLayout->setSpacing(8);
+        // openAutostartButton：关闭设置窗口并打开“KSword 开机自启”窗口；含义需要文字说明，保留文字按钮。
+        auto* openAutostartButton = new QPushButton(
+            ks::i18n::sourceText(QStringLiteral("打开开机自启设置")),
+            autostartGroupBox);
+        openAutostartButton->setToolTip(
+            ks::i18n::sourceText(QStringLiteral("关闭设置窗口，打开“桌面状态条”窗口的开机自启页")));
+        autostartButtonLayout->addWidget(openAutostartButton, 0);
+        autostartButtonLayout->addStretch(1);
+        autostartLayout->addLayout(autostartButtonLayout);
+        ks::ui::NormalizeToolbarRow(autostartButtonLayout);
+
+        // 与同页“启动行为”分区一致：标题加细分隔线，不画逐项卡片。
+        ks::settings::ui::Section(autostartGroupBox);
+        if (openButtonOut != nullptr)
+        {
+            *openButtonOut = openAutostartButton;
+        }
+        return autostartGroupBox;
+    }
+
+    // askAutostartPendingChoice 作用：
+    // - 设置里有未应用改动时询问用户：先应用、放弃，还是留在设置窗口；
+    // - 调用方式：点击“打开开机自启设置”且存在未应用改动时调用，阻塞到用户做出选择；
+    // - 入参 owner：确认框的父控件（设置面板）；
+    // - 返回：用户的选择；直接关闭确认框视为取消。
+    AutostartPendingChoice askAutostartPendingChoice(QWidget* owner)
+    {
+        // pendingBox：确认框，外观由全局消息框主题统一处理。
+        QMessageBox pendingBox(owner);
+        pendingBox.setIcon(QMessageBox::Warning);
+        pendingBox.setWindowTitle(ks::i18n::sourceText(QStringLiteral("设置还未应用")));
+        pendingBox.setText(ks::i18n::sourceText(
+            QStringLiteral("打开开机自启窗口会先关闭设置。设置里还有未应用的改动，放弃后无法找回。")));
+
+        // applyButton：保存改动后再打开；作为主动作。
+        QPushButton* const applyButton = pendingBox.addButton(
+            ks::i18n::sourceText(QStringLiteral("应用并打开")), QMessageBox::AcceptRole);
+        applyButton->setToolTip(ks::i18n::sourceText(QStringLiteral("保存改动后关闭设置，打开开机自启窗口")));
+        // discardButton：放弃改动后再打开；改动无法找回，用破坏性角色。
+        QPushButton* const discardButton = pendingBox.addButton(
+            ks::i18n::sourceText(QStringLiteral("放弃并打开")), QMessageBox::DestructiveRole);
+        discardButton->setToolTip(ks::i18n::sourceText(QStringLiteral("不保存改动，关闭设置并打开开机自启窗口")));
+        // cancelButton：留在设置窗口；同时是默认按钮和 Esc 按钮，误按回车不会丢改动。
+        QPushButton* const cancelButton = pendingBox.addButton(
+            ks::i18n::sourceText(QStringLiteral("取消")), QMessageBox::RejectRole);
+        cancelButton->setToolTip(ks::i18n::sourceText(QStringLiteral("留在设置窗口")));
+        pendingBox.setDefaultButton(cancelButton);
+        pendingBox.setEscapeButton(cancelButton);
+        pendingBox.exec();
+
+        // clickedButton：用户实际点击的按钮；直接关闭时为取消按钮或空。
+        const QAbstractButton* const clickedButton = pendingBox.clickedButton();
+        if (clickedButton == applyButton)
+        {
+            return AutostartPendingChoice::ApplyThenOpen;
+        }
+        if (clickedButton == discardButton)
+        {
+            return AutostartPendingChoice::DiscardThenOpen;
+        }
+        return AutostartPendingChoice::Cancel;
+    }
+
+    // closeSettingsAndOpenAutostart 作用：
+    // - 关闭设置窗口，再打开与“工具 → KSword 开机自启”相同的窗口（同一实例、同样以主窗口为父窗口）；
+    // - 设置窗口以模态方式运行，开着它时其它窗口收不到输入，所以必须先关掉设置再打开；
+    // - 调用方式：点击“打开开机自启设置”并处理完未应用改动后调用；
+    // - 入参 settingsPanel：设置面板自身，用来找到所在的设置窗口和它的父窗口（主窗口）；
+    // - 返回：无。
+    void closeSettingsAndOpenAutostart(QWidget* settingsPanel)
+    {
+        if (settingsPanel == nullptr)
+        {
+            return;
+        }
+
+        // settingsWindow：设置面板所在的顶层窗口，通常是主窗口创建的设置对话框。
+        QWidget* const settingsWindow = settingsPanel->window();
+        // settingsDialog：设置对话框；面板不在对话框里时为空，此时不关闭任何窗口。
+        QDialog* const settingsDialog = qobject_cast<QDialog*>(settingsWindow);
+        // ownerWindow：开机自启窗口的父窗口。设置对话框关闭后就会销毁，改用它的父窗口（主窗口）。
+        QWidget* ownerWindow = settingsWindow;
+        if (settingsDialog != nullptr)
+        {
+            ownerWindow = settingsDialog->parentWidget() != nullptr
+                ? settingsDialog->parentWidget()->window()
+                : nullptr;
+            // 与设置窗口“取消”按钮相同：关闭并退出设置窗口的模态循环。
+            settingsDialog->reject();
+        }
+
+        // timerContext：延时任务的上下文；主窗口销毁时任务自动取消，没有父窗口时挂在应用对象上。
+        QObject* const timerContext = ownerWindow != nullptr
+            ? static_cast<QObject*>(ownerWindow)
+            : static_cast<QObject*>(QCoreApplication::instance());
+        // 等设置窗口的模态循环退出后再打开，打开方式与“工具”菜单入口一致。
+        QTimer::singleShot(0, timerContext, [ownerWindow]() {
+            ks::taskbar_companion::showTaskbarIntro(
+                ownerWindow,
+                ks::taskbar_companion::TaskbarIntroDialog::Page::Autostart);
+        });
+    }
+}
 
 // 语言页独立滚动，语言包枚举和保存仍沿用既有 LanguageManager。
 void SettingsDock::initializeLanguageTab()
@@ -248,6 +394,40 @@ void SettingsDock::initializeStartupTab()
 
     ks::settings::ui::Section(startupGroupBox);
     behaviorLayout->addWidget(startupGroupBox);
+
+    // ===== 开机自启分区 =====
+    // 开机自启在“工具 → KSword 开机自启”窗口里设置；这里给出说明和直达按钮，在设置里也能找到。
+    // openAutostartButton：分区里的“打开开机自启设置”按钮，由 createAutostartSection 写入。
+    QPushButton* openAutostartButton = nullptr;
+    behaviorLayout->addWidget(createAutostartSection(m_startupTab, &openAutostartButton));
+    connect(openAutostartButton, &QPushButton::clicked, this, [this]() {
+        // 有未应用改动时先问清楚：关闭设置窗口会丢掉这些改动。
+        if (m_hasPendingChanges)
+        {
+            // pendingChoice：用户对未应用改动的处理方式。
+            const AutostartPendingChoice pendingChoice = askAutostartPendingChoice(this);
+            if (pendingChoice == AutostartPendingChoice::Cancel)
+            {
+                return;
+            }
+            if (pendingChoice == AutostartPendingChoice::ApplyThenOpen)
+            {
+                applySettings();
+                // 保存失败时改动仍处于未应用状态：留在设置窗口，避免关窗后丢失。
+                if (m_hasPendingChanges)
+                {
+                    ks::ui::OpenThemedTextMessage(
+                        this,
+                        QMessageBox::Warning,
+                        ks::i18n::sourceText(QStringLiteral("设置保存失败")),
+                        ks::i18n::sourceText(QStringLiteral("设置没有保存成功，已留在设置窗口。查看日志了解原因后重试。")));
+                    return;
+                }
+            }
+        }
+        closeSettingsAndOpenAutostart(this);
+    });
+
     initializeStartupSplashSection(splashLayout);
     startupRootLayout->addWidget(ks::ui::CreateSecondaryColumns(
         behaviorColumn, splashColumn, m_startupTab, 900, 1, 1));
