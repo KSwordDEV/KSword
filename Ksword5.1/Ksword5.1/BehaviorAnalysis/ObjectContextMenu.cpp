@@ -50,6 +50,12 @@ namespace
                 ids.insert(QStringLiteral("thread_create_time"), QString::number(subject.thread->createTime100ns));
             }
         }
+        else if (!thread && state.recordedProcess && state.recordedProcess->pid)
+        {
+            // 对象字典给出的进程实例同样来自同一条记录，写入 PID 与创建时间。
+            ids.insert(QStringLiteral("pid"), QString::number(state.recordedProcess->pid));
+            ids.insert(QStringLiteral("process_create_time"), QString::number(state.recordedProcess->createTime100ns));
+        }
         if (!state.processName.isEmpty())
         {
             ids.insert(QStringLiteral("process_name"), state.processName);
@@ -65,6 +71,29 @@ namespace
     quint32 VerifiedPid(const ObjectMenuRef& object, const ObjectMenuCapabilities& state)
     {
         return state.verifiedSubject && object.matches(*state.verifiedSubject) ? state.verifiedSubject->process.pid : 0;
+    }
+
+    // RecordedProcess：
+    // - 作用：取对象字典给出的进程实例，只对进程对象生效；
+    // - 返回：PID 非零时返回该实例，否则返回空。线程对象没有字典来源，始终返回空。
+    std::optional<ObjectRecordedProcess> RecordedProcess(const ObjectMenuRef& object, const ObjectMenuCapabilities& state)
+    {
+        if (object.kind != ObjectMenuKind::Process || !state.recordedProcess || !state.recordedProcess->pid)
+        {
+            return std::nullopt;
+        }
+        return state.recordedProcess;
+    }
+
+    // KnownPid：已核验强身份优先，其次对象字典；两者都没有时返回 0，供“复制 PID”使用。
+    quint32 KnownPid(const ObjectMenuRef& object, const ObjectMenuCapabilities& state)
+    {
+        if (const auto pid = VerifiedPid(object, state))
+        {
+            return pid;
+        }
+        const auto recorded = RecordedProcess(object, state); // 字典给出的进程实例。
+        return recorded ? recorded->pid : 0;
     }
 
     // 未解析的对象始终显示其采样内 ID，避免把事件头 PID／TID 当作对象属性。
@@ -266,7 +295,11 @@ bool ObjectContextMenu::populate(QMenu* menu, const ObjectMenuRef& object)
         return action;
     };
     const bool verified = state.verifiedSubject && object.matches(*state.verifiedSubject); // 是否有已核验的 PID/TID。
-    menu->addAction(verified ? ScopeText(*state.verifiedSubject) : ScopeText(object))->setEnabled(false);
+    const auto recorded = RecordedProcess(object, state); // 没有强身份时，对象字典给出的进程实例。
+    const QString scope = verified ? ScopeText(*state.verifiedSubject) : recorded
+        ? language.text(QStringLiteral("behavior_analysis.object.process_scope_pid"), QStringLiteral("进程 PID %1")).arg(recorded->pid)
+        : ScopeText(object); // 菜单标题：能确认 PID 时显示 PID，否则显示记录编号。
+    menu->addAction(scope)->setEnabled(false);
     menu->addSeparator();
 
     // 查看与筛选：不可用时写明原因。
@@ -279,17 +312,18 @@ bool ObjectContextMenu::populate(QMenu* menu, const ObjectMenuRef& object)
             ? language.text(QStringLiteral("behavior_analysis.object.filter_unavailable"), QStringLiteral("当前视图无法按此对象筛选。"))
             : state.filterByObject.reason);
 
-    // 转到进程/线程详情：历史采样同样可用，进程已退出由详情页说明；只需要已核验的 PID 与创建时间。
+    // 转到进程/线程详情：历史采样同样可用，进程已退出由详情页说明；
+    // 需要已核验的强身份，或（仅进程对象）对象字典给出的 PID 与创建时间。
     const bool thread = object.kind == ObjectMenuKind::Thread; // 线程对象打开线程详情。
     addAction(menu, Action::Details, thread ? ks::i18n::sourceText(QStringLiteral("转到线程详情"))
-            : ks::i18n::sourceText(QStringLiteral("转到进程详情")), verified,
+            : ks::i18n::sourceText(QStringLiteral("转到进程详情")), verified || (recorded && recorded->createTime100ns),
         ks::i18n::sourceText(QStringLiteral("这个对象没有记录 PID 与启动时间，无法打开详情。")));
 
     // 复制：真正的子菜单，分别复制 PID、进程名、路径和全部标识。
     auto* copyMenu = menu->addMenu(ks::i18n::sourceText(QStringLiteral("复制"))); // 子菜单继承共享样式。
     copyMenu->setStyleSheet(KswordTheme::ContextMenuStyle());
     copyMenu->setToolTipsVisible(true);
-    addAction(copyMenu, Action::CopyPid, ks::i18n::sourceText(QStringLiteral("复制 PID")), verified,
+    addAction(copyMenu, Action::CopyPid, ks::i18n::sourceText(QStringLiteral("复制 PID")), KnownPid(object, state) != 0,
         ks::i18n::sourceText(QStringLiteral("这个对象没有记录 PID。")));
     addAction(copyMenu, Action::CopyName, ks::i18n::sourceText(QStringLiteral("复制进程名")), !state.processName.isEmpty(),
         ks::i18n::sourceText(QStringLiteral("这条记录没有采集到进程名。")));
@@ -316,9 +350,9 @@ void ObjectContextMenu::dispatch(Action action, const ObjectMenuRef& object, con
         QApplication::clipboard()->setText(IdentifierText(object, state));
         return;
     case Action::CopyPid:
-        if (VerifiedPid(object, state))
+        if (const auto pid = KnownPid(object, state))
         {
-            QApplication::clipboard()->setText(QString::number(VerifiedPid(object, state)));
+            QApplication::clipboard()->setText(QString::number(pid));
         }
         return;
     case Action::CopyName:
@@ -351,6 +385,11 @@ void ObjectContextMenu::dispatch(Action action, const ObjectMenuRef& object, con
             {
                 ks::ui::RequestOpenProcessDetail(subject.process.pid, subject.process.createTime100ns);
             }
+        }
+        else if (const auto recorded = RecordedProcess(object, state); recorded && recorded->createTime100ns)
+        {
+            // 对象字典给出的进程实例：按 PID + 创建时间打开，进程已退出时由详情页说明。
+            ks::ui::RequestOpenProcessDetail(recorded->pid, recorded->createTime100ns);
         }
         return;
     case Action::View:

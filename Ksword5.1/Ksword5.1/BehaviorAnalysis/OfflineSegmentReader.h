@@ -2,6 +2,7 @@
 
 #include "OfflineProjectReader.h"
 #include "OfflineSegmentBehavior.h"
+#include "OfflineSegmentReadProgress.h"
 #include "SegmentRowWindow.h"
 #include "SegmentActivitySummary.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Archive/NetworkEvidenceArchive.h"
@@ -28,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 #include <tuple>
 
@@ -259,6 +261,26 @@ namespace ks::behavior_analysis
         quint64 etwFailureOffset = 0; // ETW 坏段的已知偏移，零表示未定位。
     };
 
+    // 采样内一个进程对象编号对应的进程实例。
+    // 只登记同一条已核验记录同时给出的“对象编号 + PID + 创建时间”，不从事件头 PID 推断。
+    struct SegmentObjectIdentity
+    {
+        quint32 pid = 0; // 同条记录给出的进程 PID。
+        quint64 createTime100ns = 0; // 同条记录给出的进程创建 FILETIME。
+        QString processName; // 同一实例在采样里已采集的映像文件名，可为空。
+        QString imagePath; // 同一实例在采样里已采集的映像路径，可为空。
+    };
+
+    // 采样对象字典：进程对象编号 → 进程实例，供对象证据面板和关系图解析编号。
+    // 目前只有网络流记录（归属为已确认实例且带对象编号）能提供这种绑定；线程对象编号没有来源，不登记。
+    struct SegmentObjectDictionary
+    {
+        std::map<quint64, SegmentObjectIdentity> processes; // 只含没有冲突的编号。
+        std::set<quint64> conflicts; // 同一编号在采样里对应过两个不同实例，保持不解析。
+        QString machineId; // 采样登记时冻结的机器标识（MachineGuid），空表示没有记录。
+        QString bootId; // 采样登记时冻结的启动标识，空表示没有记录。
+    };
+
     struct SegmentSnapshot
     {
         // 本次读任务的实际工作量；复用段来自本会话此前已核验前缀，不代表重新读过旧字节。
@@ -281,6 +303,7 @@ namespace ks::behavior_analysis
         SegmentBehaviorHistory behaviorHistory;
         SegmentActivitySummary activity; // 全部已核验前缀的累计活动点，独立于最近事件窗口。
         SegmentProcessImages processImages; // 完整核验时在窗口淘汰前聚合，坏段草稿不得写入。
+        SegmentObjectDictionary objects; // 同样在窗口淘汰前按段聚合的对象编号字典，坏段草稿不得写入。
         SegmentRowWindow rowWindow; // 本次读取冻结的三路历史上界，不由显示筛选推断。
         std::map<Ksword::BehaviorAnalysis::ProjectEvidenceLane, quint64> windowRowCounts; // 上界内已核验行数，含窗口淘汰行。
         bool rowWindowAvailable = false; // 已接入完整核验读侧的项目或独立段允许按来源翻页。
@@ -339,8 +362,10 @@ namespace ks::behavior_analysis
     // 可选目录请求校验冻结的项目、采样及连续检查点，仅保留最近窗口中的已验证行。
     // maxProjectSegments 为零时读取整个已发布范围，否则到预算时返回经过验证的前缀。
     // ApiClues 对被动 API 跟随独立保留最近分类观测，完整验证仍由同一检查点读侧承担。
+    // progress 可选：读取期间按已核验记录条数回调（见 OfflineSegmentReadProgress.h），
+    // 在同一工作线程调用、按步长节流，返回前补报最终条数；它只用于显示，取消仍只看 isCanceled。
     SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCanceled,
         const SampleRequest* expected = nullptr, quint64 maxProjectSegments = 0,
         SegmentProjection projection = SegmentProjection::Overview, const SegmentRowWindow& window = {},
-        const std::shared_ptr<OfflineSegmentReadSession>& session = {});
+        const std::shared_ptr<OfflineSegmentReadSession>& session = {}, const OfflineReadProgress& progress = {});
 }

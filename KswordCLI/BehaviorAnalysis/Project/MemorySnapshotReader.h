@@ -38,7 +38,21 @@ struct ArchivedMemorySnapshot {
     // Explicit index-only raw-memory record, never readable/exportable target bytes.
     Evidence::JsonValue imageFollowIndex;
     std::uint64_t firstSequence = 0; // Actual first decoded record; internal chain check, never serialized.
+    // 段头里写入方创建这个段文件时记录的 UTC FILETIME（ProjectStorage::UtcNow），段头 CRC 已覆盖；
+    // 0 表示段头缺这个值。只描述“保存时间”，计划和页记录里的 QPC 仍是采集时钟，两者不互相换算。
+    std::uint64_t segmentCreatedUtc100ns = 0;
 };
+
+// FindLatestMemorySnapshotOrdinal：
+// - 作用：找出采样里已保存的最新内存快照段号，供界面默认选中最新段；
+// - 做法：只读每个候选段的 96 字节段头（经项目登记的固定路径与段头身份核对），按倍增加二分查找第一个不存在的段号；
+//   写入方只在前一段完整存在时才建下一段，段号连续，所以“存在”的段号构成 1..latest 的前缀；
+// - 入参 limit：最大探测段号，超过时返回 limit；sampleId 须是已登记采样；
+// - 出参 latest：最新段号，0 表示没有任何内存快照段；
+// - 返回：打开失败、权限不足等非“不存在”的错误原样返回，此时 latest 为 0。
+// 段头存在不代表段内容可读，读取仍须走 ReadMemorySnapshot 的完整核验。
+ProjectResult FindLatestMemorySnapshotOrdinal(const ProjectDocument& project, std::string_view sampleId,
+    std::uint64_t& latest, std::uint64_t limit = 4096);
 
 // 比较原归档映射，保留原紧凑 JSON 字段顺序和数字表示语义。调用者仍须独立核验映射格式。
 bool SameArchivedMemoryMapping(const Evidence::JsonValue& left, const Evidence::JsonValue& right);

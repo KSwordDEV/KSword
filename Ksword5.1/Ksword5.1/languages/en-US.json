@@ -52458,6 +52458,7 @@
     "读取详情": "Read details",
     "读取进度显示在下方，可随时取消。": "Read progress is shown below; you can cancel at any time.",
     "读取采样数据": "Reading sample data",
+    "已读 %1 条": "%1 records read",
     "调试工具条": "Debug toolbar",
     "起点": "Start",
     "跳到这次采样最新的记录；不会切换到其它采样。": "Jump to the latest records of this sample; does not switch to another sample.",
