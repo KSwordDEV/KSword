@@ -954,6 +954,13 @@ private:
     // - 返回：无。
     void gotoProcessDetailByTableRow(int row);
 
+    // openQosDraftForProgram（实现见 NetworkDock.RateLimit.cpp）：
+    // - 作用：右键“为此程序限速”时切到 QoS 管理页，把程序路径填进新建策略草稿；
+    // - 调用方式：报文表右键与 Cross-View 回调拿到程序路径后调用；只预填，不保存、不写入系统；
+    // - 参数 imagePath：弹菜单前冻结的程序完整路径；
+    // - 返回：已切页并填入路径为 true；QoS 页打不开、路径为空或用户取消替换草稿时为 false。
+    bool openQosDraftForProgram(const QString& imagePath);
+
     // ========================= 进程限速 =========================
     // applyOrUpdateRateLimitRule：
     // - 作用：新增或更新指定 PID 的限速规则。

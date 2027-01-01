@@ -59,7 +59,9 @@ namespace
         return QStringLiteral("HKLM\\SYSTEM\\CurrentControlSet\\Services\\%1").arg(serviceNameText);
     }
 
-    // openFilePropertiesByPath 作用：打开文件属性对话框。
+    // openFilePropertiesByPath 作用：打开 Windows 自带的文件属性对话框（菜单“Windows 文件属性”）。
+    // 入参 filePathText：目标文件路径；入参 errorTextOut：失败原因输出，可为空。
+    // 返回：true 表示属性窗口已经打开。
     bool openFilePropertiesByPath(const QString& filePathText, QString* errorTextOut)
     {
         if (filePathText.trimmed().isEmpty())
@@ -82,7 +84,8 @@ namespace
         {
             if (errorTextOut != nullptr)
             {
-                *errorTextOut = QStringLiteral("ShellExecute(properties) 失败，返回值=%1")
+                // 返回值不大于 32 表示属性窗口没有打开，常见原因是文件已被删除或移动；返回值放在末尾括号里。
+                *errorTextOut = ks::i18n::sourceText(QStringLiteral("确认文件仍然存在后重试（返回值 %1）"))
                     .arg(reinterpret_cast<INT_PTR>(shellResult));
             }
             return false;
@@ -160,9 +163,13 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     // 原有 Windows 资源管理器入口保留，文案与 KSword 文件页区分开。
     QAction* openBinaryLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在资源管理器中显示 BinaryPath"));
     QAction* openServiceDllLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在资源管理器中显示 ServiceDll"));
-    QAction* openBinaryPropertiesAction = contextMenu.addAction(createBlueIcon(":/Icon/process_details.svg"), QStringLiteral("查看 BinaryPath 文件属性"));
-    QAction* jumpFileDockBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("转到 FileDock 分析 BinaryPath"));
-    QAction* jumpFileDockServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("转到 FileDock 分析 ServiceDll"));
+    // 文件属性统一成两种：KSword 文件属性（签名、哈希、PE、占用，留在 KSword 里继续分析）
+    // 和 Windows 文件属性（系统自带的属性窗口），与启动项菜单同名同去向。
+    // jumpFileDockBinaryAction / jumpFileDockServiceDllAction：打开 KSword 文件属性。
+    QAction* jumpFileDockBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("KSword 文件属性（BinaryPath）"));
+    QAction* jumpFileDockServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("KSword 文件属性（ServiceDll）"));
+    // openBinaryPropertiesAction：打开 Windows 文件属性窗口。
+    QAction* openBinaryPropertiesAction = contextMenu.addAction(createBlueIcon(":/Icon/process_details.svg"), QStringLiteral("Windows 文件属性（BinaryPath）"));
 
     // uploadServiceNameText / uploadImagePathText：弹菜单前冻结的服务名和映像路径，
     // 供“上传到沙箱”使用；点击时 resolver 只读这两个值，不再读取当前选中行。
@@ -216,11 +223,7 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     openRegistryAction->setEnabled(!selectedServiceName().isEmpty());
     jumpProcessAction->setEnabled(!selectedServiceName().isEmpty());
     jumpHandleAction->setEnabled(!selectedServiceName().isEmpty());
-    openBinaryLocationAction->setEnabled(!selectedServiceName().isEmpty());
-    openServiceDllLocationAction->setEnabled(!selectedServiceName().isEmpty());
-    openBinaryPropertiesAction->setEnabled(!selectedServiceName().isEmpty());
-    jumpFileDockBinaryAction->setEnabled(!selectedServiceName().isEmpty());
-    jumpFileDockServiceDllAction->setEnabled(!selectedServiceName().isEmpty());
+    // 程序文件与 ServiceDll 相关的各项按冻结路径是否为空决定能不能点，见下方悬停说明一段。
     exportListAction->setEnabled(m_serviceTable != nullptr && m_visibleServiceCount > 0 && !m_exportOperation->isBusy());
     exportServiceJsonAction->setEnabled(!selectedServiceName().isEmpty());
 
@@ -236,19 +239,32 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     const QString locateTipText = QStringLiteral("在 KSword 文件页打开所在目录并选中文件；文件已删除时只打开目录");
     // explorerTipText：Windows 资源管理器入口的悬停说明，与 KSword 文件页区分开。
     const QString explorerTipText = QStringLiteral("用 Windows 资源管理器打开所在目录");
+    // kswordPropertiesTipText / windowsPropertiesTipText：两种文件属性入口的悬停说明，写明各自打开什么。
+    const QString kswordPropertiesTipText = QStringLiteral("在 KSword 中查看签名、哈希、PE 信息和占用");
+    const QString windowsPropertiesTipText = QStringLiteral("打开 Windows 自带的文件属性窗口");
+    // binaryMissingTipText / serviceDllMissingTipText：对应文件不存在时的灰显原因。
+    const QString binaryMissingTipText = QStringLiteral("这个服务没有程序文件路径");
+    const QString serviceDllMissingTipText = QStringLiteral("这个服务没有配置 ServiceDll");
+    // hasBinaryPath / hasServiceDllPath：程序文件、ServiceDll 是否有路径，决定各自的几项能不能点。
+    const bool hasBinaryPath = !locateBinaryPathText.isEmpty();
+    const bool hasServiceDllPath = !locateServiceDllPathText.isEmpty();
 
-    // 悬停说明：两个文件页入口禁用时写明原因，资源管理器入口写明去向。
+    // 悬停说明：程序文件与 ServiceDll 的各项在没有路径时直接灰显并写明原因，可用时写明去向。
     contextMenu.setToolTipsVisible(true);
-    locateBinaryAction->setEnabled(!locateBinaryPathText.isEmpty());
-    locateBinaryAction->setToolTip(locateBinaryPathText.isEmpty()
-        ? QStringLiteral("这个服务没有程序文件路径")
-        : locateTipText);
-    locateServiceDllAction->setEnabled(!locateServiceDllPathText.isEmpty());
-    locateServiceDllAction->setToolTip(locateServiceDllPathText.isEmpty()
-        ? QStringLiteral("这个服务没有配置 ServiceDll")
-        : locateTipText);
-    openBinaryLocationAction->setToolTip(explorerTipText);
-    openServiceDllLocationAction->setToolTip(explorerTipText);
+    locateBinaryAction->setEnabled(hasBinaryPath);
+    locateBinaryAction->setToolTip(hasBinaryPath ? locateTipText : binaryMissingTipText);
+    locateServiceDllAction->setEnabled(hasServiceDllPath);
+    locateServiceDllAction->setToolTip(hasServiceDllPath ? locateTipText : serviceDllMissingTipText);
+    openBinaryLocationAction->setEnabled(hasBinaryPath);
+    openBinaryLocationAction->setToolTip(hasBinaryPath ? explorerTipText : binaryMissingTipText);
+    openServiceDllLocationAction->setEnabled(hasServiceDllPath);
+    openServiceDllLocationAction->setToolTip(hasServiceDllPath ? explorerTipText : serviceDllMissingTipText);
+    jumpFileDockBinaryAction->setEnabled(hasBinaryPath);
+    jumpFileDockBinaryAction->setToolTip(hasBinaryPath ? kswordPropertiesTipText : binaryMissingTipText);
+    jumpFileDockServiceDllAction->setEnabled(hasServiceDllPath);
+    jumpFileDockServiceDllAction->setToolTip(hasServiceDllPath ? kswordPropertiesTipText : serviceDllMissingTipText);
+    openBinaryPropertiesAction->setEnabled(hasBinaryPath);
+    openBinaryPropertiesAction->setToolTip(hasBinaryPath ? windowsPropertiesTipText : binaryMissingTipText);
 
     QAction* selectedAction = contextMenu.exec(m_serviceTable->viewport()->mapToGlobal(localPos));
     if (selectedAction == refreshAction)
@@ -1134,17 +1150,9 @@ void ServiceDock::jumpToFileDockBinaryDetail()
         return;
     }
 
-    QWidget* mainWindowWidget = window();
-    if (mainWindowWidget == nullptr)
-    {
-        return;
-    }
-
-    QMetaObject::invokeMethod(
-        mainWindowWidget,
-        "openFileDetailDockByPath",
-        Qt::QueuedConnection,
-        Q_ARG(QString, filePathText));
+    // 统一跳转入口遍历顶层窗口找主窗口，服务页浮动时同样能打开 KSword 文件属性；
+    // 找不到主窗口时入口自己写日志。
+    ks::ui::RequestOpenFileDetailByPath(filePathText);
 }
 
 void ServiceDock::jumpToFileDockServiceDllDetail()
@@ -1162,15 +1170,6 @@ void ServiceDock::jumpToFileDockServiceDllDetail()
         return;
     }
 
-    QWidget* mainWindowWidget = window();
-    if (mainWindowWidget == nullptr)
-    {
-        return;
-    }
-
-    QMetaObject::invokeMethod(
-        mainWindowWidget,
-        "openFileDetailDockByPath",
-        Qt::QueuedConnection,
-        Q_ARG(QString, filePathText));
+    // 与程序文件那一项走同一个跳转入口，服务页浮动时同样可用。
+    ks::ui::RequestOpenFileDetailByPath(filePathText);
 }

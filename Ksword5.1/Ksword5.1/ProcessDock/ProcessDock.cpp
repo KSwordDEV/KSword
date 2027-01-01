@@ -30,6 +30,7 @@
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/ParameterForm.h"        // 复制令牌、虚拟化处置地址对话框的字段行。
 #include "../UI/NumericValueEdit.h"     // 来源 PID、客户线性地址的数值输入。
+#include "../UI/ProcessSelector.h"      // 复制令牌对话框的来源进程选择器（列表选择或手输 PID）。
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/PageTour.h" // 逐页首次引导：进程列表设置窗口登记引导宿主。
@@ -49,6 +50,7 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../ksword/process/injection_trace_collector.h"
 #include "../OnlineScan/SandboxUploadActions.h"
+#include "ProcessScannerEntry.h" // 右键“用扫描器分析映像”：冻结映像路径、灰显原因与跳转扫描器页。
 #include "../UI/FlatTableModel.h"
 #include "../UI/TableColumnAutoFit.h"
 #include "../Internationalization/LanguageManager.h"
@@ -5703,6 +5705,86 @@ void ProcessDock::initializeTopControls()
     ks::ui::ApplyFlatButtonTheme(m_columnChooserButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
 
+    // 矩形面积视图入口：
+    // - 原先只能在指标列的表头右键里打开，这里在工具栏补一个纯图标按钮，表头右键入口保留；
+    // - 点击后在按钮下方弹出当前显示的指标列，选中哪一列就按那一列的数值占比画矩形面积；
+    // - 只列出正在显示的列：GDI/用户对象、GPU 内存、CPU 核心等指标只在列显示时采集，
+    //   隐藏列打开后面积会全是“不可用”；菜单末尾给出“选择列...”方便先把列加上。
+    QPushButton* const metricAreaButton = new QPushButton(
+        QIcon(QStringLiteral(":/Icon/codeeditor_structured.svg")),
+        QString(),
+        this); // metricAreaButton：工具栏上的矩形面积视图入口（网格图标），父对象为本页。
+    KswordTheme::ApplyCompactIconButtonMetrics(metricAreaButton);
+    metricAreaButton->setToolTip(ks::i18n::sourceText(
+        QStringLiteral("按 CPU、内存等指标的占比，用矩形面积查看进程；点击后选择指标列。")));
+    connect(metricAreaButton, &QPushButton::clicked, this, [this, metricAreaButton]() {
+        if (m_processTable == nullptr)
+        {
+            return;
+        }
+
+        // metricMenu：按钮下方弹出的指标列菜单；显式设置不透明菜单样式，避免浅色模式黑底黑字。
+        QMenu metricMenu(this);
+        metricMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+        metricMenu.setToolTipsVisible(true);
+
+        // 按表头当前的视觉顺序列出正在显示的指标列，菜单顺序与用户看到的列顺序一致。
+        // metricActions：菜单项与对应列逻辑索引的对照，exec 返回后据此找回列。
+        std::vector<std::pair<QAction*, int>> metricActions;
+        const QHeaderView* const headerView = m_processTable->horizontalHeader();
+        for (int visualIndex = 0; headerView != nullptr && visualIndex < headerView->count(); ++visualIndex)
+        {
+            const int logicalColumn = headerView->logicalIndex(visualIndex); // logicalColumn：该视觉位置上的列逻辑索引。
+            if (logicalColumn < 0 || headerView->isSectionHidden(logicalColumn) || !isMetricAreaColumn(logicalColumn))
+            {
+                continue;
+            }
+            const QString columnName = processColumnDisplayName(logicalColumn); // columnName：当前语言下的列名。
+            QAction* const metricAction = metricMenu.addAction(columnName);
+            metricAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("按“%1”的数值占比，用矩形面积查看进程。")).arg(columnName));
+            metricActions.emplace_back(metricAction, logicalColumn);
+        }
+
+        // 没有可用的指标列时保留一条灰显说明，避免弹出一个只有“选择列”的空菜单让人困惑。
+        if (metricActions.empty())
+        {
+            QAction* const emptyHintAction = metricMenu.addAction(ks::i18n::sourceText(
+                QStringLiteral("当前没有显示可按面积查看的指标列")));
+            emptyHintAction->setEnabled(false);
+            emptyHintAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("在“选择列”里显示 CPU、内存等指标列后再打开。")));
+        }
+
+        // “选择列...”复用表头右键同名入口的文字，打开完整的选择列对话框。
+        metricMenu.addSeparator();
+        QAction* const chooserAction = metricMenu.addAction(
+            processContextText("process.columns.menu.open_chooser", QStringLiteral("选择列...")));
+        chooserAction->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("这里只列出正在显示的指标列；要看其它指标，先把它加到列表中。")));
+
+        // 在按钮左下角弹出，选中后按动作找回列并打开（已打开的同列窗口会被置前）。
+        QAction* const selectedAction = metricMenu.exec(
+            metricAreaButton->mapToGlobal(QPoint(0, metricAreaButton->height())));
+        if (selectedAction == nullptr)
+        {
+            return;
+        }
+        if (selectedAction == chooserAction)
+        {
+            showColumnChooserDialog();
+            return;
+        }
+        for (const auto& [metricAction, logicalColumn] : metricActions)
+        {
+            if (selectedAction == metricAction)
+            {
+                openMetricAreaWindow(logicalColumn);
+                return;
+            }
+        }
+    });
+
     // 进程列表设置入口：仅显示齿轮图标，具体选项在独立窗口中即时生效。
     m_processSettingsButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), this);
     KswordTheme::ApplyCompactIconButtonMetrics(m_processSettingsButton);
@@ -5722,7 +5804,7 @@ void ProcessDock::initializeTopControls()
     });
 
     // 显式独立图标动作共用实底和状态前景，避免悬停与主题切换后退回局部旧色。
-    for (QPushButton* action : { m_startButton, m_pauseButton, m_processSettingsButton, m_listDetectionRefreshButton })
+    for (QPushButton* action : { m_startButton, m_pauseButton, m_processSettingsButton, m_listDetectionRefreshButton, metricAreaButton })
     {
         ks::ui::ApplyFlatButtonTheme(action,
             ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
@@ -5730,7 +5812,7 @@ void ProcessDock::initializeTopControls()
 
     // 第一行按功能顺序排列，所有相邻控件统一使用布局的 8px 间距：
     // ① 枚举与视图：决定“列出哪些进程、怎么组织”；
-    // ② 运行控制：开始/暂停/选择列/回调保护；
+    // ② 运行控制：开始/暂停/选择列/矩形面积视图/回调保护；
     // ③ 搜索；
     // ④ 活动记录：由 initializeProcessActivityPanel 插在搜索框之后；
     // ⑤ 齿轮入口与其它控件同间距，剩余空间留在整行尾端。
@@ -5740,6 +5822,8 @@ void ProcessDock::initializeTopControls()
     m_controlLayout->addWidget(m_pauseButton);
     m_controlLayout->addWidget(m_listDetectionRefreshButton);
     m_controlLayout->addWidget(m_columnChooserButton);
+    // 矩形面积视图紧跟“选择列”：两者都按列决定怎么看列表。
+    m_controlLayout->addWidget(metricAreaButton);
     m_controlLayout->addWidget(m_processSearchLineEdit);
     controlContainerLayout->addLayout(m_controlLayout);
     m_processPageLayout->addWidget(controlContainer);
@@ -12745,13 +12829,87 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         contextMenu.addSeparator();
     }
 
+    // ======== 常用入口（排在菜单最前）========
+    // 进程详细信息、打开所在目录、转到其它页面是最常用的入口，放在复制项之后；
+    // 这里只调整位置：动作对象、可用条件、悬停说明与下方的处理分支都和原来一致。
+    QAction* detailsAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/process_details.svg"),
+        processContextText("process.menu.details", QStringLiteral("进程详细信息")));
+    detailsAction->setEnabled(!hasBatchSelection);
+    QAction* openFolderAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/process_open_folder.svg"),
+        processContextText("process.menu.open_folder", QStringLiteral("打开所在目录")));
+    // 用扫描器分析映像：
+    // - 扫描器（PE/ELF 结构解析、攻击路径检测、字节编辑）原先只能从文件页进入，这里放进常用入口；
+    // - 弹菜单时冻结首个所选进程的映像路径；多选、路径为空或文件不存在时灰显，悬停说明原因；
+    // - 图标与文件页“用扫描器分析”、扫描器页签一致；点击后只预填路径，在扫描器里点“扫描”才开始分析。
+    const process_scanner_entry::ScannerMenuTarget scannerTarget =
+        process_scanner_entry::ResolveScannerMenuTarget(
+            contextProcessRecord == nullptr
+                ? QString()
+                : QString::fromStdString(contextProcessRecord->imagePath),
+            static_cast<int>(contextActionTargets.size())); // scannerTarget：本次菜单冻结的扫描目标与灰显原因。
+    QAction* scannerAction = process_scanner_entry::AddScannerMenuAction(
+        &contextMenu,
+        blueTintedIcon(":/Icon/disk_analyze.svg"),
+        scannerTarget,
+        ks::i18n::sourceText(QStringLiteral("在扫描器中填入此进程的映像文件，点“扫描”开始分析"))); // scannerAction：供下方分发比较。
+    QMenu* gotoSubMenu = contextMenu.addMenu(
+        blueTintedIcon(":/Icon/process_details.svg"),
+        QStringLiteral("转到"));
+    QAction* openHandleAction = gotoSubMenu->addAction(
+        blueTintedIcon(":/Icon/process_list.svg"), QStringLiteral("句柄"));
+    QAction* openMemoryAction = gotoSubMenu->addAction(
+        blueTintedIcon(":/Icon/process_details.svg"), QStringLiteral("内存"));
+    QAction* openNetworkAction = gotoSubMenu->addAction(
+        blueTintedIcon(":/Icon/process_main.svg"), QStringLiteral("网络"));
+    QAction* openWindowAction = gotoSubMenu->addAction(
+        blueTintedIcon(":/Icon/process_tree.svg"), QStringLiteral("窗口"));
+    QAction* openMessageHooksAction = gotoSubMenu->addAction(
+        blueTintedIcon(":/Icon/process_list.svg"),
+        processContextText("process.menu.message_hooks", QStringLiteral("消息 Hook")));
+    openMessageHooksAction->setToolTip(processContextText(
+        "process.menu.message_hooks.tooltip",
+        QStringLiteral("默认显示作用于该进程线程的非全局 Hook；窗口内可切换为安装者或双侧相关范围。")));
+    openMemoryAction->setEnabled(!hasBatchSelection);
+    openMessageHooksAction->setEnabled(
+        !hasBatchSelection &&
+        contextProcessRecord != nullptr &&
+        contextProcessRecord->pid != 0U);
+    if (hasBatchSelection)
+    {
+        openMemoryAction->setToolTip(QStringLiteral("内存页一次只能附加一个进程。"));
+        openMessageHooksAction->setToolTip(processContextText(
+            "process.menu.message_hooks.single.tooltip",
+            QStringLiteral("消息 Hook 窗口一次只能绑定一个进程。")));
+    }
+
+    // x64dbg 跳转同属“转到其它工具”，紧跟在“转到”之后；常用入口末尾统一画一条分隔线。
     if (!hasBatchSelection && contextProcessRecord != nullptr && contextProcessRecord->creationTime100ns != 0)
     {
         ks::ui::x64dbg_navigation::AddAction(&contextMenu, this,
             {contextProcessRecord->pid, contextProcessRecord->creationTime100ns, 0,
                 ks::ui::x64dbg_navigation::View::Disassembly});
-        contextMenu.addSeparator();
     }
+    contextMenu.addSeparator();
+
+    // ======== R0 高风险操作子菜单 ========
+    // 通过驱动改写内核进程数据的动作全部收进这个子菜单，菜单末尾用分隔线隔开后再挂上来：
+    // - 先建好子菜单对象，下方各 R0 动作直接加到它里面，最后在菜单最下方 addMenu；
+    // - 父对象设为 contextMenu，随菜单一起析构，也沿用同一份不透明菜单样式；
+    // - 入口图标使用共享 Danger 语义色（与危险按钮同一个 ErrorColor），不手写颜色；
+    // - 子菜单打开悬停说明，原先在一级菜单里可见的灰显原因（如“加入 R0 进程保护…”）继续可见。
+    const QString r0HighRiskTipText = ks::i18n::sourceText(
+        QStringLiteral("通过驱动直接改写内核中的进程数据，误用可能导致蓝屏，部分操作无法撤销。")); // r0HighRiskTipText：子菜单入口的风险说明。
+    QMenu* r0HighRiskSubMenu = new QMenu(
+        ks::i18n::sourceText(QStringLiteral("R0 高风险操作")),
+        &contextMenu); // r0HighRiskSubMenu：R0 高风险动作的统一容器，最后挂到菜单最下方。
+    r0HighRiskSubMenu->setIcon(ks::ui::MakeThemeAccentIcon(
+        QIcon(QStringLiteral(":/Icon/rxpf_keep_modified.svg")),
+        KswordTheme::ErrorColor()));
+    r0HighRiskSubMenu->setStyleSheet(buildThreadContextMenuStyle());
+    r0HighRiskSubMenu->setToolTipsVisible(true);
+    r0HighRiskSubMenu->menuAction()->setToolTip(r0HighRiskTipText);
 
     // 结束动作区：
     // - 取消“结束进程”二级菜单，改为一级动作；
@@ -12788,16 +12946,20 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
      * R0 两项在 2026-09-16 的 0dbbeaf1 里被折进了 R3 链的回退，这里按更早的实现
      * 恢复成独立入口：R3 的任何一种方法恰好成功，折进去的那条 R0 就根本不执行，
      * 于是"单独用 R0 结束"这件事没法发起，驱动那条通路也没法单独验证。
+     *
+     * 这两项会清掉 PP/PPL 保护字节且不还原，收进“R0 高风险操作”子菜单的第一组。
      */
-    QAction* r0TerminateAction = contextMenu.addAction(
+    QAction* r0TerminateAction = r0HighRiskSubMenu->addAction(
         buildR0ActionIcon(":/Icon/process_terminate.svg"),
         processContextText("process.menu.r0_terminate", QStringLiteral("R0结束进程")));
     r0TerminateAction->setToolTip(processContextText(
         "process.menu.r0_terminate.tooltip",
         QStringLiteral("驱动先清 PP/PPL 保护字节，再依次尝试 ZwTerminateProcess、Normal Kernel APC、逐线程终止、清零可写用户内存。私有 PspTerminateProcess ABI 尚未通过按版本 profile 核验，因此当前不可用；APC 排队后仍须确认退出，保护字节不会还原。")));
-    QAction* r0TerminateTreeAction = contextMenu.addAction(
+    QAction* r0TerminateTreeAction = r0HighRiskSubMenu->addAction(
         buildR0ActionIcon(":/Icon/process_terminate.svg"),
         processContextText("process.menu.r0_terminate_tree", QStringLiteral("R0结束进程树")));
+    // 结束类与改写内核标志类之间画线分组。
+    r0HighRiskSubMenu->addSeparator();
     /*
      * R-1 两项跟随右上角那个显示名（HVM / HVM / R-1）。
      *
@@ -12806,49 +12968,8 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
      */
     const QString hvmName = ks::settings::hvmDisplayNameLabel(
         ks::settings::loadAppearanceSettings().hvmDisplayName);
-    /*
-     * R-1 与 DMA 收进一个子菜单。
-     *
-     * 它们与上面 R3/R0 那几项的差别不是"更强"，而是**机制完全不同**，因此
-     * 失败面与副作用也不同：R-1 靠 EPT 拒绝执行再注入 #PF/#UD，进程状态一个
-     * 字节都没改，是客户机自己把未处理异常变成了进程终止；DMA 直接改真页，
-     * 没有触发点、也没有进程作用域。把它们和 R3/R0 平铺在一起，会让人以为
-     * 只是"换个更狠的按钮"。
-     */
-    QMenu* ringMinusOneSubMenu = contextMenu.addMenu(
-        buildR0ActionIcon(":/Icon/process_terminate.svg"),
-        processContextText("process.menu.ring_minus_one_group", QStringLiteral("%1 / DMA 进程操作"))
-            .arg(hvmName));
-    QAction* hvmFreezeAction = ringMinusOneSubMenu->addAction(
-        buildR0ActionIcon(":/Icon/process_suspend.svg"),
-        processContextText("process.menu.hvm_freeze", QStringLiteral("%1 冻结进程（可逆）"))
-            .arg(hvmName));
-    QAction* hvmTerminateAction = ringMinusOneSubMenu->addAction(
-        buildR0ActionIcon(":/Icon/process_terminate.svg"),
-        processContextText("process.menu.hvm_terminate", QStringLiteral("%1 结束进程"))
-            .arg(hvmName));
-    hvmTerminateAction->setToolTip(processContextText(
-        "process.menu.hvm_terminate.tooltip",
-        QStringLiteral("靠 EPT 拒绝执行并注入 #UD，RIP 不动。KSword 不直接结束进程，进程由客户机系统处理这个未处理异常时终止。")));
-    QAction* hvmReleaseAction = ringMinusOneSubMenu->addAction(
-        buildR0ActionIcon(":/Icon/process_refresh.svg"),
-        processContextText("process.menu.hvm_release", QStringLiteral("%1 解除（冻结/结束）"))
-            .arg(hvmName));
-    QAction* hvmInjectAction = ringMinusOneSubMenu->addAction(
-        buildR0ActionIcon(":/Icon/process_terminate.svg"),
-        processContextText("process.menu.hvm_inject", QStringLiteral("%1 注入 DLL"))
-            .arg(hvmName));
-    QAction* hvmInjectReleaseAction = ringMinusOneSubMenu->addAction(
-        buildR0ActionIcon(":/Icon/process_refresh.svg"),
-        processContextText("process.menu.hvm_inject_release", QStringLiteral("%1 撤销注入"))
-            .arg(hvmName));
-    ringMinusOneSubMenu->addSeparator();
-    QAction* dmaProcessOpAction = ringMinusOneSubMenu->addAction(
-        buildR0ActionIcon(":/Icon/process_terminate.svg"),
-        processContextText("process.menu.dma_process_op", QStringLiteral("DMA 注入 / 写 UD2…")));
-    dmaProcessOpAction->setToolTip(processContextText(
-        "process.menu.dma_process_op.tooltip",
-        QStringLiteral("打开 DMA 进程操作窗口。DMA 改的是真页、没有触发点、也没有进程作用域——写入前会先证明目标页不被其它进程共享，确认共享的直接拒绝。")));
+    // hvmName 同时供下方“高级结束进程”与“R0 高风险操作”末尾的 R-1/DMA 子菜单使用，
+    // 后者的建立代码移到了 R0 高风险组的最后，保证它在子菜单里排在最下方。
 
     /*
      * 高级结束进程：把组合链里的每一种方法单独摆出来。
@@ -12896,18 +13017,9 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         buildR0ActionIcon(":/Icon/process_terminate.svg"),
         processContextText("process.menu.advanced_terminate_dma",
                            QStringLiteral("DMA 写 UD2（需指定地址，打开窗口）")));
-    QAction* screenInjectionSurfaceAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/process_details.svg"),
-        processContextText("process.menu.screen_injection_surface",
-                           QStringLiteral("筛选注入面（填充注入面列）")));
-    screenInjectionSurfaceAction->setToolTip(processContextText(
-        "process.menu.screen_injection_surface.tooltip",
-        QStringLiteral("只读枚举选中进程的地址空间，数出动态/非映像可执行区域。这是计数不是结论——实测绝大多数进程都有动态代码，能看的是数量的离群程度。要完整结论请开进程详情→模块→注入痕迹检查")));
-    QAction* refreshPplLevelAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/process_refresh.svg"),
-        processContextText("process.menu.refresh_ppl", QStringLiteral("手动刷新PPL保护级别")));
-    refreshPplLevelAction->setToolTip(QStringLiteral("查询 ProcessProtectionLevelInfo；结果只更新当前列表快照，不写入跨轮缓存。"));
-    QMenu* r0PplLevelSubMenu = contextMenu.addMenu(
+    // “筛选注入面”“手动刷新PPL保护级别”是只读检查，移到下方“检查与注入”分组。
+    // R0 设置进程保护：放进“R0 高风险操作”子菜单。
+    QMenu* r0PplLevelSubMenu = r0HighRiskSubMenu->addMenu(
         buildR0ActionIcon(":/Icon/process_critical.svg"),
         processContextText("process.menu.set_ppl", QStringLiteral("R0设置进程保护(PPL/PP)")));
     QAction* r0PplNoneAction = r0PplLevelSubMenu->addAction(
@@ -12992,7 +13104,7 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         : QString(); // protectTargetProcessName：冻结的目标进程名。
 
     // 菜单项本身：图标与相邻的“R0设置进程保护”一致，悬停说明区分可用与不可用原因。
-    QAction* addR0ProtectAction = contextMenu.addAction(
+    QAction* addR0ProtectAction = r0HighRiskSubMenu->addAction(
         buildR0ActionIcon(":/Icon/process_critical.svg"),
         processContextText("process.menu.add_r0_protect", QStringLiteral("加入 R0 进程保护…")));
     addR0ProtectAction->setEnabled(canAddR0ProtectTarget);
@@ -13015,9 +13127,11 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
             QStringLiteral("进程已退出或没有可用的 PID。请选择正在运行的进程。")));
     }
 
-    QMenu* r0VisibilitySubMenu = contextMenu.addMenu(
+    QMenu* r0VisibilitySubMenu = r0HighRiskSubMenu->addMenu(
         buildR0ActionIcon(":/Icon/process_details.svg"),
         processContextText("process.menu.hide", QStringLiteral("R0进程隐藏(可恢复)")));
+    // 打开子菜单悬停说明：下方各隐藏方式的风险说明写在 tooltip 里。
+    r0VisibilitySubMenu->setToolTipsVisible(true);
     QAction* r0HideUnlinkOnlyAction = r0VisibilitySubMenu->addAction(
         buildR0ActionIcon(":/Icon/process_suspend.svg"),
         processContextText("process.menu.hide_unlink", QStringLiteral("隐藏选中进程：只断链")));
@@ -13039,9 +13153,11 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     r0HideLegacyBothAction->setToolTip(QStringLiteral("兼容旧版：同时修改 UniqueProcessId 并摘除 ActiveProcessLinks；风险最高，仅用于复现实验。"));
     r0UnhideProcessAction->setToolTip(QStringLiteral("恢复由 Ksword 记录的 UniqueProcessId 和进程链表位置；若原位置不再相邻，则挂回 System 链头后。"));
     r0ClearHiddenProcessAction->setToolTip(QStringLiteral("恢复所有由 Ksword 摘链的进程，并清空驱动内记录。"));
-    QMenu* criticalProcessSubMenu = contextMenu.addMenu(
+    QMenu* criticalProcessSubMenu = r0HighRiskSubMenu->addMenu(
         blueTintedIcon(":/Icon/process_critical.svg"),
         processContextText("process.menu.critical", QStringLiteral("关键进程 / BreakOnTermination")));
+    // 打开子菜单悬停说明：“意外终止可能导致系统崩溃”写在各项 tooltip 里。
+    criticalProcessSubMenu->setToolTipsVisible(true);
     QAction* setCriticalAction = criticalProcessSubMenu->addAction(
         blueTintedIcon(":/Icon/process_critical.svg"),
         processContextText("process.menu.r3_critical", QStringLiteral("R3设为关键进程")));
@@ -13059,9 +13175,11 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     clearCriticalAction->setToolTip(QStringLiteral("取消进程的关键标记。"));
     r0EnableBreakAction->setToolTip(QStringLiteral("将进程标记为关键进程；意外终止可能导致系统崩溃。"));
     r0DisableBreakAction->setToolTip(QStringLiteral("取消进程的关键标记。"));
-    QMenu* r0DangerSubMenu = contextMenu.addMenu(
+    QMenu* r0DangerSubMenu = r0HighRiskSubMenu->addMenu(
         buildR0ActionIcon(":/Icon/process_uncritical.svg"),
         processContextText("process.menu.danger", QStringLiteral("R0危险进程标志/DKOM")));
+    // 打开子菜单悬停说明：“不可通过本菜单恢复”等后果写在各项 tooltip 里。
+    r0DangerSubMenu->setToolTipsVisible(true);
     QAction* r0DisableApcAction = r0DangerSubMenu->addAction(
         buildR0ActionIcon(":/Icon/process_suspend.svg"),
         processContextText("process.menu.disable_apc", QStringLiteral("禁止APC插入(现有线程)")));
@@ -13070,6 +13188,66 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         processContextText("process.menu.remove_cid", QStringLiteral("DKOM从PspCidTable删除")));
     r0DisableApcAction->setToolTip(QStringLiteral("清除目标进程现有线程 ETHREAD ApcQueueable 位；新建线程不自动继承。"));
     r0DkomCidRemoveAction->setToolTip(QStringLiteral("从 PspCidTable 清零目标 EPROCESS 的 CID 表项；高风险且不可通过本菜单恢复。"));
+
+    // 复制进程令牌（R0）：改写目标进程主令牌，归入“R0 高风险操作”，可用条件与悬停说明不变。
+    QAction* copyTokenAction = r0HighRiskSubMenu->addAction(
+        blueTintedIcon(":/Icon/process_critical.svg"),
+        ks::i18n::sourceText(QStringLiteral("复制进程令牌（R0）…")));
+    const bool tokenCopyTargetsValid = !contextActionTargets.empty() &&
+        std::all_of(contextActionTargets.begin(), contextActionTargets.end(), [](const ProcessActionTarget& target) {
+            return target.record.pid > 4U && target.record.creationTime100ns != 0ULL;
+        });
+    copyTokenAction->setEnabled(tokenCopyTargetsValid);
+    copyTokenAction->setToolTip(ks::i18n::sourceText(QStringLiteral("从指定 PID 复制主令牌；目标必须具有真实创建时间且不能是系统进程。")));
+
+    /*
+     * R-1 与 DMA 收进一个子菜单，放在“R0 高风险操作”的最后一组。
+     *
+     * 它们与上面 R3/R0 那几项的差别不是"更强"，而是**机制完全不同**，因此
+     * 失败面与副作用也不同：R-1 靠 EPT 拒绝执行再注入 #PF/#UD，进程状态一个
+     * 字节都没改，是客户机自己把未处理异常变成了进程终止；DMA 直接改真页，
+     * 没有触发点、也没有进程作用域。把它们和 R3/R0 平铺在一起，会让人以为
+     * 只是"换个更狠的按钮"。
+     */
+    r0HighRiskSubMenu->addSeparator();
+    QMenu* ringMinusOneSubMenu = r0HighRiskSubMenu->addMenu(
+        buildR0ActionIcon(":/Icon/process_terminate.svg"),
+        processContextText("process.menu.ring_minus_one_group", QStringLiteral("%1 / DMA 进程操作"))
+            .arg(hvmName));
+    // 打开子菜单悬停说明：结束方式与 DMA 写入范围的说明写在各项 tooltip 里。
+    ringMinusOneSubMenu->setToolTipsVisible(true);
+    QAction* hvmFreezeAction = ringMinusOneSubMenu->addAction(
+        buildR0ActionIcon(":/Icon/process_suspend.svg"),
+        processContextText("process.menu.hvm_freeze", QStringLiteral("%1 冻结进程（可逆）"))
+            .arg(hvmName));
+    QAction* hvmTerminateAction = ringMinusOneSubMenu->addAction(
+        buildR0ActionIcon(":/Icon/process_terminate.svg"),
+        processContextText("process.menu.hvm_terminate", QStringLiteral("%1 结束进程"))
+            .arg(hvmName));
+    hvmTerminateAction->setToolTip(processContextText(
+        "process.menu.hvm_terminate.tooltip",
+        QStringLiteral("靠 EPT 拒绝执行并注入 #UD，RIP 不动。KSword 不直接结束进程，进程由客户机系统处理这个未处理异常时终止。")));
+    QAction* hvmReleaseAction = ringMinusOneSubMenu->addAction(
+        buildR0ActionIcon(":/Icon/process_refresh.svg"),
+        processContextText("process.menu.hvm_release", QStringLiteral("%1 解除（冻结/结束）"))
+            .arg(hvmName));
+    QAction* hvmInjectAction = ringMinusOneSubMenu->addAction(
+        buildR0ActionIcon(":/Icon/process_terminate.svg"),
+        processContextText("process.menu.hvm_inject", QStringLiteral("%1 注入 DLL"))
+            .arg(hvmName));
+    QAction* hvmInjectReleaseAction = ringMinusOneSubMenu->addAction(
+        buildR0ActionIcon(":/Icon/process_refresh.svg"),
+        processContextText("process.menu.hvm_inject_release", QStringLiteral("%1 撤销注入"))
+            .arg(hvmName));
+    ringMinusOneSubMenu->addSeparator();
+    QAction* dmaProcessOpAction = ringMinusOneSubMenu->addAction(
+        buildR0ActionIcon(":/Icon/process_terminate.svg"),
+        processContextText("process.menu.dma_process_op", QStringLiteral("DMA 注入 / 写 UD2…")));
+    dmaProcessOpAction->setToolTip(processContextText(
+        "process.menu.dma_process_op.tooltip",
+        QStringLiteral("打开 DMA 进程操作窗口。DMA 改的是真页、没有触发点、也没有进程作用域——写入前会先证明目标页不被其它进程共享，确认共享的直接拒绝。")));
+
+    // 一级菜单：结束类动作与下方挂起/效率/优先级等控制类动作之间画线分组。
     contextMenu.addSeparator();
 
     /*
@@ -13155,69 +13333,8 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     {
         efficiencyToggleAction->setIcon(blueTintedIcon(":/Icon/process_resume.svg"));
     }
-    QAction* openFolderAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/process_open_folder.svg"),
-        processContextText("process.menu.open_folder", QStringLiteral("打开所在目录")));
-    QMenu* gotoSubMenu = contextMenu.addMenu(
-        blueTintedIcon(":/Icon/process_details.svg"),
-        QStringLiteral("转到"));
-    QAction* openHandleAction = gotoSubMenu->addAction(
-        blueTintedIcon(":/Icon/process_list.svg"), QStringLiteral("句柄"));
-    QAction* openMemoryAction = gotoSubMenu->addAction(
-        blueTintedIcon(":/Icon/process_details.svg"), QStringLiteral("内存"));
-    QAction* openNetworkAction = gotoSubMenu->addAction(
-        blueTintedIcon(":/Icon/process_main.svg"), QStringLiteral("网络"));
-    QAction* openWindowAction = gotoSubMenu->addAction(
-        blueTintedIcon(":/Icon/process_tree.svg"), QStringLiteral("窗口"));
-    QAction* openMessageHooksAction = gotoSubMenu->addAction(
-        blueTintedIcon(":/Icon/process_list.svg"),
-        processContextText("process.menu.message_hooks", QStringLiteral("消息 Hook")));
-    openMessageHooksAction->setToolTip(processContextText(
-        "process.menu.message_hooks.tooltip",
-        QStringLiteral("默认显示作用于该进程线程的非全局 Hook；窗口内可切换为安装者或双侧相关范围。")));
-    openMemoryAction->setEnabled(!hasBatchSelection);
-    openMessageHooksAction->setEnabled(
-        !hasBatchSelection &&
-        contextProcessRecord != nullptr &&
-        contextProcessRecord->pid != 0U);
-    if (hasBatchSelection)
-    {
-        openMemoryAction->setToolTip(QStringLiteral("内存页一次只能附加一个进程。"));
-        openMessageHooksAction->setToolTip(processContextText(
-            "process.menu.message_hooks.single.tooltip",
-            QStringLiteral("消息 Hook 窗口一次只能绑定一个进程。")));
-    }
-    QAction* injectionPageAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/process_priority.svg"),
-        processContextText("process.menu.injection", QStringLiteral("DLL/Shellcode 注入")));
-    injectionPageAction->setToolTip(QStringLiteral("打开进程详细信息并直达“操作”页的 DLL/Shellcode 注入区域。"));
-    injectionPageAction->setEnabled(!hasBatchSelection);
-    // 强开控制台是进程动作；与注入入口相邻，冻结菜单打开时的目标身份。
-    QAction* forceConsoleAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/memwb_assemble.svg"),
-        processContextText("process.menu.force_console", QStringLiteral("强开控制台")));
-    forceConsoleAction->setToolTip(processContextText(
-        "process.menu.force_console.tooltip",
-        QStringLiteral("为选中进程创建控制台并设置标准输入输出；使用远程执行，不加载自定义 DLL。")));
-    forceConsoleAction->setEnabled(!contextActionTargets.empty() && std::all_of(
-        contextActionTargets.begin(), contextActionTargets.end(), [](const ProcessActionTarget& target)
-        {
-            return !target.isKernelOnly && target.record.pid > 4U
-                && target.record.creationTime100ns != 0;
-        }));
-    // 混合选区中存在不可执行身份时说明禁用原因，避免只留下灰色动作。
-    if (!forceConsoleAction->isEnabled())
-    {
-        forceConsoleAction->setToolTip(processContextText(
-            "process.menu.force_console.unavailable",
-            QStringLiteral("仅支持具有可验证创建时间的用户态进程；请重新选择目标。")));
-    }
-    contextMenu.setToolTipsVisible(true);
-    QAction* scanHotkeyAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/process_refresh.svg"),
-        processContextText("process.menu.hotkeys", QStringLiteral("扫描进程热键")));
-    scanHotkeyAction->setToolTip(QStringLiteral("打开进程详细信息并直达“进程热键”页，扫描窗口热键、菜单快捷键、Accelerator、快捷方式和R0热键表。"));
-    scanHotkeyAction->setEnabled(!hasBatchSelection);
+    // “打开所在目录”“转到”已移到菜单顶部的常用入口；
+    // 注入、强开控制台、扫描热键移到下方“检查与注入”分组。
 
     // 令牌特权二级菜单：
     // - 查询和调整均在线程池执行，避免 OpenProcessToken/AdjustTokenPrivileges 阻塞 GUI；
@@ -14159,20 +14276,52 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         integrityAction->setData(static_cast<unsigned int>(preset.rid));
     }
 
-    QAction* copyTokenAction = contextMenu.addAction(
-        blueTintedIcon(":/Icon/process_critical.svg"),
-        ks::i18n::sourceText(QStringLiteral("复制进程令牌（R0）…")));
-    const bool tokenCopyTargetsValid = !contextActionTargets.empty() &&
-        std::all_of(contextActionTargets.begin(), contextActionTargets.end(), [](const ProcessActionTarget& target) {
-            return target.record.pid > 4U && target.record.creationTime100ns != 0ULL;
-        });
-    copyTokenAction->setEnabled(tokenCopyTargetsValid);
-    copyTokenAction->setToolTip(ks::i18n::sourceText(QStringLiteral("从指定 PID 复制主令牌；目标必须具有真实创建时间且不能是系统进程。")));
-
-    QAction* detailsAction = contextMenu.addAction(
+    // ======== 检查与注入分组 ========
+    // 只读检查（筛选注入面、刷新 PPL、扫描热键）在前，会改动目标进程的注入、强开控制台在后；
+    // 各项的动作对象、可用条件与悬停说明保持原样，只是从菜单中部集中到这里。
+    contextMenu.addSeparator();
+    QAction* screenInjectionSurfaceAction = contextMenu.addAction(
         blueTintedIcon(":/Icon/process_details.svg"),
-        processContextText("process.menu.details", QStringLiteral("进程详细信息")));
-    detailsAction->setEnabled(!hasBatchSelection);
+        processContextText("process.menu.screen_injection_surface",
+                           QStringLiteral("筛选注入面（填充注入面列）")));
+    screenInjectionSurfaceAction->setToolTip(processContextText(
+        "process.menu.screen_injection_surface.tooltip",
+        QStringLiteral("只读枚举选中进程的地址空间，数出动态/非映像可执行区域。这是计数不是结论——实测绝大多数进程都有动态代码，能看的是数量的离群程度。要完整结论请开进程详情→模块→注入痕迹检查")));
+    QAction* refreshPplLevelAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/process_refresh.svg"),
+        processContextText("process.menu.refresh_ppl", QStringLiteral("手动刷新PPL保护级别")));
+    refreshPplLevelAction->setToolTip(QStringLiteral("查询 ProcessProtectionLevelInfo；结果只更新当前列表快照，不写入跨轮缓存。"));
+    QAction* scanHotkeyAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/process_refresh.svg"),
+        processContextText("process.menu.hotkeys", QStringLiteral("扫描进程热键")));
+    scanHotkeyAction->setToolTip(QStringLiteral("打开进程详细信息并直达“进程热键”页，扫描窗口热键、菜单快捷键、Accelerator、快捷方式和R0热键表。"));
+    scanHotkeyAction->setEnabled(!hasBatchSelection);
+    QAction* injectionPageAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/process_priority.svg"),
+        processContextText("process.menu.injection", QStringLiteral("DLL/Shellcode 注入")));
+    injectionPageAction->setToolTip(QStringLiteral("打开进程详细信息并直达“操作”页的 DLL/Shellcode 注入区域。"));
+    injectionPageAction->setEnabled(!hasBatchSelection);
+    // 强开控制台是进程动作；与注入入口相邻，冻结菜单打开时的目标身份。
+    QAction* forceConsoleAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/memwb_assemble.svg"),
+        processContextText("process.menu.force_console", QStringLiteral("强开控制台")));
+    forceConsoleAction->setToolTip(processContextText(
+        "process.menu.force_console.tooltip",
+        QStringLiteral("为选中进程创建控制台并设置标准输入输出；使用远程执行，不加载自定义 DLL。")));
+    forceConsoleAction->setEnabled(!contextActionTargets.empty() && std::all_of(
+        contextActionTargets.begin(), contextActionTargets.end(), [](const ProcessActionTarget& target)
+        {
+            return !target.isKernelOnly && target.record.pid > 4U
+                && target.record.creationTime100ns != 0;
+        }));
+    // 混合选区中存在不可执行身份时说明禁用原因，避免只留下灰色动作。
+    if (!forceConsoleAction->isEnabled())
+    {
+        forceConsoleAction->setToolTip(processContextText(
+            "process.menu.force_console.unavailable",
+            QStringLiteral("仅支持具有可验证创建时间的用户态进程；请重新选择目标。")));
+    }
+
     contextMenu.addSeparator();
     QAction* uploadVirusTotalAction = ks::online_scan::addVirusTotalSandboxMenu(
         &contextMenu,
@@ -14203,6 +14352,10 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     {
         uploadVirusTotalAction->setEnabled(!contextActionTargets.empty());
     }
+
+    // R0 高风险操作子菜单挂在菜单最下方，前面单独画一条分隔线，和常用动作拉开距离。
+    contextMenu.addSeparator();
+    contextMenu.addMenu(r0HighRiskSubMenu);
 
     m_contextMenuVisible = true;
     QAction* selectedAction = contextMenu.exec(globalPosition);
@@ -14335,6 +14488,11 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         else if (selectedAction == setCriticalAction) { executeSetCriticalAction(true); }
         else if (selectedAction == clearCriticalAction) { executeSetCriticalAction(false); }
         else if (selectedAction == openFolderAction) { executeOpenFolderAction(); }
+        else if (selectedAction == scannerAction)
+        {
+            // 只读弹菜单前冻结的映像路径；主窗口排队切到杂项“扫描器”页并预填，不自动扫描。
+            process_scanner_entry::OpenFileInScannerFromMenu(scannerTarget.filePath);
+        }
         else if (selectedAction == openHandleAction) { executeFocusHandleAction(); }
         else if (selectedAction == openMemoryAction) { executeOpenMemoryOperationAction(); }
         else if (selectedAction == openNetworkAction) { executeFocusNetworkAction(); }
@@ -18655,14 +18813,64 @@ void ProcessDock::executeCopyProcessTokenAction()
     ks::ui::SetParameterSectionDescription(section, QStringLiteral("目标进程将改用这个进程的主令牌"));
     auto* form = new ks::ui::ParameterForm(section); // form：来源 PID 字段表单。
     sectionLayout->addWidget(form);
-    // sourceEdit：来源进程 PID，默认十进制，0x 开头按十六进制；0 与目标进程自身不可用。
-    auto* sourceEdit = new ks::ui::NumericValueEdit(section, 10);
-    sourceEdit->setRange(1, std::numeric_limits<std::uint32_t>::max());
-    sourceEdit->setMaximumWidth(280);
+    // sourceSelector：来源进程选择器，和创建进程页的“令牌来源”字段同款；
+    // 可从进程列表里选，也可以直接输入 PID（十进制，0x 开头按十六进制）。0 与目标进程自身仍不可用（见 validate）。
+    auto* sourceSelector = new ks::ui::ProcessSelector(section);
+    sourceSelector->setObjectName(QStringLiteral("process_token_source_selector"));
+    // 给内部下拉框设置稳定 objectName、悬停释义和占位提示；这三项与创建进程页保持一致。
+    if (QComboBox* const sourceCombo = sourceSelector->comboBox())
+    {
+        sourceCombo->setObjectName(QStringLiteral("process_token_source_pid"));
+        sourceCombo->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("令牌来源进程，可从列表选择或直接输入 PID")));
+        if (sourceCombo->lineEdit() != nullptr)
+        {
+            sourceCombo->lineEdit()->setPlaceholderText(
+                ks::i18n::sourceText(QStringLiteral("选择进程或输入 PID")));
+        }
+    }
     form->addField(
         ks::i18n::sourceText(QStringLiteral("来源进程 PID")),
-        sourceEdit,
-        QStringLiteral("提供令牌的进程 ID，十进制，0x 开头按十六进制，不能是目标自身"));
+        sourceSelector,
+        QStringLiteral("从列表选择或直接输入 PID"));
+    // resolveSourcePid：把选择器当前输入解释成一个来源 PID，供校验和确认后取值共用。
+    // 传入 okOut：为真表示解析出了一个具体 PID；为空指针时忽略。返回：PID，解析不出时为 0。
+    // 规则与数值输入框一致：选中候选行或纯十进制数字直接得到 PID；0x 开头按十六进制解析。
+    const auto resolveSourcePid = [sourceSelector](bool* const okOut) -> std::uint32_t
+    {
+        if (okOut != nullptr)
+        {
+            *okOut = false;
+        }
+        // 1) 候选行、纯十进制数字或唯一同名进程：选择器已能给出确定 PID。
+        const std::uint32_t resolvedPid = sourceSelector->resolvedSinglePid();
+        if (resolvedPid != 0U)
+        {
+            if (okOut != nullptr)
+            {
+                *okOut = true;
+            }
+            return resolvedPid;
+        }
+        // 2) 直接输入的 0x 十六进制等文字：沿用共享数值解析规则，并做 uint32 范围检查。
+        const QString input = sourceSelector->inputText();
+        if (input.isEmpty())
+        {
+            return 0U;
+        }
+        const ks::ui::ParameterNumber parsed = ks::ui::ParseParameterNumber(input, 10);
+        if (!parsed.ok || parsed.negative || parsed.overflow
+            || parsed.magnitude == 0ULL
+            || parsed.magnitude > std::numeric_limits<std::uint32_t>::max())
+        {
+            return 0U;
+        }
+        if (okOut != nullptr)
+        {
+            *okOut = true;
+        }
+        return static_cast<std::uint32_t>(parsed.magnitude);
+    };
     bodyLayout->addWidget(section);
     auto* hint = new QLabel(ks::i18n::sourceText(QStringLiteral("目标将与来源共享主令牌，后续令牌修改可能影响双方。已有句柄和线程模拟令牌不会随之更新；此操作不会自动恢复原令牌。")), body);
     hint->setWordWrap(true);
@@ -18674,39 +18882,52 @@ void ProcessDock::executeCopyProcessTokenAction()
     ks::ui::ApplyFlatButtonTheme(apply, ks::ui::FlatButtonTone::Danger);
     layout->addWidget(buttons);
     // validate：按当前来源 PID 决定“复制令牌”是否可用；PID 不合法、为 0 或与任一目标相同时禁用。
-    const auto validate = [sourceEdit, apply, targets]() {
-        bool valid = false;
-        const auto pid = static_cast<std::uint32_t>(sourceEdit->value(&valid));
-        valid = valid && pid != 0U && std::none_of(targets.begin(), targets.end(), [pid](const ProcessActionTarget& target) {
+    const auto validate = [resolveSourcePid, apply, targets]() {
+        bool ok = false;
+        const std::uint32_t pid = resolveSourcePid(&ok);
+        const bool valid = ok && pid != 0U && std::none_of(targets.begin(), targets.end(), [pid](const ProcessActionTarget& target) {
             return target.record.pid == pid;
         });
         apply->setEnabled(valid);
         apply->setToolTip(valid ? QString() : ks::i18n::sourceText(QStringLiteral("来源 PID 必须有效，且不能与目标进程相同。")));
     };
-    connect(sourceEdit, &QLineEdit::textChanged, &dialog, validate);
+    // 下拉框文字变化（含从列表选中候选）时重新校验；信号携带的文本参数被零参数的 validate 忽略。
+    if (QComboBox* const sourceCombo = sourceSelector->comboBox())
+    {
+        connect(sourceCombo, &QComboBox::editTextChanged, &dialog, validate);
+    }
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     validate();
     dialog.resize(520, 320);
-    sourceEdit->setFocus();
+    // 焦点落在来源进程选择器的输入框，方便直接输入或下拉选择。
+    if (QComboBox* const sourceCombo = sourceSelector->comboBox())
+    {
+        sourceCombo->setFocus();
+    }
     if (dialog.exec() != QDialog::Accepted) return;
     // sourcePid：确认时冻结的来源 PID；“复制令牌”只在合法时可点，此处直接取值。
-    const auto sourcePid = static_cast<std::uint32_t>(sourceEdit->value());
+    const auto sourcePid = resolveSourcePid(nullptr);
 
-    // Prefer the real enumeration identity so R0-only sources need no user-mode query handle.
-    std::uint64_t sourceCreationTime = 0ULL;
-    for (const auto& entry : m_cacheByIdentity)
+    // 选中候选行时，直接用选择器快照里记录的创建时间，不必再查询一次。
+    std::uint64_t sourceCreationTime = sourceSelector->chosenCandidateCreationTime();
+    // 直接输入 PID（或候选创建时间读取失败）时，沿用原来的身份校验路径：先查枚举缓存，再现场查询。
+    if (sourceCreationTime == 0ULL)
     {
-        const auto& cached = entry.second;
-        if (cached.record.pid == sourcePid && !cached.isExitedInLatestRound &&
-            cached.record.creationTime100ns > sourceCreationTime)
-            sourceCreationTime = cached.record.creationTime100ns;
-    }
-    std::string identityError;
-    if (!sourceCreationTime && !ks::process::QueryProcessCreationTimeByPid(sourcePid, &sourceCreationTime, &identityError))
-    {
-        QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("无法取得来源进程的真实创建时间，请刷新进程列表后重试。")));
-        return;
+        // Prefer the real enumeration identity so R0-only sources need no user-mode query handle.
+        for (const auto& entry : m_cacheByIdentity)
+        {
+            const auto& cached = entry.second;
+            if (cached.record.pid == sourcePid && !cached.isExitedInLatestRound &&
+                cached.record.creationTime100ns > sourceCreationTime)
+                sourceCreationTime = cached.record.creationTime100ns;
+        }
+        std::string identityError;
+        if (!sourceCreationTime && !ks::process::QueryProcessCreationTimeByPid(sourcePid, &sourceCreationTime, &identityError))
+        {
+            QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("无法取得来源进程的真实创建时间，请刷新进程列表后重试。")));
+            return;
+        }
     }
     // Reuse the existing async action/result path; the driver verifies both referenced identities.
     dispatchProcessActionTargetsInParallel(title, targets,

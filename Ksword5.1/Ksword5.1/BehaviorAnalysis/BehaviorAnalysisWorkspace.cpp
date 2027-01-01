@@ -342,6 +342,7 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
             ShowArchivedMemoryPayloadDialog(this, selected);
         }
     });
+    tools->addWidget(createSampleReportAction(toolbar)); // 导出报告：按钮与后台导出见 BehaviorAnalysisWorkspace.Pages.cpp。
     m_sampleNotes = new QPushButton(toolbar); // 项目目录中的明确备注入口，沿用现有编辑图标。
     m_sampleNotes->setObjectName(QStringLiteral("behavior_analysis_sample_notes"));
     ks::ui::SetThemeButtonIcon(m_sampleNotes, QIcon(QStringLiteral(":/Icon/rxpf_write.svg")));
@@ -836,6 +837,7 @@ void BehaviorAnalysisWorkspace::updateSampleReplayAction()
         : archive.reason == ToolbarDisabledReason::SampleReadInProgress ? sourceText(QStringLiteral("正在读取采样…"))
         : archive.reason == ToolbarDisabledReason::SampleReadFailed ? DescribeSampleProblem(m_sampleProblem)
         : sourceText(QStringLiteral("请先在列表中选择一项采样。")));
+    refreshSampleReportAction();
 }
 
 // 并列更新操作进度、真实发布身份和采样的可用性。

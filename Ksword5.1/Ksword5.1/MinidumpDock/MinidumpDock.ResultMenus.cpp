@@ -5,6 +5,7 @@
 //   1) 带地址列的表（肇事模块、调用栈、线程、模块/驱动、内存区域、已卸载模块）
 //      右键“在内存视图中查看”，切到本页“内存查看器”页签并定位到该地址；
 //   2) 崩溃历史表右键“解析这个转储”，双击同样解析，走现有 openDumpFile 流程；
+//   3) 内存区域表双击一行，同样切到内存查看器并定位到该区域起始地址；
 // - 菜单项在弹出前冻结当前解析结果、地址和转储路径，点击时不再读取当前选中行；
 // - 复制/导出等共享表格菜单项由全局表格设施在菜单显示时自动补上，这里不重复添加；
 // - 只做只读跳转，不改转储解析本身，也不修改任何文件。
@@ -188,6 +189,12 @@ void MinidumpDock::installResultMenus()
         connect(table, &QTableWidget::customContextMenuRequested, this,
             [this, table](const QPoint& position) { showAddressTableMenu(table, position); });
     }
+
+    // 内存区域表：双击（或无鼠标模式回车）一行，切到内存查看器并定位到该区域起始地址，
+    // 与右键“在内存视图中查看基址”走同一个跳转入口。
+    connect(m_memoryTable, &QTableWidget::cellDoubleClicked, this,
+        [this](const int row, const int) { activateMemoryRegionRow(row); });
+    ks::ui::InstallKeyboardItemActivation(m_memoryTable);
 
     // 崩溃历史表：右键与双击都解析该行记录的转储；原先双击没有动作。
     m_crashHistoryTable->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -446,6 +453,26 @@ void MinidumpDock::activateCrashHistoryRow(const int row)
         // 没有转储可解析：保持原来的双击无动作。
         return;
     }
+}
+
+void MinidumpDock::activateMemoryRegionRow(const int row)
+{
+    // snapshot：双击这一刻的解析结果；跳转入口会再核对它仍是当前结果。
+    const std::shared_ptr<const ks::minidump::DumpParseResult> snapshot = m_lastResult;
+    // 表格未按当前结果填完时行号还对不上 memoryRegions 下标，保持无动作。
+    if (!snapshot || row < 0 || !isResultTableCurrent(m_memoryTable)
+        || static_cast<std::size_t>(row) >= snapshot->memoryRegions.size())
+    {
+        return;
+    }
+
+    // regionBase：被双击区域的起始地址；只记录了属性、没有保存字节的区域不跳转。
+    const std::uint64_t regionBase = snapshot->memoryRegions[static_cast<std::size_t>(row)].base;
+    if (regionBase == 0 || !DumpMemoryView::isAddressCaptured(*snapshot, regionBase))
+    {
+        return;
+    }
+    jumpToMemoryView(snapshot, regionBase);
 }
 
 void MinidumpDock::openCrashHistoryDump(const QString& dumpPath)

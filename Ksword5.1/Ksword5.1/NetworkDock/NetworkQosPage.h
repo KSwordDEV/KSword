@@ -26,6 +26,14 @@ class NetworkQosPage final : public QWidget
     explicit NetworkQosPage(QWidget *parent = nullptr);
     ~NetworkQosPage() override;
 
+    // prefillApplicationDraft（实现见 NetworkQosPage.Prefill.cpp）：
+    // - 作用：为指定程序新建一条“按程序限速”的策略草稿，只填编辑区，不保存、不写入系统；
+    // - 调用方式：NetworkDock 切到本页后调用（报文表、Cross-View 右键“为此程序限速”）；
+    //   编辑区有未保存的修改时先请用户确认替换，取消则保留原内容；
+    // - 参数 applicationPath：程序完整路径；
+    // - 返回：已填入为 true；路径为空或用户取消替换时为 false。
+    bool prefillApplicationDraft(const QString &applicationPath);
+
   protected:
     void changeEvent(QEvent *) override;
 
@@ -45,7 +53,15 @@ class NetworkQosPage final : public QWidget
     void setForm(const ks::r3::network::QosPolicy &policy);
     void publishPolicies(std::vector<ks::r3::network::QosPolicy> policies, const QString &selectedId);
     void mutate(std::function<ks::r3::network::NetworkPolicyResult()> operation, bool updateEditor = false);
+    // hasUnsavedDraft（实现见 NetworkQosPage.Prefill.cpp）：
+    // - 作用：判断编辑区相对最近一次新建 / 载入是否有尚未保存的修改；
+    // - 返回：有修改为 true；只读的系统 / 提供者策略恒为 false。
+    bool hasUnsavedDraft() const;
     ks::ui::AsyncOperation *m_operation = nullptr;
+    // m_draftBaseline：最近一次新建、载入或预填后的编辑区快照，hasUnsavedDraft 与它比较。
+    ks::r3::network::QosPolicy m_draftBaseline;
+    // m_draftGeneration：编辑区被“为此程序限速”替换的次数；保存回写时据此跳过已被替换的编辑区。
+    std::uint64_t m_draftGeneration = 0;
     QLineEdit *m_path = nullptr, *m_source = nullptr, *m_destination = nullptr;
     QComboBox *m_scope = nullptr, *m_protocol = nullptr;
     QDoubleSpinBox *m_rate = nullptr;

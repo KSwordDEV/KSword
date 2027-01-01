@@ -1,4 +1,5 @@
 ﻿#include "MiscDock.h"
+#include "../UI/FeatureRiskTabMarker.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -14,6 +15,7 @@
 #include "CKS/CksPage.h"
 #include "./ThemeCheckPage.h"
 #include "Experimental/BugcheckGuardPage.h"
+#include "BugcheckDiagnosticsPlaceholder.h" // 蓝屏诊断未安装说明页：本次安装、自动安装与当前状态。
 #include "DiskEditor/DiskEditorTab.h"
 #include "RenderBenchmark/RenderBenchmarkPage.h"
 #include "DesktopDrawing/DesktopDrawingPage.h"
@@ -44,6 +46,8 @@
 #include <QWidget>
 
 namespace {
+// kMiscDockKey：杂项 Dock 在功能目录里的 Dock 键；页签的高危/实验标识按“Dock 键 + 页 id”查目录标签。
+constexpr char kMiscDockKey[] = "misc";
 const ks::ui::PageNavigationTabDefinition kMiscNavigation[] = {
     {"misc.boot", "", "", "引导", false},
     {"misc.sound", "", "", "声音来源", false},
@@ -980,58 +984,22 @@ void MiscDock::initializeBugcheckPlaceholder()
         return;
     }
 
-    // 说明页与“快捷键管理”导航页同构：共享页根、无描边内容面、分区标题和主动作按钮。
-    ks::i18n::LanguageManager& languageManager = ks::i18n::LanguageManager::instance();
-    m_bugcheckPlaceholderWidget = new QWidget(m_bugcheckGuardHostWidget);
-    m_bugcheckPlaceholderWidget->setObjectName(QStringLiteral("ksMiscBugcheckPlaceholder"));
-    auto* const placeholderLayout = new QVBoxLayout(m_bugcheckPlaceholderWidget);
-    ks::ui::StyleWorkspacePage(m_bugcheckPlaceholderWidget, 6);
-    placeholderLayout->setSpacing(16);
-
-    // panel：承载标题、一句用途说明和“打开设置”按钮的内容面。
-    auto* const panel = new QWidget(m_bugcheckPlaceholderWidget);
-    ks::ui::StylePrimaryContentPanel(panel, false);
-    auto* const panelLayout = new QVBoxLayout(panel);
-    panelLayout->setContentsMargins(16, 16, 16, 16);
-    panelLayout->setSpacing(8);
-
-    // titleLabel：沿用页签标题词条，说明页与页签名称一致。
-    auto* const titleLabel = new QLabel(panel);
-    languageManager.bindText(titleLabel,
-        QStringLiteral("misc.bugcheck_diagnostics.tab"), QStringLiteral("蓝屏诊断"));
-    ks::ui::StylePrimarySectionTitle(titleLabel);
-    panelLayout->addWidget(titleLabel);
-
-    // hintLabel：一句话说明此页做什么，以及需要先在设置中安装。
-    auto* const hintLabel = new QLabel(panel);
-    hintLabel->setWordWrap(true);
-    languageManager.bindText(hintLabel,
-        QStringLiteral("misc.bugcheck_diagnostics.placeholder"),
-        QStringLiteral("此页可在系统蓝屏前暂停几秒并尝试截图，使用前需在设置的“功能”页安装蓝屏诊断。"));
-    panelLayout->addWidget(hintLabel);
-
-    // openSettingsButton：请求 MainWindow 打开设置并定位到蓝屏诊断分组。
-    auto* const openSettingsButton = new QPushButton(
-        QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), panel);
-    // 逐页引导目标：未安装说明页上的“打开设置”按钮。
-    openSettingsButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_bugcheck_open_settings"));
-    languageManager.bindText(openSettingsButton,
-        QStringLiteral("misc.bugcheck_diagnostics.open_settings"), QStringLiteral("打开设置"));
-    languageManager.bindToolTip(openSettingsButton,
-        QStringLiteral("misc.bugcheck_diagnostics.open_settings.tooltip"),
-        QStringLiteral("打开设置并定位到蓝屏诊断分组"));
-    ks::ui::ApplyFlatButtonTheme(openSettingsButton,
-        ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-    panelLayout->addWidget(openSettingsButton, 0, Qt::AlignLeft);
-
-    placeholderLayout->addWidget(panel);
-    placeholderLayout->addStretch(1);
-    connect(openSettingsButton, &QPushButton::clicked, this, [this]()
+    // 说明页（标题、风险提示、当前状态、“本次安装”“驱动安装时自动安装蓝屏诊断”“打开设置”）
+    // 在 BugcheckDiagnosticsPlaceholder 中实现，安装逻辑与设置页共用同一份实现；
+    // “打开设置”仍经本 Dock 的 bugcheckSettingsRequested 信号交给 MainWindow 定位到蓝屏诊断分组。
+    const QPointer<MiscDock> guardedSelf(this); // guardedSelf：说明页回调时确认本 Dock 仍存在。
+    m_bugcheckPlaceholderWidget = new ks::misc::BugcheckDiagnosticsPlaceholder(
+        [guardedSelf]()
         {
+            if (guardedSelf.isNull())
+            {
+                return;
+            }
             kLogEvent openSettingsEvent;
             info << openSettingsEvent << "[MiscDock] 蓝屏诊断说明页请求打开设置。" << eol;
-            emit bugcheckSettingsRequested();
-        });
+            emit guardedSelf->bugcheckSettingsRequested();
+        },
+        m_bugcheckGuardHostWidget);
 }
 
 void MiscDock::initializeDisableDsePage()
@@ -1236,7 +1204,13 @@ void MiscDock::initializePluginPage()
 int MiscDock::addNavigationTab(const int index, QWidget* host, const QIcon& icon)
 {
     const int tabIndex = m_mainTabWidget->count();
-    m_navigationTabs.add(kMiscNavigation[index], m_mainTabWidget, host, icon);
+    // pageId：本页签在页面目录与功能目录里共用的稳定 id。
+    const char* const pageId = kMiscNavigation[index].id;
+    // 功能目录标为高危/实验的页签换成统一标识图标；目录没标的保持原图标，顺序、标题与索引都不变。
+    const QIcon tabIcon = ks::ui::FeatureRiskTabIcon(kMiscDockKey, pageId, icon);
+    m_navigationTabs.add(kMiscNavigation[index], m_mainTabWidget, host, tabIcon);
+    // 同一批页签加悬停说明，写清后果（例如可能导致蓝屏）；目录没标的页签不加。
+    ks::ui::ApplyFeatureRiskTabToolTip(m_mainTabWidget, host, kMiscDockKey, pageId);
     if (index == 1 || index == 2 || index == 3 || index == 10 || index == 12 || index == 17 || index == 19)
         host->setProperty("ksword_search_body_page_id", QString::fromLatin1(kMiscNavigation[index].id));
     return tabIndex;

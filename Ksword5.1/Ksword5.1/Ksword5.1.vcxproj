@@ -443,6 +443,8 @@
     <ClCompile Include="MinidumpDock\MinidumpDock.ResultMenus.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpParser.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpParser.Streams.cpp" />
+    <ClCompile Include="MinidumpDock\KswordMemoryDumpParser.cpp" />
+    <ClCompile Include="MinidumpDock\MinidumpNavigation.cpp" />
     <ClCompile Include="MonitorDock\EtwArchiveCompression.cpp" />
     <ClCompile Include="MonitorDock\MonitorDock.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.cpp" />
@@ -627,6 +629,17 @@
     <ClCompile Include="BehaviorAnalysis\WatchSiteSelector.cpp" />
     <ClCompile Include="BehaviorAnalysis\ProcessModulePickerDialog.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Etw.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Screens.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportModel.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportRowFacts.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportIoc.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportFileFacts.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportCollector.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportJson.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtml.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSections.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportEntry.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportExport.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -1300,6 +1313,7 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.h" />
     <QtMoc Include="BehaviorAnalysis\RuleConditionEditor.h" />
+    <QtMoc Include="BehaviorAnalysis\BehaviorReportExport.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.h" />
     <ClInclude Include="BehaviorAnalysis\DataWriteWatchPage.h" />
     <ClInclude Include="BehaviorAnalysis\CaptureExecutionSnapshot.h" />
@@ -1448,6 +1462,16 @@
     <ClInclude Include="BehaviorAnalysis\DataWriteWatchActions.h" />
     <ClInclude Include="BehaviorAnalysis\WatchSiteSelector.h" />
     <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h" />
+    <ClInclude Include="BehaviorAnalysis\OfflineRowVisitorScope.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportModel.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportRowFacts.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportIoc.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportFileFacts.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportCollector.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportJson.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportHtml.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportHtmlParts.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportEntry.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />
@@ -1840,6 +1864,7 @@
     <QtMoc Include="MiscDock\DiskEditor\DiskMapWidget.h" />
     <QtMoc Include="MiscDock\MiscDock.h" />
     <QtMoc Include="MiscDock\ClipboardGuard\ClipboardGuardPage.h" />
+    <ClInclude Include="MiscDock\BugcheckDiagnosticsPlaceholder.h" />
     <ClInclude Include="MinidumpDock\DumpAnalyzer.h" />
     <ClInclude Include="MinidumpDock\DumpByteView.h" />
     <ClInclude Include="MinidumpDock\DumpBugCheckText.h" />
@@ -1861,6 +1886,8 @@
     <ClInclude Include="MinidumpDock\MinidumpFormat.h" />
     <ClInclude Include="MinidumpDock\MinidumpParser.h" />
     <ClInclude Include="MinidumpDock\MinidumpParser.Internal.h" />
+    <ClInclude Include="MinidumpDock\KswordMemoryDumpParser.h" />
+    <ClInclude Include="MinidumpDock\MinidumpNavigation.h" />
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h" />
     <QtMoc Include="MonitorDock\MonitorDock.h" />
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h" />
@@ -1959,6 +1986,9 @@
     <ClInclude Include="ProcessDock\ThreadSettingsR3.h" />
     <QtMoc Include="ProcessDock\ProcessDock.h" />
     <QtMoc Include="SettingsDock\SettingsDock.h" />
+    <ClInclude Include="SettingsDock\SettingsWindowFrame.h" />
+    <ClInclude Include="SettingsDock\BugcheckDiagnosticsActions.h" />
+    <ClInclude Include="SettingsDock\TaskmgrReplacementStatus.h" />
     <QtMoc Include="UI\CodeEditorWidget.h" />
     <QtMoc Include="UI\AsyncLogTextView.h" />
     <QtMoc Include="UI\StructuredFieldView.h" />
@@ -2643,6 +2673,8 @@
     <QtMoc Include="UI\FeatureNavigator.h" />
     <QtMoc Include="UI\FeatureNavigatorContent.h" />
     <QtMoc Include="UI\VerdictGuidanceStrip.h" />
+    <ClInclude Include="UI\DriverUnavailableNotice.h" />
+    <ClInclude Include="UI\ResultViewStateOverlay.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp" />
@@ -2653,6 +2685,7 @@
     <ClCompile Include="RegistryDock\RegistryDocumentApply.Access.cpp" />
     <ClCompile Include="RegistryDock\RegistryValueTransactions.cpp" />
     <ClCompile Include="RegistryDock\RegistryOptimizationTransactions.cpp" />
+    <ClCompile Include="RegistryDock\RegistryValueListState.cpp" />
     <ClCompile Include="PluginHost.Archive.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -2733,7 +2766,10 @@
     <ClInclude Include="UI\PageTourListSteps.h" />
     <ClInclude Include="UI\PageTours\PageTourTables.h" />
     <ClInclude Include="FileDock\FileMetadataEditorForms.h" />
+    <ClInclude Include="FileDock\FileAnalysisResultWindow.h" />
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h" />
+    <ClInclude Include="NetworkDock\HttpsRootTrustRow.h" />
+    <ClInclude Include="NetworkDock\NetworkQosProgramTarget.h" />
     <ClInclude Include="UI\VerdictTableSupport.h" />
     <ClInclude Include="UI\VerdictAdapters.h" />
     <ClInclude Include="ServerDock\ServiceVerdict.h" />
@@ -2741,14 +2777,18 @@
     <ClInclude Include="KernelDock\KernelDockVerdictUi.h" />
     <ClInclude Include="KernelDock\KernelHookVerdict.h" />
     <ClInclude Include="KernelDock\KernelCallbackVerdict.h" />
+    <ClInclude Include="KernelDock\KernelAlpcQueryRequest.h" />
+    <ClInclude Include="KernelDock\KernelAlpcHandlePicker.h" />
     <ClInclude Include="MemoryDock\MemoryEvidenceVerdict.h" />
     <ClInclude Include="MemoryDock\MemoryDock.EvidenceVerdict.h" />
     <ClInclude Include="ProcessDock\ProcessCrossViewVerdict.h" />
     <ClInclude Include="ProcessDock\ProcessDockVerdictPages.h" />
+    <ClInclude Include="ProcessDock\ProcessScannerEntry.h" />
     <ClInclude Include="UI\DetailCardPane.h" />
     <ClInclude Include="UI\DetailSidePanel.h" />
     <ClInclude Include="UI\CollectionSummaryOverlayLayout.h" />
     <ClInclude Include="UI\CollectionSummaryOverlay.h" />
+    <ClInclude Include="UI\FeatureRiskTabMarker.h" />
     <ClInclude Include="UI\CollectionSummaryOverlayIcon.h" />
     <ClInclude Include="UI\DetailSideGrabTab.h" />
     <ClInclude Include="UI\DetailQuickActionStrip.h" />
@@ -2820,6 +2860,7 @@
     <ClCompile Include="MiscDock\ApplicationControlRuleDialogs.cpp" />
     <ClCompile Include="MiscDock\ApplicationControlProgress.cpp" />
     <ClCompile Include="MiscDock\ApplicationControlPageProgress.cpp" />
+    <ClCompile Include="MiscDock\BugcheckDiagnosticsPlaceholder.cpp" />
     <ClCompile Include="DriverDock\DriverDock.OperatePage.cpp" />
     <ClCompile Include="DriverDock\DriverDock.ProgressStrip.cpp" />
     <ClCompile Include="KernelDock\KernelScanProgress.cpp" />
@@ -2829,6 +2870,9 @@
     <ClCompile Include="HardwareDock\HardwareRefreshProgress.cpp" />
     <ClCompile Include="OnlineScan\VirusTotalProgressStrip.cpp" />
     <ClCompile Include="SettingsDock\TaskmgrHijackFeedback.cpp" />
+    <ClCompile Include="SettingsDock\SettingsWindowFrame.cpp" />
+    <ClCompile Include="SettingsDock\BugcheckDiagnosticsActions.cpp" />
+    <ClCompile Include="SettingsDock\TaskmgrReplacementStatus.cpp" />
     <ClCompile Include="UI\ProgressStripSlot.cpp" />
     <ClCompile Include="UI\TableActionProgress.cpp" />
     <ClCompile Include="UI\FeatureNavigatorFirstRun.cpp" />
@@ -2839,6 +2883,7 @@
     <ClCompile Include="ProcessDock\ProcessDock.ListDetail.cpp" />
     <ClCompile Include="StartupDock\StartupEntryDetail.cpp" />
     <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp" />
+    <ClCompile Include="StartupDock\StartupDock.SelectionActions.cpp" />
     <ClCompile Include="UI\FeatureNavigatorPersistence.cpp" />
     <ClCompile Include="UI\FeatureNavigatorPresentation.cpp" />
     <ClCompile Include="UI\FeatureNavigatorMotion.cpp" />
@@ -2878,8 +2923,12 @@
     <ClCompile Include="UI\PageTours\PageTourTable.BehaviorAnalysis.cpp" />
     <ClCompile Include="MainWindow.PageTour.cpp" />
     <ClCompile Include="FileDock\FileMetadataEditorForms.cpp" />
+    <ClCompile Include="FileDock\FileAnalysisResultWindow.cpp" />
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp" />
     <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp" />
+    <ClCompile Include="NetworkDock\HttpsRootTrustRow.cpp" />
+    <ClCompile Include="NetworkDock\NetworkQosProgramTarget.cpp" />
+    <ClCompile Include="NetworkDock\NetworkQosPage.Prefill.cpp" />
     <ClCompile Include="UI\VerdictTableSupport.cpp" />
     <ClCompile Include="UI\VerdictAdapters.cpp" />
     <ClCompile Include="ServerDock\ServiceVerdict.cpp" />
@@ -2895,10 +2944,14 @@
     <ClCompile Include="KernelDock\KernelObjectTypeProcedureTab.Verdict.cpp" />
     <ClCompile Include="KernelDock\KernelPatchHookAuditScan.cpp" />
     <ClCompile Include="KernelDock\KernelPatchHookAuditTab.Verdict.cpp" />
+    <ClCompile Include="KernelDock\KernelAlpcQueryRequest.cpp" />
+    <ClCompile Include="KernelDock\KernelAlpcHandlePicker.cpp" />
+    <ClCompile Include="KernelDock\KernelDockIpcTab.AlpcJump.cpp" />
     <ClCompile Include="MemoryDock\MemoryEvidenceVerdict.cpp" />
     <ClCompile Include="MemoryDock\MemoryDock.EvidenceVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.CrossViewVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp" />
+    <ClCompile Include="ProcessDock\ProcessScannerEntry.cpp" />
     <ClCompile Include="UI\DetailCardPane.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Adaptive.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Keyboard.cpp" />
@@ -2906,6 +2959,9 @@
     <ClCompile Include="UI\DetailSidePanel.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlay.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp" />
+    <ClCompile Include="UI\DriverUnavailableNotice.cpp" />
+    <ClCompile Include="UI\ResultViewStateOverlay.cpp" />
+    <ClCompile Include="UI\FeatureRiskTabMarker.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlayIcon.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.SidePanelOwner.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Actions.cpp" />

@@ -165,11 +165,12 @@ void OfflineSegmentOverview::createLiveControls(ks::ui::FlowLayout* parameters, 
 // 在可浮出的现有工具条增加明确的 API 入口。归档读写仍由原工作台和异步所有者负责。
 void OfflineSegmentOverview::createApiCaptureControls(ks::ui::FlowLayout* actions)
 {
-    // “开始监控”是页面主动作：带文字、强调色，由 createSessionBar 放在会话行最前。
-    m_apiCaptureToggle = new QPushButton(sourceText(QStringLiteral("开始监控")), actions->parentWidget());
+    // 勾选状态表示“用户要看开始表单”；按钮本身只在结果屏显示为“新的监控”（开始表单里的“开始监控”才是主动作，
+    // 结果屏的主动作是“导出报告”），因此这里用中性按钮外观。由 createSessionBar 放进会话行。
+    m_apiCaptureToggle = new QPushButton(sourceText(QStringLiteral("新的监控")), actions->parentWidget());
     m_apiCaptureToggle->setObjectName(QStringLiteral("behavior_analysis_api_capture"));
     m_apiCaptureToggle->setCheckable(true);
-    ks::ui::ApplyFlatButtonTheme(m_apiCaptureToggle, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
+    ks::ui::ApplyFlatButtonTheme(m_apiCaptureToggle, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Auto);
     ks::ui::SetThemeButtonIcon(m_apiCaptureToggle, QIcon(QStringLiteral(":/Icon/process_start.svg"))); // 正式唯一启动页入口沿现有play图标。
     m_apiCapture = new PassiveApiCapturePane(this); // 只保留原采样控制器与配置所有者，不再把旧四来源巨页登记为导航正文。
     m_apiCapture->hide();
@@ -228,15 +229,11 @@ void OfflineSegmentOverview::createApiCaptureControls(ks::ui::FlowLayout* action
             m_startPanelWindow->show();
             m_startPanelWindow->raise();
         }
-        else
-        {
-            m_captureContent->setCurrentWidget(api ? static_cast<QWidget*>(m_startPanel) : m_captureContent->widget(0));
-        }
         if (api && activateOverview)
         {
             activateOverview();
         }
-        updateLiveControls();
+        updateLiveControls(); // 末尾 applyScreen 按新状态切到开始表单屏或结果屏，正文页由它统一设置。
         if (!api)
         {
             refreshLive();
@@ -352,16 +349,19 @@ void OfflineSegmentOverview::publishSessionStatus()
 // 从项目页转到现有采样草稿，复用 PID 控件的原访问和校验行为。
 void OfflineSegmentOverview::focusScanTarget()
 {
+    if (captureSessionActive())
+    {
+        // 监控进行中：开始表单只用于给当前监控添加目标，借同一面板打开“添加目标”窗口；不满足条件时不打开。
+        showAddTarget();
+        return;
+    }
     m_apiCaptureToggle->setChecked(true); // 新建扫描与已有采样均定位原API采样入口。
     if (m_startPanelWindow)
     {
         m_startPanelWindow->show();
         m_startPanelWindow->raise();
     }
-    else
-    {
-        m_captureContent->setCurrentWidget(m_startPanel); // 显式打开五种起点草稿，保持上次模式和参数。
-    }
+    applyScreen(); // 开关原本已勾选时不会触发槽，这里确保显示开始表单，保持上次模式和参数。
 }
 
 // 导航：行为分析→监控与事件→开始监控→“仅 ETW（单个提供程序）”。
@@ -795,16 +795,9 @@ ToolbarOverviewCapabilities OfflineSegmentOverview::toolbarCapabilities() const
 void OfflineSegmentOverview::updateLiveControls()
 {
     // 语言变化与进度更新都复用同一套动作说明与可用性逻辑。
-    const bool apiView = m_apiCaptureToggle->isChecked(); // 正文当前显示开始面板。
     const bool apiBusy = m_apiCapture->busy(); // 独立采样未退出时 ETW 不取第二个项目写租约。
     m_apiCapture->setContext(m_projectManifest, m_projectId, m_projectRevision, m_liveBusy || m_liveRecovery, m_reading);
-    // “开始监控”是页面主动作：显示开始面板时改为“返回事件”，运行中打开面板可添加目标。
-    m_apiCaptureToggle->setText(apiView ? sourceText(QStringLiteral("返回事件")) : sourceText(QStringLiteral("开始监控")));
-    m_apiCaptureToggle->setAccessibleName(m_apiCaptureToggle->text());
-    m_apiCaptureToggle->setToolTip(apiView ? sourceText(QStringLiteral("回到事件列表；已填写的参数会保留。"))
-        : apiBusy ? sourceText(QStringLiteral("已有监控在运行；打开启动面板可以添加目标。"))
-        : m_projectManifest.isEmpty() ? sourceText(QStringLiteral("选择要监控的程序或进程；没有打开项目时只显示实时结果，不会保存。"))
-        : sourceText(QStringLiteral("选择要监控的程序或进程，结果保存到当前项目。")));
+    // “新的监控”开关的文字与显隐随三屏变化，由末尾的 applyScreen 设置。
     const auto capabilities = toolbarCapabilities(); // 按钮状态和点击守卫使用同一规则。
     m_followLive->setText(sourceText(QStringLiteral("恢复实时")));
     m_followLive->setAccessibleName(m_followLive->text());
@@ -839,5 +832,7 @@ void OfflineSegmentOverview::updateLiveControls()
     // 浮动调试工具条只由用户手动打开（会话行“调试工具条”按钮或快捷键），会话开始时不再自动弹出。
     updateSessionBar();
     publishSessionStatus();
+    // 所有状态变化都经过这里：最后按开始表单 / 运行中 / 结果三屏设置显隐（OfflineSegmentOverview.Screens.cpp）。
+    applyScreen();
 }
 }

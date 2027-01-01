@@ -9,6 +9,7 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一用户说明。
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/InlineProgressStrip.h"
@@ -1276,11 +1277,15 @@ void HardwarePowerPage::applySnapshotToUi(const ksword::ark::CpuPowerResult& res
         result.response.size < sizeof(KSWORD_ARK_CPU_POWER_RESPONSE) ||
         result.response.version != KSWORD_ARK_CPU_POWER_PROTOCOL_VERSION)
     {
+        // driverIssueText：打不开驱动设备时的用户说明；空串表示失败与打开设备无关，沿用原有失败文字。
+        const QString driverIssueText = ks::ui::DriverAccessIssueStatusText(result.io);
         setStatus(
-            powerText(
-                QStringLiteral("hardware.power.status.query_failed"),
-                QStringLiteral("状态：R0 CPU 电源快照读取失败：%1"))
-                .arg(QString::fromStdString(result.io.message)),
+            !driverIssueText.isEmpty()
+                ? driverIssueText
+                : powerText(
+                    QStringLiteral("hardware.power.status.query_failed"),
+                    QStringLiteral("状态：R0 CPU 电源快照读取失败：%1"))
+                    .arg(QString::fromStdString(result.io.message)),
             true);
         updateControlAvailability();
         return;
@@ -1951,7 +1956,11 @@ bool HardwarePowerPage::presentControlResult(
         result.response.version == KSWORD_ARK_CPU_POWER_PROTOCOL_VERSION;
     if (!result.io.ok || !responseValid || result.response.lastStatus != 0L)
     {
-        QString detail = QString::fromStdString(result.io.message);
+        // detail：失败说明；打不开驱动设备时先用统一的用户说明，其它情况沿用原诊断串。
+        const QString driverIssueText = ks::ui::DriverAccessIssueText(result.io);
+        QString detail = !driverIssueText.isEmpty()
+            ? driverIssueText
+            : QString::fromStdString(result.io.message);
         if (responseValid &&
             (result.response.responseFlags &
                 KSWORD_ARK_CPU_POWER_RESPONSE_FLAG_STALE_SNAPSHOT) != 0UL)

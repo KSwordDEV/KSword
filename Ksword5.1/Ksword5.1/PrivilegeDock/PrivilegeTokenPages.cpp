@@ -42,6 +42,7 @@
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -1380,6 +1381,113 @@ namespace
         return QString();
     }
 
+    // kLaunchIdentityCount 用途：“请求身份”下拉的选项个数，
+    // 顺序固定为 普通用户、管理员、SYSTEM、TrustedInstaller，与可用性检查结果数组一一对应。
+    constexpr int kLaunchIdentityCount = 4;
+
+    // launchIdentityShortName：返回身份在状态行里使用的短名（已按当前语言翻译）。
+    // 调用方式：生成可用性状态行时按下拉顺序传入 0~3。
+    // 输入：identityIndex 下拉选项序号。
+    // 输出：身份短名；序号越界时返回空串。
+    QString launchIdentityShortName(const int identityIndex)
+    {
+        switch (identityIndex)
+        {
+        case 0:
+            return ks::i18n::sourceText(QStringLiteral("普通用户"));
+        case 1:
+            return ks::i18n::sourceText(QStringLiteral("管理员"));
+        case 2:
+            return QStringLiteral("SYSTEM");
+        case 3:
+            return QStringLiteral("TrustedInstaller");
+        default:
+            return QString();
+        }
+    }
+
+    // launchIdentityUnavailableReason：返回某个身份不可用的原因和恢复办法（中文源文，显示前再翻译）。
+    // 调用方式：可用性检查返回后，对每个不可用的身份调用一次；同一原因的身份在状态行里合并成一句。
+    // 输入：identityIndex 下拉选项序号；systemAvailable 本轮 SYSTEM 是否可用，用来区分 TrustedInstaller 的两种原因。
+    // 输出：原因源文；内容与 QueryRunAsAvailability 的判断条件一致。
+    QString launchIdentityUnavailableReason(const int identityIndex, const bool systemAvailable)
+    {
+        switch (identityIndex)
+        {
+        case 0:
+            // 自身令牌、关联令牌和桌面外壳令牌都不是未提升令牌。
+            return QStringLiteral("找不到未提升的用户令牌，常见于 UAC 已关闭或资源管理器没有运行");
+        case 1:
+            // 只有 KSword 以 SYSTEM 运行且桌面没有资源管理器时，管理员身份才不可用。
+            return QStringLiteral("KSword 以 SYSTEM 身份运行，且当前桌面没有资源管理器");
+        case 2:
+            // SYSTEM 令牌要求 KSword 已提升。
+            return QStringLiteral("需要以管理员身份运行 KSword");
+        case 3:
+            // TrustedInstaller 先要求 SYSTEM 可用，再要求能打开 TrustedInstaller 服务。
+            return systemAvailable
+                ? QStringLiteral("无法访问 TrustedInstaller 服务")
+                : QStringLiteral("需要以管理员身份运行 KSword");
+        default:
+            return QString();
+        }
+    }
+
+    // launchAvailabilitySummary：把一次身份可用性检查写成用户看得懂的状态行。
+    // 调用方式：可用性检查返回后调用一次，结果直接写进状态标签。
+    // 输入：states 按下拉顺序排列的可用标记（普通用户、管理员、SYSTEM、TrustedInstaller）。
+    // 输出：第一行写可用的身份，之后每行写一组不可用身份及原因（已按当前语言翻译）。
+    QString launchAvailabilitySummary(const std::array<bool, kLaunchIdentityCount>& states)
+    {
+        // listSeparator：身份名之间的分隔符，随语言切换（中文为顿号）。
+        const QString listSeparator = ks::i18n::sourceText(QStringLiteral("、"));
+        // availableNames：本轮可用的身份短名。
+        QStringList availableNames;
+        // reasonOrder / reasonNames：不可用原因按首次出现的顺序排列，同一原因下的身份名合并。
+        QStringList reasonOrder;
+        QMap<QString, QStringList> reasonNames;
+
+        // 逐个身份归类：可用的进可用列表，不可用的按原因分组。
+        for (int identityIndex = 0; identityIndex < kLaunchIdentityCount; ++identityIndex)
+        {
+            const QString shortName = launchIdentityShortName(identityIndex);
+            if (states[static_cast<std::size_t>(identityIndex)])
+            {
+                availableNames.append(shortName);
+                continue;
+            }
+            const QString reasonSource = launchIdentityUnavailableReason(identityIndex, states[2]);
+            if (!reasonOrder.contains(reasonSource))
+            {
+                reasonOrder.append(reasonSource);
+            }
+            reasonNames[reasonSource].append(shortName);
+        }
+
+        // 第一行：可用身份的结论。
+        QStringList lines;
+        if (availableNames.isEmpty())
+        {
+            lines.append(ks::i18n::sourceText(QStringLiteral("没有可用的身份。")));
+        }
+        else if (availableNames.size() == kLaunchIdentityCount)
+        {
+            lines.append(ks::i18n::sourceText(QStringLiteral("四种身份都可用。")));
+        }
+        else
+        {
+            lines.append(ks::i18n::sourceText(QStringLiteral("可用：%1。")).arg(availableNames.join(listSeparator)));
+        }
+
+        // 之后每行：一组不可用身份，以及它们为什么不能用、怎么才能用。
+        for (const QString& reasonSource : reasonOrder)
+        {
+            lines.append(ks::i18n::sourceText(QStringLiteral("%1 不可用：%2。"))
+                .arg(reasonNames.value(reasonSource).join(listSeparator), ks::i18n::sourceText(reasonSource)));
+        }
+        return lines.join(QChar('\n'));
+    }
+
     class IdentityLaunchPage final : public QWidget
     {
     public:
@@ -1572,23 +1680,33 @@ namespace
             {
                 // 检查已返回：先结束本轮进度行。
                 ks::ui::FinishInlineProgressRun(m_progress, availabilityRun);
-                const bool states[4]{available.value(QStringLiteral("standard")).toBool(), available.value(QStringLiteral("admin")).toBool(),
-                    available.value(QStringLiteral("system")).toBool(), available.value(QStringLiteral("ti")).toBool()};
+                // states：按下拉顺序排列的可用标记（普通用户、管理员、SYSTEM、TrustedInstaller）。
+                const std::array<bool, kLaunchIdentityCount> states{
+                    available.value(QStringLiteral("standard")).toBool(),
+                    available.value(QStringLiteral("admin")).toBool(),
+                    available.value(QStringLiteral("system")).toBool(),
+                    available.value(QStringLiteral("ti")).toBool()};
                 auto* model = qobject_cast<QStandardItemModel*>(m_mode->model());
                 int first = -1;
-                for (int index = 0; index < 4; ++index)
+                for (int index = 0; index < kLaunchIdentityCount; ++index)
                 {
-                    if (model && model->item(index)) model->item(index)->setEnabled(states[index]);
-                    if (states[index] && first < 0) first = index;
+                    // identityAvailable：当前选项本轮是否可用。
+                    const bool identityAvailable = states[static_cast<std::size_t>(index)];
+                    if (model && model->item(index)) model->item(index)->setEnabled(identityAvailable);
+                    // 下拉项悬停说明：可用时写该身份的取得方式，灰显时写为什么不能用、怎么才能用。
+                    const QString itemToolTip = identityAvailable
+                        ? ks::i18n::sourceText(launchIdentityHelp(m_mode->itemData(index)))
+                        : ks::i18n::sourceText(QStringLiteral("不可用：%1")).arg(
+                            ks::i18n::sourceText(launchIdentityUnavailableReason(index, states[2])));
+                    m_mode->setItemData(index, itemToolTip, Qt::ToolTipRole);
+                    if (identityAvailable && first < 0) first = index;
                 }
-                if (m_mode->currentIndex() < 0 || !states[m_mode->currentIndex()]) m_mode->setCurrentIndex(first);
+                if (m_mode->currentIndex() < 0 || !states[static_cast<std::size_t>(m_mode->currentIndex())]) m_mode->setCurrentIndex(first);
                 m_available = first >= 0; m_standardAvailable = states[0];
                 busy(false);
-                m_status->setText(text("privilege.workbench.launch.availability_summary", QStringLiteral("身份检查：普通用户 %1；管理员 %2；SYSTEM %3；TrustedInstaller %4。不可用身份已禁用。"))
-                    .arg(states[0] ? QStringLiteral("1") : QStringLiteral("0"))
-                    .arg(states[1] ? QStringLiteral("1") : QStringLiteral("0"))
-                    .arg(states[2] ? QStringLiteral("1") : QStringLiteral("0"))
-                    .arg(states[3] ? QStringLiteral("1") : QStringLiteral("0")));
+                // 状态行：先写可用的身份，再逐组写不可用身份的原因和恢复办法；没有可用身份时用警告色。
+                m_status->setText(launchAvailabilitySummary(states));
+                ks::ui::ApplyStatusRole(m_status, m_available ? ks::ui::StatusRole::Info : ks::ui::StatusRole::Warning);
             });
         }
 

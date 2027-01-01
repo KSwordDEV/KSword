@@ -25,6 +25,8 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/ProcessSelector.h" // 进程选择器：ALPC 查询的 PID 输入用它代替手输。
+#include "KernelAlpcHandlePicker.h"   // 句柄值下拉：列出所选进程的 ALPC 端口句柄，选中即填入句柄值。
+#include "KernelAlpcQueryRequest.h"   // 跨页请求：句柄页“在 ALPC 查询中打开”预填进程与句柄值。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -83,17 +85,6 @@ namespace
     QString blueButtonStyle()
     {
         return KswordTheme::ThemedButtonStyle();
-    }
-
-    QString blueInputStyle()
-    {
-        return QStringLiteral(
-            "QLineEdit{border:1px solid %2;border-radius:2px;background:transparent;/* %3 */color:%4;padding:2px 6px;}"
-            "QLineEdit:focus{border:1px solid %1;}")
-            .arg(KswordTheme::PrimaryBlueHex)
-            .arg(KswordTheme::BorderHex())
-            .arg(KswordTheme::SurfaceHex())
-            .arg(KswordTheme::TextPrimaryHex());
     }
 
     QString headerStyle()
@@ -256,6 +247,11 @@ KernelDockIpcTab::KernelDockIpcTab(QWidget* parent)
 {
     initializeUi();
 
+    // 登记为“在 ALPC 查询中打开”的接收者：其它页面发起请求并切到这里后，排队通知本页取走目标并查询。
+    // 本页销毁后登记自动失效，回调不会再被调用。
+    ksword::kernel_ipc::RegisterAlpcQueryReceiver(this, [this]() {
+        applyPendingAlpcQueryTarget(true);
+    });
 }
 
 void KernelDockIpcTab::initializeUi()
@@ -279,6 +275,8 @@ void KernelDockIpcTab::initializeUi()
     auto* alpcShell = new ks::ui::LazyPageContent(m_innerTabWidget, [this](QWidget*) -> QWidget* {
         initializeAlpcPage();
         initializeConnections();
+        // 由其它页面跳转而来时先预填进程与句柄值，紧接着的首次查询直接用上，不重复查询。
+        applyPendingAlpcQueryTarget(false);
         refreshAlpcQuery();
         return m_alpcPage;
     });
@@ -309,15 +307,29 @@ void KernelDockIpcTab::initializeConnections()
         // - 输入：选择器输入框的文字变化（选中候选、手输 PID、清空都会触发）；
         // - 处理：按选择器规则解析成单个 PID，解析不出时记 0，与原 PID 输入框的解析结果一致；
         // - 返回：无，只更新缓存，不触发查询。
+        // 同时把解析出的 PID 交给句柄下拉：PID 变化时它在后台列出该进程的 ALPC 端口句柄，连续输入只列一次。
         connect(m_alpcProcessSelector->comboBox(), &QComboBox::editTextChanged, this, [this]() {
             m_alpcProcessId = m_alpcProcessSelector->resolvedSinglePid();
+            if (m_alpcHandlePicker != nullptr)
+            {
+                m_alpcHandlePicker->setTargetProcess(m_alpcProcessId);
+            }
         });
     }
-    if (m_alpcHandleEdit != nullptr)
+    if (m_alpcHandlePicker != nullptr && m_alpcHandlePicker->comboBox() != nullptr)
     {
-        connect(m_alpcHandleEdit, &QLineEdit::textChanged, this, [this]() {
+        // 句柄值文字变化：
+        // - 输入：下拉输入框文字变化（选中句柄行、手输十六进制值、清空都会触发）；
+        // - 处理：选中句柄行时取该行句柄值，否则按手输文字解析，解析不出时记 0；
+        // - 返回：无，只更新缓存，不触发查询。
+        connect(m_alpcHandlePicker->comboBox(), &QComboBox::editTextChanged, this, [this]() {
+            QString handleText = m_alpcHandlePicker->handleText(); // handleText：可解析的句柄文字，可能带 0x 前缀。
+            if (handleText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+            {
+                handleText = handleText.mid(2);
+            }
             bool ok = false;
-            m_alpcHandleValue = m_alpcHandleEdit->text().trimmed().toULongLong(&ok, 16);
+            m_alpcHandleValue = handleText.toULongLong(&ok, 16);
             if (!ok)
             {
                 m_alpcHandleValue = 0;
@@ -361,20 +373,17 @@ void KernelDockIpcTab::initializeAlpcPage()
         }
     }
 
-    m_alpcHandleEdit = new QLineEdit(m_alpcPage);
-    m_alpcHandleEdit->setPlaceholderText(kernelText("kernel.ipc.toolbar.handle.placeholder", QStringLiteral("句柄值（十六进制）")));
-    m_alpcHandleEdit->setClearButtonEnabled(true);
-    m_alpcHandleEdit->setStyleSheet(blueInputStyle());
-    // 原局部透明输入规则由字段自身的主题绑定接管，PID与句柄值仍各自解析。
-    ks::ui::StyleStandaloneInput(m_alpcHandleEdit);
+    // 句柄值：可编辑下拉，选定进程后在后台列出它的 ALPC 端口句柄，选中一项即填入句柄值；
+    // 也可以直接输入十六进制值。下拉主题、占位提示与重新列出按钮由组件自带，这里不再另配输入框样式。
+    m_alpcHandlePicker = new ksword::kernel_ipc::AlpcHandlePicker(m_alpcPage);
 
     m_alpcStatusLabel = new QLabel(kernelText("kernel.ipc.status.waiting", QStringLiteral("状态：等待查询")), m_alpcPage);
     m_alpcStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::TextSecondaryHex()));
 
-    // 工具行：查询刷新 → 目标进程 → 句柄值 → 状态；候选文字较长，选择器与句柄值平分剩余宽度。
+    // 工具行：查询刷新 → 目标进程 → 句柄值 → 状态；候选文字较长，进程选择器与句柄下拉平分剩余宽度。
     m_alpcToolbarLayout->addWidget(m_alpcRefreshButton, 0);
     m_alpcToolbarLayout->addWidget(m_alpcProcessSelector, 1);
-    m_alpcToolbarLayout->addWidget(m_alpcHandleEdit, 1);
+    m_alpcToolbarLayout->addWidget(m_alpcHandlePicker, 1);
     m_alpcToolbarLayout->addWidget(m_alpcStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_alpcToolbarLayout);
     layout->addLayout(m_alpcToolbarLayout);
@@ -530,7 +539,15 @@ void KernelDockIpcTab::refreshAlpcQuery()
     // pid：本次查询的目标 PID，在发起请求时从选择器冻结；选中候选、纯数字或唯一同名进程都能解析，
     // 解析不出时为 0，沿用下面“只查全局摘要”的原提示路径。
     const std::uint32_t pid = m_alpcProcessSelector != nullptr ? m_alpcProcessSelector->resolvedSinglePid() : 0U;
-    const QString handleText = m_alpcHandleEdit != nullptr ? m_alpcHandleEdit->text().trimmed() : QString();
+    // 句柄下拉跟随本次冻结的 PID：输入的进程名要等候选载入后才能解析成 PID，这时不会再有文字变化通知，
+    // 在这里补一次；PID 未变化时不做任何事。
+    if (m_alpcHandlePicker != nullptr)
+    {
+        m_alpcHandlePicker->setTargetProcess(pid);
+    }
+    // handleText：本次查询的句柄文字，同样在发起请求时冻结；选中句柄行时为该行的十六进制句柄值，
+    // 手动输入时为输入原文，之后仍按原规则解析。
+    const QString handleText = m_alpcHandlePicker != nullptr ? m_alpcHandlePicker->handleText() : QString();
     bool ok = false;
     const std::uint64_t handleValue = handleText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)
         ? handleText.mid(2).toULongLong(&ok, 16)
@@ -613,6 +630,8 @@ void KernelDockIpcTab::refreshAlpcQuery()
                         guardThis->m_alpcStatusLabel->setStyleSheet(
                             statusLabelStyle(KswordTheme::WarningHex()));
                     }
+                    // 跨页预填时恰逢本次查询在进行：结果已提交，按预填的新输入再查一次。
+                    guardThis->runQueuedAlpcRequery();
                 }))
             {
                 return;
@@ -628,6 +647,8 @@ void KernelDockIpcTab::refreshAlpcQuery()
                 guardThis->m_alpcStatusLabel->setText(kernelText("kernel.ipc.status.global_refreshed", QStringLiteral("状态：已刷新 R0 IPC summary；ALPC 详情等待 PID/Handle")));
                 guardThis->m_alpcStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::WarningHex()));
             }
+            // 跨页预填时恰逢本次查询在进行：结果已提交，按预填的新输入再查一次。
+            guardThis->runQueuedAlpcRequery();
         }, Qt::QueuedConnection);
     }).detach();
 }
@@ -807,8 +828,9 @@ void KernelDockIpcTab::applyAlpcQueryResult()
         setDiagnosticItem(AlpcColumn::SequenceNo, QStringLiteral("-"));
         setDiagnosticItem(AlpcColumn::ObjectAddress, QStringLiteral("0x0000000000000000"));
         setDiagnosticItem(AlpcColumn::PortContext, QStringLiteral("0x0000000000000000"));
+        // 未请求时提示新的输入方式：先选进程，再从句柄下拉里选端口；手动输入仍然可用。
         setDiagnosticItem(AlpcColumn::PortName, skippedByInput
-            ? kernelText("kernel.ipc.alpc.diagnostic.handle_hint", QStringLiteral("请输入 PID + 十六进制 ALPC 句柄"))
+            ? ks::i18n::sourceText(QStringLiteral("选择进程后从句柄下拉里选 ALPC 端口，也可以直接输入十六进制句柄值"))
             : kernelText("kernel.ipc.alpc.placeholder.unavailable", QStringLiteral("<不可用>")));
         setDiagnosticItem(AlpcColumn::Status, readableAlpcMessage);
         m_alpcTable->setSortingEnabled(true);

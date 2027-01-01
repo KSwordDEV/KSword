@@ -1,4 +1,7 @@
 #include "NetworkDock.InternalCommon.h"
+#include "NetworkQosPage.h"
+#include "../Internationalization/LanguageManager.h"
+#include "../UI/ThemedMessageBox.h"
 
 using namespace network_dock_detail;
 void NetworkDock::applyOrUpdateRateLimitRule()
@@ -172,6 +175,56 @@ void NetworkDock::appendRateLimitActionLogLine(const QString& logLine)
 
     const QString timePrefix = QDateTime::currentDateTime().toString("HH:mm:ss.zzz");
     m_rateLimitLogOutput->appendPlainText(QStringLiteral("[%1] %2").arg(timePrefix, logLine));
+}
+
+bool NetworkDock::openQosDraftForProgram(const QString& imagePath)
+{
+    // qosEvent：本次“为此程序限速”切页预填的日志事件，整个过程共用一个。
+    kLogEvent qosEvent;
+    // 进程详情里嵌入的网络页没有 QoS 页；路径为空时也没有可预填的内容。
+    if (m_constructScope != ConstructScope::Full || imagePath.trimmed().isEmpty())
+    {
+        return false;
+    }
+
+    // 1) 切到 QoS 管理页；冷页会在这里先完成创建，返回页面外壳。
+    QWidget* const qosShell = activateNavigationDescriptor(QStringLiteral("qos"));
+    // qosPage：外壳里唯一的 QoS 页实例（页面类没有 Q_OBJECT，用 dynamic_cast 识别）。
+    NetworkQosPage* qosPage = nullptr;
+    if (qosShell != nullptr)
+    {
+        for (QObject* const child : qosShell->children())
+        {
+            qosPage = dynamic_cast<NetworkQosPage*>(child);
+            if (qosPage != nullptr)
+            {
+                break;
+            }
+        }
+    }
+    if (qosPage == nullptr)
+    {
+        warn << qosEvent
+            << "[NetworkDock] QoS 管理页无法打开，未填入程序路径, path="
+            << imagePath
+            << eol;
+        ks::ui::OpenThemedTextMessage(
+            this,
+            QMessageBox::Warning,
+            ks::i18n::sourceText(QStringLiteral("为此程序限速")),
+            ks::i18n::sourceText(QStringLiteral("QoS 管理页没有打开，程序路径未填入。切到“QoS 管理”页后再试一次。")));
+        return false;
+    }
+
+    // 2) 只把程序路径填进新建草稿；策略由用户在 QoS 页填好上限并点击“保存策略”后才写入系统。
+    const bool filled = qosPage->prefillApplicationDraft(imagePath);
+    info << qosEvent
+        << "[NetworkDock] 为程序预填 QoS 限速草稿, path="
+        << imagePath
+        << ", filled="
+        << (filled ? "true" : "false")
+        << eol;
+    return filled;
 }
 
 

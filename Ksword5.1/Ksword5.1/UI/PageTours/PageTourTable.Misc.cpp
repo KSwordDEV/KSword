@@ -32,9 +32,9 @@ namespace ks::ui::page_tours
             {"misc", "misc.location", 1, "ks_virtual_location_input", "填写坐标", "先选坐标系，再填经纬度，也可以直接选预设地点。"},
             {"misc", "misc.location", 1, "ks_virtual_location_apply", "应用虚拟定位", "把坐标写入系统设置，可用“清除虚拟定位”还原。"},
             {"misc", "misc.location", 1, "ks_virtual_location_status", "当前状态", "显示正在生效的位置和读到的原始值。"},
-            // ---- 杂项 › 蓝屏诊断（未安装时只显示说明页与“打开设置”，安装后显示控制页） ----
+            // ---- 杂项 › 蓝屏诊断（未安装时显示说明页与安装按钮，安装后显示控制页） ----
             {"misc", "misc.bugcheck", 1, "", "蓝屏诊断", "记录蓝屏前的现场，帮助查找原因"},
-            {"misc", "misc.bugcheck", 1, "ks_misc_bugcheck_open_settings", "先安装功能", "此页要先在设置的“功能”页安装，点这里打开设置。"},
+            {"misc", "misc.bugcheck", 1, "ks_misc_bugcheck_install", "先安装功能", "此页要先安装：点“本次安装”立即可用，或开启驱动启动时自动安装。"},
             {"misc", "misc.bugcheck", 1, "ks_bugcheck_control", "暂停设置", "设置蓝屏前暂停的秒数，勾选风险确认后才能开启。"},
             {"misc", "misc.bugcheck", 1, "ks_bugcheck_enable", "拦截开关", "开启后蓝屏前会先暂停，时间设得太长电脑会一直卡住。"},
             // ---- 杂项 › Shell 关联管理 › IE右键菜单 ----

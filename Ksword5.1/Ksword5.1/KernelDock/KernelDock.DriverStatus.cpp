@@ -9,6 +9,7 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/CodeEditorWidget.h"
 #include "../ksword/profile/ProfileJsonLoader.h"
 #include "KernelScanProgress.h"             // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
@@ -1082,7 +1083,34 @@ namespace
             formatHex64(entry.requiredDynDataMask).contains(filter, Qt::CaseInsensitive);
     }
 
-    bool queryDriverStatusSnapshot(KernelDriverStatusSummary& summaryOut, std::vector<KernelDriverCapabilityEntry>& rowsOut)
+    // DriverDeviceOpenState：
+    // - 作用：记录能力查询“能否打开驱动设备”的两项关键字段，随查询结果从工作线程带回界面线程；
+    // - 用途：界面线程据此决定状态栏文字与“加载驱动”入口的显隐。
+    struct DriverDeviceOpenState
+    {
+        bool deviceOpenFailed = false; // deviceOpenFailed：能力查询是否连驱动设备都打不开。
+        unsigned long win32Error = 0;  // win32Error：能力查询的 Win32 错误码（打开失败时即打开错误）。
+    };
+
+    // describeDriverStatusIo：
+    // - 输入 io：一次驱动查询的统一结果；
+    // - 处理：打不开驱动设备时返回统一的用户说明（驱动没有运行 / 没有权限等），
+    //         其它情况沿用 friendlyDriverStatusIoMessage 的中文诊断；
+    // - 返回：摘要表与详情报告里“R3 IO”一类字段可直接展示的文本。
+    QString describeDriverStatusIo(const ksword::ark::IoResult& io)
+    {
+        const QString driverIssueText = ks::ui::DriverAccessIssueText(io);
+        return driverIssueText.isEmpty() ? friendlyDriverStatusIoMessage(io.message) : driverIssueText;
+    }
+
+    // queryDriverStatusSnapshot：
+    // - 输入：summaryOut / rowsOut 为输出容器；openStateOut 接收“能否打开驱动设备”的两项字段；
+    // - 处理：在工作线程依次读取能力矩阵、DynData 状态与字段，整理成摘要与能力行；
+    // - 返回：能力查询与协议均正常时为 true。
+    bool queryDriverStatusSnapshot(
+        KernelDriverStatusSummary& summaryOut,
+        std::vector<KernelDriverCapabilityEntry>& rowsOut,
+        DriverDeviceOpenState& openStateOut)
     {
         ksword::ark::DriverClient client;
         const ksword::ark::DriverCapabilitiesQueryResult queryResult = client.queryDriverCapabilities();
@@ -1091,14 +1119,17 @@ namespace
 
         summaryOut = KernelDriverStatusSummary{};
         rowsOut.clear();
+        openStateOut.deviceOpenFailed = queryResult.io.deviceOpenFailed;
+        openStateOut.win32Error = queryResult.io.win32Error;
         summaryOut.queryOk = queryResult.io.ok;
         summaryOut.driverLoaded = queryResult.io.ok || queryResult.io.win32Error != ERROR_FILE_NOT_FOUND;
-        summaryOut.ioMessageText = friendlyDriverStatusIoMessage(queryResult.io.message);
+        // 驱动没有运行时三条 R3 IO 说明不再显示“驱动通信失败或版本不支持”，改为统一的用户说明。
+        summaryOut.ioMessageText = describeDriverStatusIo(queryResult.io);
 
         summaryOut.dynDataStatusQueryOk = statusResult.io.ok;
         summaryOut.dynDataFieldsQueryOk = fieldsResult.io.ok;
-        summaryOut.dynDataStatusIoMessageText = friendlyDriverStatusIoMessage(statusResult.io.message);
-        summaryOut.dynDataFieldsIoMessageText = friendlyDriverStatusIoMessage(fieldsResult.io.message);
+        summaryOut.dynDataStatusIoMessageText = describeDriverStatusIo(statusResult.io);
+        summaryOut.dynDataFieldsIoMessageText = describeDriverStatusIo(fieldsResult.io);
 
         if (queryResult.io.ok)
         {
@@ -1291,6 +1322,16 @@ void KernelDock::initializeDriverStatusTab()
     m_driverStatusToolLayout->addWidget(m_copyDriverStatusReportButton, 0);
     m_driverStatusToolLayout->addWidget(m_driverStatusFilterEdit, 1);
     m_driverStatusToolLayout->addWidget(m_driverStatusLabel, 0);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口，驱动启动后自动刷新本页；
+    // 不新增 KernelDock 成员，结果回到界面线程时用 DriverStartButton::findIn 在本页名下取回。
+    const QPointer<KernelDock> driverStartGuard(this);
+    auto* driverStartButton = new ks::ui::DriverStartButton(m_driverStatusPage, [driverStartGuard]() {
+        if (driverStartGuard != nullptr)
+        {
+            driverStartGuard->refreshDriverStatusAsync();
+        }
+    });
+    m_driverStatusToolLayout->addWidget(driverStartButton, 0);
     ks::ui::NormalizeToolbarRow(m_driverStatusToolLayout);
     m_driverStatusLayout->addLayout(m_driverStatusToolLayout);
 
@@ -1404,9 +1445,11 @@ void KernelDock::refreshDriverStatusAsync()
     std::thread([guardThis, driverStatusProgressGeneration]() {
         KernelDriverStatusSummary summary;
         std::vector<KernelDriverCapabilityEntry> rows;
-        const bool success = queryDriverStatusSnapshot(summary, rows);
+        // openState：能力查询能否打开驱动设备，决定界面线程的状态文字与“加载驱动”入口。
+        DriverDeviceOpenState openState;
+        const bool success = queryDriverStatusSnapshot(summary, rows, openState);
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, driverStatusProgressGeneration, summary = std::move(summary), rows = std::move(rows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, openState, driverStatusProgressGeneration, summary = std::move(summary), rows = std::move(rows)]() mutable {
             // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
             if (guardThis != nullptr)
             {
@@ -1418,7 +1461,7 @@ void KernelDock::refreshDriverStatusAsync()
                 std::make_shared<KernelDriverStatusSummary>(std::move(summary));
             const auto deferredRows =
                 std::make_shared<std::vector<KernelDriverCapabilityEntry>>(std::move(rows));
-            auto commitResult = [guardThis, success, deferredSummary, deferredRows]() mutable
+            auto commitResult = [guardThis, success, openState, deferredSummary, deferredRows]() mutable
             {
             KernelDriverStatusSummary& summary = *deferredSummary;
             std::vector<KernelDriverCapabilityEntry>& rows = *deferredRows;
@@ -1431,12 +1474,23 @@ void KernelDock::refreshDriverStatusAsync()
             // rebuildDriverCapabilityTable presents the same summary with the final
             // filtered count; do not build and immediately discard it once here too.
             guardThis->rebuildDriverCapabilityTable(guardThis->m_driverStatusFilterEdit->text().trimmed());
+            // 驱动没有运行时显示“加载驱动”入口，其它结果（含成功）隐藏。
+            if (ks::ui::DriverStartButton* const driverStartButton =
+                ks::ui::DriverStartButton::findIn(guardThis->m_driverStatusPage))
+            {
+                driverStartButton->showForState(openState.deviceOpenFailed, openState.win32Error);
+            }
 
             if (!success)
             {
-                guardThis->m_driverStatusLabel->setText(buildDriverStatusLabelText(
-                    guardThis->m_driverStatusSummary,
-                    guardThis->m_driverCapabilityRows.size()));
+                // driverIssueText：打不开驱动设备时的用户说明；空串表示失败与打开设备无关，沿用原有摘要文字。
+                const QString driverIssueText =
+                    ks::ui::DriverAccessIssueStatusText(openState.deviceOpenFailed, openState.win32Error);
+                guardThis->m_driverStatusLabel->setText(!driverIssueText.isEmpty()
+                    ? driverIssueText
+                    : buildDriverStatusLabelText(
+                        guardThis->m_driverStatusSummary,
+                        guardThis->m_driverCapabilityRows.size()));
                 guardThis->m_driverStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::ErrorHex()));
                 guardThis->m_driverCapabilityDetailEditor->setDocument(buildDriverStatusReport(guardThis->m_driverStatusSummary, guardThis->m_driverCapabilityRows));
                 return;

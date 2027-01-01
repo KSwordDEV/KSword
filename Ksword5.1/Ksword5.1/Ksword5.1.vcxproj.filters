@@ -1115,6 +1115,17 @@
     <ClCompile Include="BehaviorAnalysis\WatchSiteSelector.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\ProcessModulePickerDialog.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Etw.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Screens.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportModel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportRowFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportIoc.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportFileFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportCollector.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportJson.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtml.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSections.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportEntry.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportExport.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1499,6 +1510,8 @@
     <ClCompile Include="MinidumpDock\MinidumpParser.Streams.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MinidumpDock\KswordMemoryDumpParser.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="MinidumpDock\MinidumpNavigation.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ProcessDock\ProcessDetailWindow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3250,6 +3263,7 @@
     <QtMoc Include="MiscDock\MiscDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="MiscDock\BugcheckDiagnosticsPlaceholder.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -3258,6 +3272,7 @@
     </ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="BehaviorAnalysis\RuleConditionEditor.h"><Filter>Header Files</Filter></QtMoc>
+    <QtMoc Include="BehaviorAnalysis\BehaviorReportExport.h"><Filter>Header Files</Filter></QtMoc>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\DataWriteWatchPage.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\CaptureExecutionSnapshot.h"><Filter>Header Files</Filter></ClInclude>
@@ -3435,6 +3450,16 @@
     <ClInclude Include="BehaviorAnalysis\DataWriteWatchActions.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\WatchSiteSelector.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineRowVisitorScope.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportModel.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportRowFacts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportIoc.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportFileFacts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportCollector.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportJson.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportHtml.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportHtmlParts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportEntry.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h">
       <Filter>Header Files</Filter>
@@ -3760,6 +3785,9 @@
     <QtMoc Include="SettingsDock\SettingsDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="SettingsDock\SettingsWindowFrame.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="SettingsDock\BugcheckDiagnosticsActions.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="SettingsDock\TaskmgrReplacementStatus.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="ServerDock\ServiceDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -3934,6 +3962,8 @@
     <ClInclude Include="MinidumpDock\DumpCancellation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="MinidumpDock\KswordMemoryDumpParser.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="MinidumpDock\MinidumpNavigation.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\memory_workbench\MemoryTargetSession.h">
       <Filter>Header Files\MemoryWorkbench\Shared</Filter>
     </ClInclude>
@@ -5347,6 +5377,8 @@
     <QtMoc Include="UI\VerdictGuidanceStrip.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="UI\DriverUnavailableNotice.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\ResultViewStateOverlay.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp">
@@ -5373,6 +5405,7 @@
     <ClCompile Include="RegistryDock\RegistryOptimizationTransactions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="RegistryDock\RegistryValueListState.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="PluginHost.Archive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5609,9 +5642,12 @@
     <ClInclude Include="FileDock\FileMetadataEditorForms.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FileDock\FileAnalysisResultWindow.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="NetworkDock\HttpsRootTrustRow.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NetworkDock\NetworkQosProgramTarget.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\VerdictTableSupport.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5633,6 +5669,8 @@
     <ClInclude Include="KernelDock\KernelCallbackVerdict.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="KernelDock\KernelAlpcQueryRequest.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="KernelDock\KernelAlpcHandlePicker.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MemoryDock\MemoryEvidenceVerdict.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5645,6 +5683,7 @@
     <ClInclude Include="ProcessDock\ProcessDockVerdictPages.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ProcessDock\ProcessScannerEntry.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\DetailCardPane.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5657,6 +5696,7 @@
     <ClInclude Include="UI\CollectionSummaryOverlay.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\FeatureRiskTabMarker.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\CollectionSummaryOverlayIcon.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5866,6 +5906,7 @@
     <ClCompile Include="MiscDock\ApplicationControlPageProgress.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MiscDock\BugcheckDiagnosticsPlaceholder.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="DriverDock\DriverDock.OperatePage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5893,6 +5934,9 @@
     <ClCompile Include="SettingsDock\TaskmgrHijackFeedback.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="SettingsDock\SettingsWindowFrame.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="SettingsDock\BugcheckDiagnosticsActions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="SettingsDock\TaskmgrReplacementStatus.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\ProgressStripSlot.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5923,6 +5967,7 @@
     <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="StartupDock\StartupDock.SelectionActions.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\FeatureNavigatorPersistence.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6038,12 +6083,16 @@
     <ClCompile Include="FileDock\FileMetadataEditorForms.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="FileDock\FileAnalysisResultWindow.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="NetworkDock\HttpsRootTrustRow.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NetworkDock\NetworkQosProgramTarget.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NetworkDock\NetworkQosPage.Prefill.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\VerdictTableSupport.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6087,6 +6136,9 @@
     <ClCompile Include="KernelDock\KernelPatchHookAuditTab.Verdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="KernelDock\KernelAlpcQueryRequest.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="KernelDock\KernelAlpcHandlePicker.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="KernelDock\KernelDockIpcTab.AlpcJump.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="MemoryDock\MemoryEvidenceVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6099,6 +6151,7 @@
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessScannerEntry.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\DetailCardPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6120,6 +6173,9 @@
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\DriverUnavailableNotice.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\ResultViewStateOverlay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\FeatureRiskTabMarker.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\CollectionSummaryOverlayIcon.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

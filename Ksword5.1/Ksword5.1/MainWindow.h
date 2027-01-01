@@ -249,6 +249,19 @@ public slots:
     // - 返回：无；找不到 Dock 时不做任何事。
     void navigateToPageTarget(const QString& dockKey, const QString& pageId, const QString& filterId);
 
+    // requestR0DriverStartFromPage 作用：
+    // - 页面状态区“加载驱动”按钮的入口，与首页“加载驱动”走同一条驱动启用流程；
+    // - 调用方式：ks::ui::RequestDriverStart 沿页面父链找到主窗口后调用（界面线程）；
+    // - 入参：无；返回：无。启动结论由流程内的提示与 r0DriverServiceStarted 信号给出。
+    void requestR0DriverStartFromPage();
+
+    // showOnlineScanSettings 作用：
+    // - 打开设置窗口并切到“在线扫描”页；设置窗口已打开时只切页并提到前面；
+    // - 调用方式：在线扫描“API Key 未配置”提示里的“打开设置”按钮，
+    //   用 QMetaObject::invokeMethod(mainWindow, "showOnlineScanSettings") 按名字调用（界面线程）；
+    // - 入参：无；返回：无。名字和签名被按字符串引用，不要改动。
+    void showOnlineScanSettings();
+
 signals:
     // r0DriverServiceStarted：R0 服务确认启动后通知等待中的功能重试其只读查询。
     void r0DriverServiceStarted();
@@ -514,7 +527,8 @@ private:
     // showSettingsPanelFromMenu：
     // - 作用：从顶部菜单栏打开设置内容，替代主 Dock Tab 中的“设置”页签。
     // - showLanguageTab=true 时直接定位到语言设置页。
-    void showSettingsPanelFromMenu(bool showLanguageTab = false);
+    // - initialPageId 非空时切到对应页（取值为各页 ks_page_tour_id，如 online_scan）；找不到时保持默认页。
+    void showSettingsPanelFromMenu(bool showLanguageTab = false, const QString& initialPageId = QString());
     void setMcpServiceEnabled(bool enabled); // 本次启停，不改自动启动偏好或网络配置。
     // 让已创建的桥开始监听并同步设置页状态；失败时释放桥。mcpEvent 为本次启用的调用链事件（kLogEvent）。
     void startMcpBridgeListening(const ks::log::TraceEvent& mcpEvent);

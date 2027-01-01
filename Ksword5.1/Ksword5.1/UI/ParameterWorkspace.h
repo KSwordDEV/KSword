@@ -53,6 +53,12 @@ namespace ks::ui
         void setResultsReady(bool ready);
         // resultsReady：返回结果内容当前是否可见（未启用空态时恒为 true）。
         bool resultsReady() const;
+        // setResultPanelVisible：整块显示或隐藏结果面板。
+        // 用途：结果区只放少量状态（例如开始监控页的状态摘要和启动进度）时，
+        //       没有内容就隐藏，参数区占满高度，避免参数被压缩到一小截滚动区里。
+        // 调用方式：构造期 setResultPanelVisible(false)；状态出现或清空时再调用。
+        // 入参 visible：true 显示（上下排列时结果区按内容自然高度，其余给参数区），false 隐藏。
+        void setResultPanelVisible(bool visible);
     protected:
         void resizeEvent(QResizeEvent* event) override;
     private:

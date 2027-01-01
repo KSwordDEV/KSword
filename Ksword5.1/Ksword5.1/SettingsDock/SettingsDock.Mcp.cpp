@@ -76,6 +76,23 @@ namespace
         return label;
     }
 
+    // McpKswordExecutablePath 作用：返回当前主程序的完整路径（正斜杠形式），写进客户端配置的 --ksword-exe。
+    QString McpKswordExecutablePath()
+    {
+        return QDir::fromNativeSeparators(QCoreApplication::applicationFilePath());
+    }
+
+    // McpLocatesInstanceByPath 作用：判断客户端配置能否按程序路径寻找正在运行的 KSword。
+    // sidecar 的 --ksword-exe 只接受文件名为 Ksword5.1.exe 的完整路径，并在每次调用时重新寻找实例，
+    // 程序重启后配置仍有效；程序文件被改名时只能退回写入当前 PID（--pid），重启后需重新复制。
+    // 返回：true 表示使用 --ksword-exe；false 表示使用 --pid。
+    bool McpLocatesInstanceByPath()
+    {
+        // 文件名写成小写：比较不区分大小写（sidecar 同样按 casefold 比较）。
+        return QFileInfo(McpKswordExecutablePath()).fileName()
+            .compare(QStringLiteral("ksword5.1.exe"), Qt::CaseInsensitive) == 0;
+    }
+
     // 创建标准 SVG 图标动作；明确实底与语义角色，提示绑定同时用于可访问名称。
     QPushButton* McpIconButton(QWidget* parent, const QString& name, const QString& icon,
         const QString& key, const QString& hint, ks::ui::FlatButtonTone tone)
@@ -122,8 +139,9 @@ void SettingsDock::initializeMcpTab()
     auto* service = new QGroupBox(m_mcpTab); // 当前服务与下次启动偏好。
     language.bindText(service, QStringLiteral("settings.mcp.service"), QStringLiteral("本地 MCP 服务"));
     auto* serviceLayout = new QVBoxLayout(service);
+    // 服务说明同时写明：“本次会话”的启停点了就执行，底部“应用 / 取消”管不到；只有“随程序启动”要点“应用”。
     serviceLayout->addWidget(McpHint(service, QStringLiteral("settings.mcp.service_hint"),
-        QStringLiteral("允许 MCP 客户端读取界面并触发操作。启停立即影响本次会话；自动启动选项点击“应用”后保存。")));
+        QStringLiteral("允许 MCP 客户端读取界面并触发操作。“本次会话”的启用和停止点击后立即执行，不受底部“应用 / 取消”影响；“随程序启动”点击“应用”后保存。")));
     auto* serviceForm = ks::settings::ui::Form(serviceLayout, 128); // 自然高度状态行。
     m_mcpStatusLabel = new QLabel(service);
     m_mcpStatusLabel->setObjectName(QStringLiteral("mcp_service_status"));
@@ -169,8 +187,23 @@ void SettingsDock::initializeMcpTab()
     auto* client = new QGroupBox(m_mcpTab); // 路径只用于客户端配置预览。
     language.bindText(client, QStringLiteral("settings.mcp.client"), QStringLiteral("客户端配置"));
     auto* clientLayout = new QVBoxLayout(client);
-    clientLayout->addWidget(McpHint(client, QStringLiteral("settings.mcp.client_hint"),
-        QStringLiteral("使用已安装 MCP 依赖的 Python。配置包含当前 PID，程序重启后需重新复制。")));
+    // 客户端说明随配置方式变化：按程序路径寻找实例时重启后不用重新复制；程序被改名只能写 PID 时如实说明需要重新复制。
+    if (McpLocatesInstanceByPath())
+    {
+        clientLayout->addWidget(McpHint(client, QStringLiteral("settings.mcp.client_hint"),
+            QStringLiteral("使用已安装 MCP 依赖的 Python。配置按程序路径连接正在运行的 KSword，程序重启后不用重新复制。")));
+    }
+    else
+    {
+        // pidHint：改名后的回退说明，沿用原有说明文字。
+        auto* pidHint = new QLabel(
+            ks::i18n::sourceText(QStringLiteral("使用已安装 MCP 依赖的 Python。配置包含当前 PID，程序重启后需重新复制。")),
+            client);
+        pidHint->setWordWrap(true);
+        pidHint->setProperty("ksword_settings_hint", true);
+        pidHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        clientLayout->addWidget(pidHint);
+    }
     auto* clientForm = ks::settings::ui::Form(clientLayout, 112); // 路径输入统一标签与行高。
     m_mcpPythonCommandEdit = new QLineEdit(client);
     m_mcpPythonCommandEdit->setObjectName(QStringLiteral("mcp_python_command"));
@@ -535,7 +568,7 @@ void SettingsDock::requestMcpPathValidation(const bool forceRefresh)
     ks::ui::ApplyStatusRole(m_mcpConfigHintLabel, ks::ui::StatusRole::Idle);
 }
 
-// 配置唯一文档来自当前输入和当前 PID；JSON 转义同时用于 TOML 基础字符串。
+// 配置唯一文档来自当前输入和当前程序路径（程序改名时为当前 PID）；JSON 转义同时用于 TOML 基础字符串。
 void SettingsDock::refreshMcpClientConfiguration()
 {
     if (!m_mcpConfigPreview)
@@ -548,8 +581,19 @@ void SettingsDock::refreshMcpClientConfiguration()
     const QString path = m_mcpSidecarPathEdit->text().trimmed(); // 用户明确输入的脚本位置。
     const QString script = path.isEmpty() ? QString() // 相对路径也按当前位置生成绝对路径。
         : QDir::fromNativeSeparators(QDir::current().absoluteFilePath(path));
-    QJsonArray args{script, QStringLiteral("--pid"),
-        QString::number(QCoreApplication::applicationPid())}; // 本次 GUI 的真实进程身份。
+    // 按程序路径寻找实例：sidecar 每次调用重新寻找同一路径、同用户同会话且已开启 MCP 的 KSword，
+    // 程序重启后配置仍有效；程序被改名时退回写入本次 GUI 的真实进程身份（PID）。
+    QJsonArray args{script};
+    if (McpLocatesInstanceByPath())
+    {
+        args.append(QStringLiteral("--ksword-exe"));
+        args.append(McpKswordExecutablePath());
+    }
+    else
+    {
+        args.append(QStringLiteral("--pid"));
+        args.append(QString::number(QCoreApplication::applicationPid()));
+    }
     // 发行目录提供原生 CLI 时，JSON/TOML 的同一参数文档同时启用 CLI/IOCTL 工具。
     if (!paths.cli.isEmpty())
     {
@@ -586,9 +630,17 @@ void SettingsDock::refreshMcpClientConfiguration()
     const bool usable = !command.isEmpty() && paths.scriptAvailable
         && paths.validatedScript == script; // 不声称已安装 Python 依赖。
     m_mcpCopyButton->setEnabled(usable);
-    m_mcpConfigHintLabel->setText(ks::i18n::sourceText(usable
+    // hintText：可复制时说明连接边界；按程序路径寻找实例时补一句多实例的限制（sidecar 此时会拒绝自动选择）。
+    QString hintText = ks::i18n::sourceText(usable
         ? QStringLiteral("仅限本机、同用户与同会话；默认匹配权限，UAC 启动仅授权本次客户端。路径点击“应用”后保存；主程序不会自动安装依赖。")
-        : QStringLiteral("请填写 Python 命令并选择存在的 sidecar 脚本，再复制配置。")));
+        : QStringLiteral("请填写 Python 命令并选择存在的 sidecar 脚本，再复制配置。"));
+    if (usable && McpLocatesInstanceByPath())
+    {
+        hintText += QLatin1Char('\n');
+        hintText += ks::i18n::sourceText(
+            QStringLiteral("同一程序有多个实例同时开启 MCP 时，客户端无法自动选择，请只在一个实例中开启。"));
+    }
+    m_mcpConfigHintLabel->setText(hintText);
     ks::ui::ApplyStatusRole(m_mcpConfigHintLabel,
         usable ? ks::ui::StatusRole::Idle : ks::ui::StatusRole::Warning);
 }

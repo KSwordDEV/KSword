@@ -159,6 +159,7 @@ namespace ks::behavior_analysis
             if (page)
             {
                 page->updateNativeWatchToolbar();
+                page->applyScreen(); // 断点调试开始或结束会改变非运行屏是否保留“调试工具条”入口。
             }
         };
         ks::ui::NormalizeToolbarLayout(actions);
@@ -301,6 +302,7 @@ namespace ks::behavior_analysis
             if (page)
             {
                 page->updateProcessGroupToolbar();
+                page->applyScreen(); // 进程集合可用与否会改变非运行屏是否保留“调试工具条”入口。
             }
         };
         ks::ui::NormalizeToolbarLayout(actions);

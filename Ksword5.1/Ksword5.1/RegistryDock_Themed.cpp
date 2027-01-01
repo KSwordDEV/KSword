@@ -11,6 +11,7 @@
 #include "UI/UI_All.h"
 #include "UI/ThemeBinding.h"
 #include "UI/PrimaryPageStyle.h"
+#include "UI/ThemeAccentIcon.h" // ks::ui::MakeThemeAccentIcon：搜索结果右键删除项按共享 Danger 语义色绘制图标
 #include <QScrollArea>
 #include <QTabBar>
 #include <QCompleter>
@@ -703,10 +704,21 @@ void RegistryDock::initializeConnections()
     connect(m_searchEdit, &QLineEdit::returnPressed, this, [this]() { startSearchAsync(); });
     connect(m_searchFlushTimer, &QTimer::timeout, this, [this]() { flushPendingSearchRows(); });
 
-    connect(m_searchResultTable, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+    // locateSearchResultInTree：搜索结果“在树中定位”的唯一实现，双击行与右键菜单第一项都调用它。
+    // - 调用方式：locateSearchResultInTree(搜索结果行第 0 列的键路径)；
+    // - 入参 keyPath：搜索结果行记录的注册表键路径（值命中时为值所在的键）；
+    // - 处理：在键树中逐级定位该键并记入导航历史，再把右侧切到值列表；
+    // - 返回：无。
+    const auto locateSearchResultInTree = [this](const QString& keyPath) {
+        navigateToPath(keyPath, true);
+        m_rightTabWidget->setCurrentWidget(m_valueTable);
+    };
+
+    connect(m_searchResultTable, &QTableWidget::customContextMenuRequested, this, [this, locateSearchResultInTree](const QPoint& pos) {
         // 搜索结果菜单：
         // - 输入：用户在搜索结果表中的右键位置；
-        // - 处理：同步当前行，支持复制；值命中还可按行保存的原始目标删除值。
+        // - 处理：同步当前行；第一项“在树中定位”，中间“复制当前行”，
+        //   分隔线后是两个删除（值命中可按行保存的原始目标删除值，键命中可删除键）。
         // - 返回：无；删除走既有 R0 优先 / R3 回退路径。
         const QModelIndex hit = m_searchResultTable->indexAt(pos);
         if (hit.isValid()) m_searchResultTable->setCurrentCell(hit.row(), hit.column());
@@ -733,17 +745,35 @@ void RegistryDock::initializeConnections()
         const QPointer<RegistryDock> guarded(this);
         QMenu menu(this);
         menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+
+        // 第一组：定位与复制。
+        // locateAction：跳到该行对应的键，与双击行走同一个 locateSearchResultInTree。
+        QAction* locateAction = menu.addAction(QIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在树中定位"));
+        locateAction->setEnabled(pathItem != nullptr && !targetPath.isEmpty());
         QAction* copyRowAction = menu.addAction(QIcon(":/Icon/process_copy_row.svg"), QStringLiteral("复制当前行"));
         // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
         ks::ui::SetTableContextActionRole(copyRowAction, ks::ui::TableContextActionRole::CopyRows);
         copyRowAction->setEnabled(row >= 0);
-        QAction* deleteValueAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), QStringLiteral("删除该值"));
+
+        // 第二组：删除，放在分隔线后面，与定位/复制分开，避免误点。
+        // deleteDangerIcon：两个删除项共用的危险语义图标，按共享 ErrorColor 绘制，不手写颜色。
+        const QIcon deleteDangerIcon = ks::ui::MakeThemeAccentIcon(
+            QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
+            KswordTheme::ErrorColor());
+        menu.addSeparator();
+        QAction* deleteValueAction = menu.addAction(deleteDangerIcon, QStringLiteral("删除该值"));
         deleteValueAction->setEnabled(isValueResult && valueNameItem != nullptr);
-        QAction* deleteKeyAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), QStringLiteral("删除该键（含子项）"));
+        QAction* deleteKeyAction = menu.addAction(deleteDangerIcon, QStringLiteral("删除该键（含子项）"));
         deleteKeyAction->setEnabled(isKeyResult);
 
         const QAction* action = menu.exec(m_searchResultTable->viewport()->mapToGlobal(pos));
         if (!guarded) return;
+        if (action == locateAction)
+        {
+            // 使用弹菜单前冻结的键路径，不在菜单返回后再读当前行。
+            locateSearchResultInTree(targetPath);
+            return;
+        }
         if (action == deleteKeyAction && isKeyResult)
         {
             deleteSearchResultKey(targetPath, &context);
@@ -761,12 +791,12 @@ void RegistryDock::initializeConnections()
     });
 
     ks::ui::InstallKeyboardItemActivation(m_searchResultTable);
-    connect(m_searchResultTable, &QTableWidget::itemDoubleClicked, this, [this](QTableWidgetItem* item) {
+    connect(m_searchResultTable, &QTableWidget::itemDoubleClicked, this, [this, locateSearchResultInTree](QTableWidgetItem* item) {
+        // 双击搜索结果行：取该行第 0 列的键路径，交给与右键“在树中定位”相同的函数。
         if (item == nullptr) return;
         QTableWidgetItem* pathItem = m_searchResultTable->item(item->row(), 0);
         if (pathItem == nullptr) return;
-        navigateToPath(pathItem->text(), true);
-        m_rightTabWidget->setCurrentWidget(m_valueTable);
+        locateSearchResultInTree(pathItem->text());
     });
 }
 
@@ -1323,6 +1353,8 @@ void RegistryDock::refreshValueTable()
     m_editorReady = false;
     m_valueEditor->hide();
     { QSignalBlocker blocked(m_valueTable); m_valueTable->setRowCount(0); }
+    // 重新读取期间不保留上一次的失败 / 空态说明，避免把旧结论当成这次的结果。
+    clearValueListState();
     updateStatusBar(QStringLiteral("正在读取值列表…"));
     // 值列表读取进度行：与文档操作共用编辑页命令行下方的进度行（槽位同 RegistryDock.Documents.cpp），
     // 只在进度行空闲或属于值列表读取时显示，不打断正在进行的备份、导出或导入；读取为单次枚举，不提供取消。
@@ -1344,13 +1376,19 @@ void RegistryDock::refreshValueTable()
     QThreadPool::globalInstance()->start([guarded, dispatcher, path, context, selectedName, generation, valueStripGuard, valueRun]() {
         auto listing = std::make_shared<RegistryKeyListing>();
         QString error;
-        const bool ok = RegistryWorkbenchAccess::enumerate(path, context, listing.get(), &error, false);
-        dispatcher->post([guarded, listing, path, context, selectedName, generation, error, ok, valueStripGuard, valueRun]() {
+        RegistryAccessFailure failure; // failure：读取失败时的结构化错误码，供值列表失败态翻译原因。
+        const bool ok = RegistryWorkbenchAccess::enumerate(path, context, listing.get(), &error, false, &failure);
+        dispatcher->post([guarded, listing, path, context, selectedName, generation, error, failure, ok, valueStripGuard, valueRun]() {
             // 枚举已结束：收起本轮进度行（新的读取或文档操作已接管、进度行已销毁时不受影响）。
             ks::ui::FinishInlineProgressRun(valueStripGuard.data(), valueRun);
             if (!guarded || guarded->m_valueLoadGeneration != generation || guarded->m_currentPath != path
                 || guarded->m_viewBits != context.viewBits) return;
-            if (!ok) { guarded->updateStatusBar(error); return; }
+            if (!ok)
+            {
+                // 读取失败：在值列表区域本身显示原因、怎么办和重试按钮，不再只写状态栏。
+                guarded->showValueListFailure(path, failure, error);
+                return;
+            }
             guarded->appendValueRows(listing, 0, generation, selectedName);
         });
     });

@@ -1,5 +1,6 @@
 #include "SettingsDock.h"
 #include "./SettingsDock.Layout.h"
+#include "./BugcheckDiagnosticsActions.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/ToolbarMetrics.h"
 
@@ -23,83 +24,9 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-namespace
-{
-    // bugcheckDiagnosticsStatusText：按当前语言返回自动安装状态说明，忙碌状态优先展示。
-    QString bugcheckDiagnosticsStatusText(const bool autoInstallEnabled, const bool busy)
-    {
-        if (busy)
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.installing"),
-                QStringLiteral("正在由 R0 工作项准备蓝屏诊断。卸载驱动会安全取消本次准备。"));
-        }
-        if (autoInstallEnabled)
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.auto_enabled"),
-                QStringLiteral("已启用自动安装：后续 R0 驱动成功启动后，程序会发送安装 IOCTL。"));
-        }
-        return ks::i18n::text(
-            QStringLiteral("settings.features.bugcheck.status.auto_disabled"),
-            QStringLiteral("未配置自动安装。普通 R0 驱动启动不会扫描 BGP 私有函数或注册蓝屏诊断回调。"));
-    }
-
-    // bugcheckDiagnosticsInstallResultText：把协议状态转换为不夸大成功范围的用户提示。
-    QString bugcheckDiagnosticsInstallResultText(
-        const ksword::ark::BugcheckDiagnosticsResult& result)
-    {
-        // 旧协议响应已送达驱动；优先解释兼容要求，不把版本拒绝归类为传输失败。
-        if (result.unsupported ||
-            (result.io.ok &&
-             result.response.status == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_UNSUPPORTED))
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.unsupported"),
-                QStringLiteral("当前加载的 R0 驱动不支持蓝屏模式协议。请更新并重新加载驱动后重试。"));
-        }
-        if (!result.io.ok && result.io.message == "bugcheck_render_mode_not_applied")
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.mode_failed"),
-                QStringLiteral("渲染模式已保存，但当前驱动未应用此模式。Win32：%1，状态：%2。"))
-                .arg(result.io.win32Error)
-                .arg(result.response.status);
-        }
-        if (!result.io.ok)
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.transport_failed"),
-                QStringLiteral("安装请求未送达 R0 驱动。Win32 错误：%1。"))
-                .arg(result.io.win32Error);
-        }
-        if (result.response.status == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_OK)
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.session_installed"),
-                QStringLiteral("本次蓝屏诊断已安装。驱动卸载或系统重启后失效。"));
-        }
-        if (result.response.status == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_BUSY)
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.busy"),
-                QStringLiteral("蓝屏诊断正在安装或清理，请等待当前操作完成。"));
-        }
-        if (result.response.status ==
-                KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_PREPARATION_FAILED &&
-            static_cast<unsigned long>(result.response.lastStatus) == 0xC00000B5UL)
-        {
-            return ks::i18n::text(
-                QStringLiteral("settings.features.bugcheck.status.timeout"),
-                QStringLiteral("蓝屏诊断未能在 30 秒安全预算内完成，R0 已停止继续准备并清理临时资源。"));
-        }
-        return ks::i18n::text(
-            QStringLiteral("settings.features.bugcheck.status.preparation_failed"),
-            QStringLiteral("蓝屏诊断准备失败，Windows 原生蓝屏和转储不会被修改。NTSTATUS：0x%1。"))
-            .arg(static_cast<unsigned long>(result.response.lastStatus), 8, 16, QLatin1Char('0'))
-            .toUpper();
-    }
-}
+// 状态文字、安装结果文字、自动安装保存与后台请求都在 BugcheckDiagnosticsActions 中实现，
+// 杂项“蓝屏诊断”说明页调用同一组函数；本文件只负责设置页控件与页内状态。
+namespace bugcheck_actions = ks::settings::bugcheck;
 
 void SettingsDock::initializeBugcheckDiagnosticsControls(
     QVBoxLayout* const featuresRootLayout)
@@ -135,6 +62,14 @@ void SettingsDock::initializeBugcheckDiagnosticsControls(
         QStringLiteral("settings.features.bugcheck.hint"),
         QStringLiteral("仅在自动安装已配置或明确点击“本次安装”后，R0 才会扫描 BGP 私有函数、准备蓝屏绘制资源并注册转储回调。此操作曾在不兼容系统上造成异常，安装失败时会保留 Windows 原生蓝屏和转储路径。"));
     bugcheckLayout->addWidget(hintLabel);
+
+    // immediateNoteLabel：说明本分区的选择与按钮立即执行，底部“应用 / 取消”管不到这里，
+    // 避免用户以为点“取消”能撤销安装或模式切换。
+    QLabel* const immediateNoteLabel = new QLabel(
+        ks::i18n::sourceText(QStringLiteral("本分区的选择和按钮立即执行，不受底部“应用 / 取消”影响。")),
+        bugcheckGroupBox);
+    immediateNoteLabel->setWordWrap(true);
+    bugcheckLayout->addWidget(immediateNoteLabel);
 
     // 模式项的业务值直接使用共享协议；翻译只改变可见文字，不改变模式值。
     QLabel* const renderModeLabel = new QLabel(bugcheckGroupBox); // 模式控件的可访问标签。
@@ -314,7 +249,7 @@ void SettingsDock::refreshBugcheckDiagnosticsStatusText()
 
     // 标签默认只反映持久化选项，手动安装完成的会话态由异步回调写入更具体的结果。
     m_bugcheckDiagnosticsStatusLabel->setText(
-        bugcheckDiagnosticsStatusText(
+        bugcheck_actions::statusText(
             m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled,
             false));
 }
@@ -326,11 +261,9 @@ void SettingsDock::setBugcheckDiagnosticsAutoInstall(const bool enabled)
         return;
     }
 
-    // 读取最新磁盘配置后只改一个字段，避免操作按钮误提交外观页中尚未点击“应用”的内容。
-    ks::settings::AppearanceSettings savedSettings = ks::settings::loadAppearanceSettings();
-    savedSettings.bugcheckDiagnosticsAutoInstallEnabled = enabled;
-    QString saveErrorText;
-    if (!ks::settings::saveAppearanceSettings(savedSettings, &saveErrorText))
+    // 与杂项说明页共用同一保存实现：只改自动安装字段，不提交外观页中尚未点击“应用”的内容。
+    QString saveErrorText; // saveErrorText：保存失败原因，显示在状态文字里。
+    if (!bugcheck_actions::saveAutoInstall(enabled, &saveErrorText))
     {
         if (m_bugcheckDiagnosticsStatusLabel != nullptr)
         {
@@ -340,11 +273,6 @@ void SettingsDock::setBugcheckDiagnosticsAutoInstall(const bool enabled)
                     QStringLiteral("蓝屏诊断自动安装配置保存失败：%1。"))
                 .arg(saveErrorText));
         }
-        kLogEvent settingsEvent;
-        err << settingsEvent
-            << "[SettingsDock] 保存蓝屏诊断自动安装配置失败: "
-            << saveErrorText.toStdString()
-            << eol;
         return;
     }
 
@@ -352,12 +280,6 @@ void SettingsDock::setBugcheckDiagnosticsAutoInstall(const bool enabled)
     m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled = enabled;
     refreshBugcheckDiagnosticsStatusText();
     emit bugcheckDiagnosticsAutoInstallChanged(enabled);
-
-    kLogEvent settingsEvent;
-    info << settingsEvent
-        << "[SettingsDock] 蓝屏诊断自动安装配置已更新: "
-        << (enabled ? "enabled" : "disabled")
-        << eol;
 }
 
 void SettingsDock::setBugcheckDiagnosticsRenderMode(const int renderMode)
@@ -411,11 +333,17 @@ void SettingsDock::configureBugcheckDiagnosticsForCurrentSession(const unsigned 
     {
         return;
     }
-    if (!ks::ui::isCurrentProcessElevated())
+    // 杂项说明页可能已发出一次请求：提示稍候，不重复发送，也不进入忙碌态。
+    if (bugcheck_actions::isRequestInFlight())
     {
-        (void)ks::ui::requestAdministratorRestartForFeature(
-            this,
-            QStringLiteral("蓝屏诊断本次安装"));
+        if (m_bugcheckDiagnosticsStatusLabel != nullptr)
+        {
+            m_bugcheckDiagnosticsStatusLabel->setText(bugcheck_actions::busyText());
+        }
+        return;
+    }
+    if (!bugcheck_actions::ensureElevatedForInstall(this))
+    {
         return;
     }
 
@@ -435,110 +363,47 @@ void SettingsDock::configureBugcheckDiagnosticsForCurrentSession(const unsigned 
     const unsigned long renderMode = static_cast<unsigned long>(
         m_currentAppearanceSettings.bugcheckDiagnosticsRenderMode); // 捕获本次操作的模式值。
     const QPointer<SettingsDock> guardedSettingsDock(this); // 异步回投避免访问已关闭的设置页。
-    QThreadPool::globalInstance()->start(
-        [guardedSettingsDock, action, renderMode]()
+
+    // 后台请求、结果回投与安装日志由共用实现负责；这里只处理设置页自身的状态文字和信号。
+    const bool started = bugcheck_actions::startConfigureRequest(
+        this,
+        action,
+        renderMode,
+        [guardedSettingsDock, action, renderMode](const ksword::ark::BugcheckDiagnosticsResult& result)
         {
-            const ksword::ark::BugcheckDiagnosticsResult result =
-                ksword::ark::DriverClient().configureBugcheckDiagnostics(action, renderMode);
-            QCoreApplication* const application = QCoreApplication::instance();
-            if (application == nullptr)
+            if (guardedSettingsDock == nullptr)
             {
                 return;
             }
 
-            if (!guardedSettingsDock.isNull())
+            guardedSettingsDock->setBugcheckDiagnosticsControlsBusy(false);
+            // 切换结果区分“已保存”与“当前驱动已应用”，不把离线配置称为成功切换。
+            if (action == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_ACTION_SET_RENDER_MODE)
             {
-                QMetaObject::invokeMethod(
-                    guardedSettingsDock,
-                    [guardedSettingsDock, result, action, renderMode]()
-                {
-                    if (guardedSettingsDock == nullptr)
-                    {
-                        return;
-                    }
-
-                    guardedSettingsDock->setBugcheckDiagnosticsControlsBusy(false);
-                    // 切换结果区分“已保存”与“当前驱动已应用”，不把离线配置称为成功切换。
-                    if (action == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_ACTION_SET_RENDER_MODE)
-                    {
-                        QString modeStatusText; // 当前模式请求的可见结果。
-                        if (result.unsupported ||
-                            (result.io.ok &&
-                             result.response.status == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_UNSUPPORTED))
-                        {
-                            modeStatusText = bugcheckDiagnosticsInstallResultText(result);
-                        }
-                        else if (result.io.ok &&
-                            result.response.status == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_OK &&
-                            result.response.renderMode == renderMode)
-                        {
-                            modeStatusText = ks::i18n::text(
-                                QStringLiteral("settings.features.bugcheck.status.mode_applied"),
-                                QStringLiteral("当前蓝屏渲染模式已更新。"));
-                        }
-                        else if ((result.io.ok &&
-                            result.response.status == KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_INACTIVE) ||
-                            (!result.io.ok &&
-                             (result.io.win32Error == ERROR_FILE_NOT_FOUND ||
-                              result.io.win32Error == ERROR_PATH_NOT_FOUND ||
-                              result.io.win32Error == ERROR_SERVICE_NOT_ACTIVE)))
-                        {
-                            modeStatusText = ks::i18n::text(
-                                QStringLiteral("settings.features.bugcheck.status.mode_saved"),
-                                QStringLiteral("渲染模式已保存，将在下次安装蓝屏诊断时使用。"));
-                        }
-                        else
-                        {
-                            modeStatusText = ks::i18n::text(
-                                QStringLiteral("settings.features.bugcheck.status.mode_failed"),
-                                QStringLiteral("渲染模式已保存，但当前驱动未应用此模式。Win32：%1，状态：%2。"))
-                                .arg(result.io.win32Error)
-                                .arg(result.response.status);
-                        }
-                        guardedSettingsDock->m_bugcheckDiagnosticsStatusLabel->setText(modeStatusText);
-                        return;
-                    }
-                    if (guardedSettingsDock->m_bugcheckDiagnosticsStatusLabel != nullptr)
-                    {
-                        guardedSettingsDock->m_bugcheckDiagnosticsStatusLabel->setText(
-                            bugcheckDiagnosticsInstallResultText(result));
-                    }
-                    if (result.io.ok &&
-                        result.response.status ==
-                            KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_OK)
-                    {
-                        emit guardedSettingsDock->bugcheckDiagnosticsInstalledForSession();
-                    }
-
-                    kLogEvent settingsEvent;
-                    if (result.io.ok &&
-                        result.response.status ==
-                            KSWORD_ARK_BUGCHECK_DIAGNOSTICS_STATUS_OK)
-                    {
-                        info << settingsEvent
-                            << "[SettingsDock] 本次蓝屏诊断安装完成, callbackMask=0x"
-                            << std::hex
-                            << result.response.callbackMask
-                            << std::dec
-                            << eol;
-                    }
-                    else
-                    {
-                        warn << settingsEvent
-                            << "[SettingsDock] 本次蓝屏诊断安装未完成, win32="
-                            << result.io.win32Error
-                            << ", protocol="
-                            << result.response.status
-                            << ", ntstatus=0x"
-                            << std::hex
-                            << static_cast<unsigned long>(result.response.lastStatus)
-                            << std::dec
-                            << eol;
-                    }
-                },
-                Qt::QueuedConnection);
+                guardedSettingsDock->m_bugcheckDiagnosticsStatusLabel->setText(
+                    bugcheck_actions::renderModeResultText(result, renderMode));
+                return;
+            }
+            if (guardedSettingsDock->m_bugcheckDiagnosticsStatusLabel != nullptr)
+            {
+                guardedSettingsDock->m_bugcheckDiagnosticsStatusLabel->setText(
+                    bugcheck_actions::installResultText(result));
+            }
+            if (bugcheck_actions::installSucceeded(result))
+            {
+                emit guardedSettingsDock->bugcheckDiagnosticsInstalledForSession();
             }
         });
+
+    // 极少数情况下另一页面刚好在同一时刻发出请求：撤销忙碌态并提示稍候。
+    if (!started)
+    {
+        setBugcheckDiagnosticsControlsBusy(false);
+        if (m_bugcheckDiagnosticsStatusLabel != nullptr)
+        {
+            m_bugcheckDiagnosticsStatusLabel->setText(bugcheck_actions::busyText());
+        }
+    }
 }
 
 void SettingsDock::setBugcheckDiagnosticsControlsBusy(const bool busy)
@@ -563,7 +428,7 @@ void SettingsDock::setBugcheckDiagnosticsControlsBusy(const bool busy)
     if (m_bugcheckDiagnosticsStatusLabel != nullptr && busy)
     {
         m_bugcheckDiagnosticsStatusLabel->setText(
-            bugcheckDiagnosticsStatusText(
+            bugcheck_actions::statusText(
                 m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled,
                 true));
     }

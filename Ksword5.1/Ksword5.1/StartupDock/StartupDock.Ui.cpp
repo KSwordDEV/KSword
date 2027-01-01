@@ -265,6 +265,9 @@ void StartupDock::initializeToolbar()
         QStringLiteral("复制当前选中启动项"));
     m_copyButton->setFixedSize(28, 28);
 
+    // 启用 / 禁用 / 删除所选：与右键菜单共用处理函数，按钮创建与灰显规则见 StartupDock.SelectionActions.cpp。
+    initializeSelectionActionButtons();
+
     m_filterEdit = new QLineEdit(m_toolbarWidget);
     // 启动项树保留既有双语提示与分批结果过滤，只补搜索面板颜色。
     ks::ui::StyleSearchField(m_filterEdit);
@@ -309,6 +312,9 @@ void StartupDock::initializeToolbar()
     m_toolbarLayout->addWidget(m_refreshButton);
     m_toolbarLayout->addWidget(m_exportButton);
     m_toolbarLayout->addWidget(m_copyButton);
+    m_toolbarLayout->addWidget(m_enableSelectedButton);
+    m_toolbarLayout->addWidget(m_disableSelectedButton);
+    m_toolbarLayout->addWidget(m_deleteSelectedButton);
     m_toolbarLayout->addWidget(m_filterEdit, 1);
     m_toolbarLayout->addWidget(m_hideMicrosoftCheck);
     m_toolbarLayout->addWidget(m_hideEmptyPathCheck);
@@ -457,6 +463,8 @@ void StartupDock::rebuildAllTables(const bool processesRefreshStage, const bool 
     {
         m_copyButton->setEnabled(false);
     }
+    // 列表即将重建：启用 / 禁用 / 删除所选同步灰显，重建完成后再按选中恢复。
+    refreshSelectionActionButtons();
 
     if (!isVisible() || m_renderedProjectionRevision[static_cast<std::size_t>(currentCategory())] == m_projectionRevision)
     {
@@ -836,6 +844,8 @@ void StartupDock::finishIncrementalTableRebuild()
     const bool ready = isCategoryProjectionReady(currentCategory());
     if (m_exportButton) m_exportButton->setEnabled(ready && !m_exportOperation->isInFlight());
     if (m_copyButton) m_copyButton->setEnabled(ready);
+    // 重建完成：启用 / 禁用 / 删除所选按新列表里的选中条目恢复。
+    refreshSelectionActionButtons();
 
     if (processesRefreshStage)
     {

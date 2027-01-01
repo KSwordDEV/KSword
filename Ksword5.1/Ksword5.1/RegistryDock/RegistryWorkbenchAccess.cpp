@@ -312,8 +312,10 @@ bool RegistryWorkbenchAccess::read(const QString& path, const QString& name,
 
 // 输入同一通道/视图上下文，输出有界键和值列表；缺项或增长竞争明确标为不完整。
 bool RegistryWorkbenchAccess::enumerate(const QString& path, const RegistryAccessContext& context,
-    RegistryKeyListing* listing, QString* error, const bool includeSubKeys)
+    RegistryKeyListing* listing, QString* error, const bool includeSubKeys, RegistryAccessFailure* failure)
 {
+    // 每次调用先清零结构化错误码，调用方不会读到上一次的残留值。
+    if (failure) *failure = RegistryAccessFailure{};
     if (!listing) return fail(error, QStringLiteral("Missing registry key output."));
     *listing = RegistryKeyListing{};
     ParsedPath parsed;
@@ -326,7 +328,18 @@ bool RegistryWorkbenchAccess::enumerate(const QString& path, const RegistryAcces
             (includeSubKeys ? KSWORD_ARK_REGISTRY_ENUM_FLAG_INCLUDE_SUBKEYS : 0UL);
         const auto result = ksword::ark::DriverClient{}.enumerateRegistryKey(kernel.toStdWString(), flags);
         if (!result.io.ok || (result.status != KSWORD_ARK_REGISTRY_ENUM_STATUS_SUCCESS &&
-            result.status != KSWORD_ARK_REGISTRY_ENUM_STATUS_PARTIAL)) return fail(error, r0Error(result.io, result.status));
+            result.status != KSWORD_ARK_REGISTRY_ENUM_STATUS_PARTIAL))
+        {
+            // R0 失败：记录传输层 Win32 码（传输成功时为 0）、驱动回传的 NTSTATUS 与设备是否打不开。
+            if (failure)
+            {
+                failure->viaDriver = true;
+                failure->driverUnavailable = result.io.deviceOpenFailed;
+                failure->win32Error = static_cast<quint32>(result.io.win32Error);
+                failure->ntStatus = static_cast<qint32>(result.io.ntStatus);
+            }
+            return fail(error, r0Error(result.io, result.status));
+        }
         listing->complete = result.status == KSWORD_ARK_REGISTRY_ENUM_STATUS_SUCCESS;
         for (const auto& subKey : result.subKeys) listing->subKeys.push_back(QString::fromStdWString(subKey.name));
         for (const auto& entry : result.values)
@@ -348,11 +361,21 @@ bool RegistryWorkbenchAccess::enumerate(const QString& path, const RegistryAcces
     RegistryHandle key;
     const REGSAM access = KEY_QUERY_VALUE | (includeSubKeys ? KEY_ENUMERATE_SUB_KEYS : 0UL) | viewFlag(context);
     const LONG opened = ::RegOpenKeyExW(parsed.root, wide(parsed.subKey), 0, access, &key.value);
-    if (opened != ERROR_SUCCESS) return fail(error, systemError(opened));
+    if (opened != ERROR_SUCCESS)
+    {
+        // 打开键失败（常见为 5 拒绝访问、2 键不存在）：保留精确错误码供界面翻译。
+        if (failure) failure->win32Error = static_cast<quint32>(opened);
+        return fail(error, systemError(opened));
+    }
     FILETIME before{};
     const LONG beforeResult = ::RegQueryInfoKeyW(key.value, nullptr, nullptr, nullptr,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &before);
-    if (beforeResult != ERROR_SUCCESS) return fail(error, systemError(beforeResult));
+    if (beforeResult != ERROR_SUCCESS)
+    {
+        // 查询键信息失败：同样保留错误码。
+        if (failure) failure->win32Error = static_cast<quint32>(beforeResult);
+        return fail(error, systemError(beforeResult));
+    }
     qint64 totalBytes = 0;
     for (DWORD index = 0; ; ++index)
     {

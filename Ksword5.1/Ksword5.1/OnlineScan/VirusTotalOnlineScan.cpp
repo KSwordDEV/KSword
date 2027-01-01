@@ -1417,11 +1417,12 @@ void VirusTotalOnlineScan::scanFile(
     m_apiKey = settings.virusTotalApiKey.trimmed();
     if (m_apiKey.isEmpty())
     {
-        ks::online_scan::showErrorDialog(
+        // 与 ThreatBook 共用同一个提示框：能找到主窗口时带“打开设置”按钮，
+        // 点击后直接打开设置的“在线扫描”页；同时显示本次读取的设置文件路径。
+        ks::online_scan::showMissingApiKeyDialog(
             dialogParent,
-            QStringLiteral("在线扫描 API Key 未配置"),
-            QStringLiteral("VirusTotal API Key 为空。\n\n请在“设置 -> 在线扫描”中填写 API Key，保存后重新上传文件。\n\n当前设置读取路径：%1")
-                .arg(QDir::toNativeSeparators(m_settingsJsonPath)));
+            QStringLiteral("VirusTotal"),
+            m_settingsJsonPath);
         return;
     }
 

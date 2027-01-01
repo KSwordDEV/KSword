@@ -1383,6 +1383,7 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
 
     // 上排保留输入及归档操作，第二排的会话动作可以独立浮出。
     auto* header = new QWidget(this); // 采集参数与归档读入保持在总览。
+    m_header = header; // 开始表单屏整行隐藏，运行屏与结果屏显示（OfflineSegmentOverview.Screens.cpp）。
     auto* controls = new ks::ui::FlowLayout(header, 8, 8, 6); // 随窗口宽度换行。
     ks::ui::StylePrimaryToolbar(header);
     // “更多”菜单承载低频的“打开采样数据文件”，与项目页的“打开项目”分开，图标也不同。
@@ -1776,6 +1777,7 @@ void OfflineSegmentOverview::setProjectContext(const ProjectSnapshot& project, c
     m_projectManifest = project.manifestPath;
     m_projectRevision = project.revisionId;
     m_projectId = project.id;
+    m_projectTitle = project.title; // 导出报告时写进请求的项目标题。
     m_sampleId = sampleId;
     m_sampleStatus = sampleStatus;
     updateText();
