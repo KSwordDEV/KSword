@@ -479,14 +479,11 @@ bool PassiveApiCaptureOwner::retryRetainedCleanup()
     std::unique_lock lock(m_receiptMutex); // 等待时释放锁，UI始终能回读原恢复状态。
     if (m_collectionFinished)
     {
-        // 收尾已确认完成时丢弃排队的重试，不再调用 attemptCaptureCleanup。判断依据（四项同时成立）：
+        // 收尾已确认完成时丢弃排队的重试，不再调用 attemptCaptureCleanup。判断依据：
         // 1) m_collectionFinished：采集线程已退出，之后只有本登记任务会访问原接收槽与写入器；
-        // 2) 写入器已关闭（Info() 为空）：attemptCaptureCleanup 只在全部责任确认后关闭原 writer；
-        // 3) 最近发布的回执 cleanupUnconfirmed 与 captureRecoveryPending 都为假：API 采集、网络策略与启动入口都已确认；
-        // 4) 没有保留的网络策略 owner。
+        // 2) captureCleanupSettled：写入器已关闭、回执两项未确认标志都为假、没有保留的网络策略 owner（见该函数）。
         // 典型来源是页面确认清洁后释放登记引用：登记析构会交接一次首次调度；此时再读取收尾说明会访问已关闭的项目。
-        const bool writerClosed = !m_captureDocument || m_captureDocument->Info() == nullptr; // 原 writer 是否已归还。
-        if (writerClosed && !m_receipt.cleanupUnconfirmed && !m_receipt.captureRecoveryPending && !m_networkIsolation)
+        if (captureCleanupSettled(m_receipt))
         {
             return true; // 责任已全部结清，登记可以归还租约。
         }
@@ -507,6 +504,22 @@ bool PassiveApiCaptureOwner::retryRetainedCleanup()
             m_receipt.captureRecoveryPending && !m_receipt.captureRecoveryInProgress);
     });
     return m_collectionFinished && !m_receipt.cleanupUnconfirmed;
+}
+
+// captureCleanupSettled：
+// - 作用：判断收尾是否已经确认完成，下面三项同时成立才算：
+//   1) 原写入器已关闭（m_captureDocument 为空或 Info() 为空）：attemptCaptureCleanup 只在全部责任确认后关闭它，
+//      后端采集函数不会自行关闭它；
+//   2) receipt.cleanupUnconfirmed 与 receipt.captureRecoveryPending 都为假：API 采集、网络策略与启动入口都已确认；
+//   3) 没有保留的网络策略 owner（m_networkIsolation 为空）。
+// - 调用方式：只能由原采集线程，或采集线程退出后的登记任务调用；此时只有调用方会访问写入器与策略 owner。
+// - 入参 receipt：最近发布的回执（m_receipt 或 receipt() 的副本）；返回：true 表示已确认完成。
+// - 返回 true 后不得再调用 attemptCaptureCleanup / finishCaptureCleanup：它们会重新生成收尾说明，
+//   其中的自动跟踪部分会读取已关闭的项目（#289 修过同类崩溃）。
+bool PassiveApiCaptureOwner::captureCleanupSettled(const PassiveApiCaptureReceipt& receipt) const
+{
+    const bool writerClosed = !m_captureDocument || m_captureDocument->Info() == nullptr; // 原 writer 是否已归还。
+    return writerClosed && !receipt.cleanupUnconfirmed && !receipt.captureRecoveryPending && !m_networkIsolation;
 }
 
 // 无输入；事务退出或提交拒绝后发布结束，输出由清退登记的等待谓词读取。
@@ -1016,7 +1029,18 @@ PassiveApiCaptureReceipt PassiveApiCaptureOwner::collect()
             current.incomplete = true;
             if (m_captureResult)
             {
-                finishCaptureCleanup(current, m_otherCleanupUnconfirmed);
+                if (captureCleanupSettled(current))
+                {
+                    // 收尾已确认完成（写入器已关闭、两项未确认标志为假、没有网络策略 owner）：
+                    // 异常发生在 finishCaptureCleanup 之后（例如关闭后的读回或文字拼接）。只发布“不完整”，
+                    // 不再执行收尾；再执行会重新生成收尾说明并读取已关闭的项目。
+                    publish(current);
+                }
+                else
+                {
+                    // 收尾未完成（异常发生在收尾之前或收尾途中）：保留原来的做法，由原 worker 继续收尾并等待重试。
+                    finishCaptureCleanup(current, m_otherCleanupUnconfirmed);
+                }
             }
             std::rethrow_exception(failure); // 交回已有异步异常入口，原owner和writer仍由登记强持。
         }

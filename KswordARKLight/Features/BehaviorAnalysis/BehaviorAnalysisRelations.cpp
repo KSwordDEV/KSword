@@ -22,6 +22,24 @@ namespace {
 constexpr LPARAM kBehaviorGroup = -10; // 关系树“命中的行为规则”分组；前九个负值由候选、历史和网络根拥有。
 constexpr LPARAM kBehaviorLeaf = -1000000; // 规则叶子的独立编码空间，不能与文件 -12 和来源 -13 分类根重叠。
 
+// RecordPlaceText 作用：把一条记录在采样里的位置写成界面文字，只用于显示。
+// 调用：title += RecordPlaceText(row, page.liveView)。
+// 入参 row：记录；liveView：是否实时视图（实时记录只有序号，没有段号）。
+// 返回：例如“采样数据第 3 段第 120 条”“网络记录第 1 段第 8 条”“实时第 57 条”。
+// 说明：RawLocation（raw/N #M）仍是行的稳定键，这里不改它，只换显示写法。
+std::wstring RecordPlaceText(const EvidenceRecord& row, bool liveView)
+{
+    if (liveView)
+    {
+        return L"实时第 " + std::to_wstring(row.sequence) + L" 条";
+    }
+    // laneName：记录所在数据类别的显示名称，与 RawLocation 的三个目录一一对应。
+    const wchar_t* laneName = row.lane == RawEvidenceLane::NetworkTraffic ? L"网络记录" :
+        row.lane == RawEvidenceLane::MixedEtw ? L"ETW 记录" : L"采样数据";
+    return std::wstring(laneName) + L"第 " + std::to_wstring(row.segmentOrdinal) + L" 段第 " +
+        std::to_wstring(row.sequence) + L" 条";
+}
+
 // BehaviorSummary 返回规则在树里显示的标题：优先中文名称，没有时用原名称（行为分析界面只用中文）。
 const std::string& BehaviorSummary(const Rules::ApiPresetBehavior& behavior)
 {
@@ -172,7 +190,7 @@ void ProjectBehaviorTree(Page& page, const Snapshot* archive, const BehaviorTree
             const auto& summary = BehaviorSummary(behavior);
             auto title = Utf8ToWide(summary.empty() ? behavior.ruleId : summary) + L" · " + Utf8ToWide(behavior.ruleId);
             if (!behavior.sourceId.empty()) title += L" · " + Utf8ToWide(behavior.sourceId);
-            title += L" · " + (page.liveView ? L"live/" + std::to_wstring(row.sequence) : RawLocation(row)) + L" · " + RecordName(row);
+            title += L" · " + RecordPlaceText(row, page.liveView) + L" · " + RecordName(row);
             const BehaviorTreeKey key{CoordinateOf(row), behavior.ruleId, behavior.sourceId, behavior.sourceRuleId};
             const auto leaf = insert(page.behaviorGroup, title,
                 kBehaviorLeaf - static_cast<LPARAM>(page.behaviorCoordinates.size()));

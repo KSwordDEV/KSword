@@ -1,6 +1,7 @@
 #include "NativeLiveSession.h"
 #include "ProjectReplay.h"
 #include "ApiTransferPresentation.h"
+#include "NativeSessionApiFields.h" // LightCaptureErrorText：采集错误英文原文的中文说明。
 #include "../Monitor/ApiMonitorLightConfig.h"
 
 #include "../../Ui/BackgroundWork.h"
@@ -285,8 +286,8 @@ void ApplyCooperativeReceipt(NativeLiveSnapshot& next, const Ksword::BehaviorAna
     }
     if (api.failure.empty() && !capture.errors.empty())
     {
-        // 提前失败也保留管道首错，不借归档错误代替；后端原文是英文诊断，放进末尾括号。
-        api.failure = L"监控过程中出错（" + capture.errors.front() + L"）";
+        // 提前失败也保留管道首错，不借归档错误代替；英文诊断按对照表换成中文，参数与认不出的原文放进末尾括号。
+        api.failure = LightCaptureErrorText(capture.errors.front());
     }
     const auto target = std::find_if(capture.processes.begin(), capture.processes.end(), [&](const auto& process) {
         return process.pid == last.pid && process.creation == last.creationFileTime;
@@ -394,11 +395,14 @@ void ApplyCooperativeReceipt(NativeLiveSnapshot& next, const Ksword::BehaviorAna
     // 终态替换正文时冻结原writer的完整窗口，失败仍保留此前已提交行为，不从归档重建。
     api.rules = std::make_shared<const Project::CooperativeApiRuleReceipt>(run.rules);
     api.details += ApiRuleProgress(*api.rules);
-    // 监控组件自报的丢失与异常数据，最后附上后端首个错误原文（英文诊断，作技术信息）。
+    // 监控组件自报的丢失与异常数据，最后附上首个错误的中文说明，英文原文作技术信息保留。
     if (connected) api.details += L"\r\n监控组件报告丢失 " + std::to_wstring(target->agentDropped) + L" 条" +
         (target->partialHooks ? L" · 只安装了部分 API 拦截" : L"");
     if (capture.invalidPackets) api.details += L" · 无效数据 " + std::to_wstring(capture.invalidPackets) + L" 条";
-    if (!capture.errors.empty()) api.details += L"\r\n技术信息（首个错误）：" + capture.errors.front();
+    if (!capture.errors.empty()) {
+        api.details += L"\r\n首个错误：" + LightCaptureErrorText(capture.errors.front());
+        api.details += L"\r\n技术信息（首个错误原文）：" + capture.errors.front();
+    }
     if (!readbackDiagnostic.empty()) api.details += L"\r\n重新读取确认未通过（" + WideAscii(readbackDiagnostic) + L"）";
 }
 
@@ -805,9 +809,11 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
                 } else {
                     const auto mode = request.api->explicitAttachment ? Project::ApiCaptureMode::ExplicitAttachment :
                         Project::ApiCaptureMode::CooperativeResident; // 用户确认的模式，不依赖合作标记或探测回退。
-                    const auto title = request.api->launched ? std::string("Launched EXE API") :
-                        std::string(request.api->explicitAttachment ? "Attached API / PID " :
-                            "Cooperative API / PID ") + std::to_string(request.pid); // 本采样冻结标题，不伪造PID。
+                    // title：本采样冻结的短标题，写进项目存档。与主程序实时采样（LiveSampleArchive 的“PID n”）一致，
+                    // 不储存界面语言，中英文界面打开同一项目看到的都一样；没有代码按标题判断采样类型。
+                    // 启动程序时还没有 PID，不伪造，用与语言无关的“EXE”。
+                    const auto title = request.api->launched ? std::string("EXE") :
+                        std::string("PID ") + std::to_string(request.pid);
                     Project::CooperativeApiTransferReceipt latestTransfers; // 与最近成功发布的规则水位一同显示。
                     std::wstring committedApiDetails; // 已归档API摘要与活动接管状态分开，避免每次回调重复追加正文。
                     const Project::CooperativeApiReady ready = [this, &api](std::uint64_t session, std::uint64_t revision) {
@@ -1159,7 +1165,8 @@ struct NativeLiveSession::Shared final : std::enable_shared_from_this<Shared> {
                 else {
                     Project::SampleInfo sample;
                     Passive::PassiveApiStartStage stage{};
-                    const auto title = "Passive API / PID " + std::to_string(request.pid);
+                    // title：跟随 JSONL 文件的采样短标题，写进项目存档；与主程序一致，只写“PID n”，不储存界面语言。
+                    const auto title = std::string("PID ") + std::to_string(request.pid);
                     last.archive = capture->BeginProject(project, {path, frozen.projectId, frozen.revisionId, title,
                         {source.sessionIdentity, static_cast<std::uint32_t>(request.pid), source.creationFileTime}, 0, false, ApiPreFilter(source)},
                         sample, last.sessionEpoch, stage);

@@ -7,14 +7,10 @@
 #include "../../Ui/WorkspaceHost.h"
 
 #include <vector>
-#include <cwchar>
 
 namespace Ksword::Features::Monitor {
 namespace {
 HWND sharedMonitorWorkspace = nullptr; // 当前正式监控导航，供AA复用原ETW模型。
-constexpr int kBehaviorAnalysisTabId = 3;
-constexpr int kApiMonitorTabId = 4;
-constexpr wchar_t kWorkspaceHostClass[] = L"KswordARKLight.WorkspaceHost";
 }
 
 HWND CreateMonitorFeaturePage(HWND parent, const RECT& bounds) {
@@ -35,21 +31,6 @@ HWND CreateMonitorFeaturePage(HWND parent, const RECT& bounds) {
     options.initialTabId = 1;
     sharedMonitorWorkspace = Ksword::Ui::CreateWorkspaceHost(parent, bounds, std::move(tabs), std::move(options));
     return sharedMonitorWorkspace;
-}
-
-bool ActivateApiMonitorFromBehaviorAnalysis(HWND behaviorAnalysisPage) {
-    if (!::IsWindow(behaviorAnalysisPage)) return false;
-    for (HWND ancestor = ::GetParent(behaviorAnalysisPage); ancestor; ancestor = ::GetParent(ancestor)) {
-        wchar_t className[64]{};
-        if (!::GetClassNameW(ancestor, className, static_cast<int>(sizeof(className) / sizeof(className[0]))) ||
-            std::wcscmp(className, kWorkspaceHostClass) != 0) continue;
-        const HWND behaviorWorkspacePage = Ui::WorkspaceHostPage(ancestor, kBehaviorAnalysisTabId, false);
-        if (!behaviorWorkspacePage || (behaviorWorkspacePage != behaviorAnalysisPage &&
-            !::IsChild(behaviorWorkspacePage, behaviorAnalysisPage))) continue;
-        // 只激活包含此调用者的Monitor工作区，不创建第二个API页面或采集会话。
-        return Ui::ActivateWorkspaceHostTab(ancestor, kApiMonitorTabId, true);
-    }
-    return false;
 }
 
 bool RequestMonitorFeatureProcess(HWND page, const DWORD processId) {

@@ -1,20 +1,15 @@
 #include "BehaviorReportJson.h"
 
-#include <QFile>
-#include <QSaveFile>
-
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include <Windows.h>
-
 // ============================================================
 // BehaviorReportJson.cpp
-// 作用：报告的 JSON 文档与两份文件的写入。
+// 作用：报告的 JSON 文档。
 // JSON：键名全部为英文蛇形；FILETIME、创建时间、序号等 64 位值写成十进制字符串（无损），
 //      计数写成数字；采集计划与回执原文能解析时嵌入对象，否则保留原文字符串。
-// 写入：QSaveFile 先写临时文件，全部写完才提交；取消或失败时两份都不提交。
+// 两份文件的写入与提交在 BehaviorReportFileWrite.cpp。
 // ============================================================
 
 namespace ks::behavior_analysis::report
@@ -410,31 +405,6 @@ namespace
         }
         return json::JsonValue::makeObject(std::move(kinds));
     }
-
-    // CaptureError：记下失败环节、原因文字与错误码（Win32 码在失败后立即读取）。
-    void CaptureError(ReportWriteResult& result, const char* stage, const QFileDevice& file, DWORD win32)
-    {
-        result.error = QString::fromLatin1(stage);
-        result.errorText = file.errorString();
-        result.errorCode = static_cast<quint32>(win32);
-        result.fileError = static_cast<int>(file.error());
-    }
-
-    // WriteAll：把字节全部写入文件（允许短写继续），失败返回 false。
-    bool WriteAll(QSaveFile& file, const char* data, qint64 length)
-    {
-        qint64 written = 0; // 已写字节。
-        while (written < length)
-        {
-            const qint64 count = file.write(data + written, length - written); // 本次写入。
-            if (count <= 0)
-            {
-                return false;
-            }
-            written += count;
-        }
-        return true;
-    }
 }
 
 // 组装完整文档：身份 → 判定 → 覆盖范围 → 目标 → 监控方式 → 进程 → 时间线 → 规则 → 汇总 → IOC。
@@ -457,80 +427,5 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
         {"rules", RulesJson(data)},
         {"behavior_summary", SummaryJson(data)},
         {"iocs", IocJson(data)}});
-}
-
-// 两份文件：都写完临时文件 → 先提交 JSON → 再提交 HTML；HTML 提交失败时删掉刚提交的 JSON。
-ReportWriteResult WriteBehaviorReportFiles(const QString& htmlPath, const QString& jsonPath,
-    const QByteArray& html, const json::JsonValue& document, const CancelCheck& isCanceled)
-{
-    ReportWriteResult result; // 结果。
-    result.htmlPath = htmlPath;
-    result.jsonPath = jsonPath;
-    const auto canceled = [&isCanceled]() { return isCanceled && isCanceled(); };
-    // 1) 打开两个临时文件。
-    QSaveFile htmlFile(htmlPath); // HTML 临时文件。
-    QSaveFile jsonFile(jsonPath); // JSON 临时文件。
-    if (!htmlFile.open(QIODevice::WriteOnly))
-    {
-        CaptureError(result, "html-open", htmlFile, ::GetLastError());
-        return result;
-    }
-    if (!jsonFile.open(QIODevice::WriteOnly))
-    {
-        CaptureError(result, "json-open", jsonFile, ::GetLastError());
-        htmlFile.cancelWriting();
-        return result;
-    }
-    // 2) 写 HTML。
-    if (!WriteAll(htmlFile, html.constData(), html.size()))
-    {
-        CaptureError(result, "html-write", htmlFile, ::GetLastError());
-        htmlFile.cancelWriting();
-        jsonFile.cancelWriting();
-        return result;
-    }
-    // 3) 流式写 JSON，每块检查一次取消。
-    bool sinkCanceled = false; // 写入途中被取消。
-    DWORD sinkError = 0; // 写入失败时的 Win32 错误码。
-    const bool streamed = json::WriteJsonToSink(document, [&](std::string_view chunk)
-    {
-        if (canceled())
-        {
-            sinkCanceled = true;
-            return false;
-        }
-        if (!WriteAll(jsonFile, chunk.data(), static_cast<qint64>(chunk.size())))
-        {
-            sinkError = ::GetLastError();
-            return false;
-        }
-        return true;
-    }, 2);
-    if (!streamed || canceled())
-    {
-        result.canceled = sinkCanceled || canceled();
-        if (!result.canceled)
-        {
-            CaptureError(result, "json-write", jsonFile, sinkError);
-        }
-        htmlFile.cancelWriting();
-        jsonFile.cancelWriting();
-        return result;
-    }
-    // 4) 提交：JSON 在前；HTML 提交失败时删除 JSON，保证两份同在或同不在。
-    if (!jsonFile.commit())
-    {
-        CaptureError(result, "json-commit", jsonFile, ::GetLastError());
-        htmlFile.cancelWriting();
-        return result;
-    }
-    if (!htmlFile.commit())
-    {
-        CaptureError(result, "html-commit", htmlFile, ::GetLastError());
-        QFile::remove(jsonPath);
-        return result;
-    }
-    result.saved = true;
-    return result;
 }
 }

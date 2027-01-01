@@ -19,6 +19,7 @@
 #include <QAction>
 #include <QDesktopServices>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QPushButton>
 #include <QTableView>
@@ -26,9 +27,9 @@
 
 // ============================================================
 // OfflineSegmentOverview.Navigation.cpp
-// 作用：事件表“对象/路径”与所属进程的跳转入口——右键菜单、双击、详情区“转到…”按钮。
-// 调用方式：showEventContextMenu 调 addEventNavigationActions；构造函数接 doubleClicked 与
-//          createTargetActions；selectRecord/updateDetails 调 updateTargetActions。
+// 作用：事件表“对象/路径”与所属进程的跳转入口——右键菜单、双击、记录详情搜索行左侧的“转到…”按钮。
+// 调用方式：showEventContextMenu 调 addEventNavigationActions；构造函数接 doubleClicked；
+//          createDetailsPane 调 createTargetActions；selectRecord/updateDetails 调 updateTargetActions。
 // 所有跳转只使用记录里已采集的 PID、启动时间、路径和地址，不访问现场进程。
 // ============================================================
 
@@ -297,13 +298,14 @@ namespace ks::behavior_analysis
         }
     }
 
-    // 创建详情区上方的“转到…”按钮行；菜单在每次弹出前按当前记录重新生成。
-    // 入参 parent：详情面板；返回值：按钮行控件，默认隐藏。
+    // 创建“转到…”按钮行；它和网络记录导出同在记录详情搜索行左侧的动作组里，菜单在每次弹出前按当前记录重新生成。
+    // 入参 parent：动作组控件；返回值：按钮行控件，默认隐藏。
     QWidget* OfflineSegmentOverview::createTargetActions(QWidget* parent)
     {
         m_targetActions = new QWidget(parent);
         m_targetActions->setObjectName(QStringLiteral("aa_event_target_actions"));
-        auto* row = new ks::ui::FlowLayout(m_targetActions, 0, 8, 6); // 与网络导出动作行同一换行规则。
+        auto* row = new QHBoxLayout(m_targetActions); // 单个按钮；四边留白由字段视图的工具行负责。
+        row->setContentsMargins(0, 0, 0, 0);
         m_targetMenuButton = new QPushButton(sourceText(QStringLiteral("转到…")), m_targetActions);
         m_targetMenuButton->setObjectName(QStringLiteral("aa_event_target_menu"));
         ks::ui::SetThemeButtonIcon(m_targetMenuButton, QIcon(QStringLiteral(":/Icon/file_nav_forward.svg")));
@@ -323,7 +325,7 @@ namespace ks::behavior_analysis
             }
         });
         row->addWidget(m_targetMenuButton);
-        ks::ui::NormalizeToolbarLayout(row);
+        ks::ui::NormalizeToolbarRow(row);
         m_targetActions->hide();
         return m_targetActions;
     }
@@ -344,6 +346,13 @@ namespace ks::behavior_analysis
         m_targetActions->setVisible(hasProcess || hasTargets || hasClue || hasRules);
         m_targetMenuButton->setText(sourceText(QStringLiteral("转到…")));
         m_targetMenuButton->setToolTip(sourceText(QStringLiteral("打开这条记录涉及的进程、文件、注册表、服务、内存地址或命中的规则。")));
+        if (m_detailActions)
+        {
+            // 动作组只在“转到…”或网络导出至少一个可用时显示，否则搜索框前不留空位。
+            // updateDetails 先刷新网络导出再调用本函数，这里读到的是两者的最新显隐。
+            const bool networkShown = m_networkExportActions && !m_networkExportActions->isHidden(); // 网络导出动作是否显示。
+            m_detailActions->setVisible(!m_targetActions->isHidden() || networkShown);
+        }
     }
 
     // 把事件行的进程转成对象工具条的冻结目标；进程身份不完整时返回空。

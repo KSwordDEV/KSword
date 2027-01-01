@@ -98,7 +98,7 @@ namespace ks::behavior_analysis
         void prepareLiveSelection(); // 冻结所选RVA定义、选择模块并送入原控制页，不创建新owner。
         void commitForm();       // 校验并提交表单，失败时保持模型和当前输入。
         void reportError(Feedback feedback, QWidget* field = nullptr); // 显示原因，按需定位字段。
-        void pickModuleFromProcess(); // 选进程 → 列出模块 → 选模块，把模块文件名填入表单。
+        void pickModuleFromProcess(); // 选进程 → 列出模块 → 选模块（可再选导出函数），填入模块文件名与导出偏移。
         void showTableMenu(const QPoint& position); // 定义表右键菜单：编辑、删除、在进程中启用、复制。
         void notifyProjectChanged(); // 把当前项目的清单路径与标题通知工作台。
 

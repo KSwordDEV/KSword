@@ -10,9 +10,11 @@
 #include "BehaviorAnalysisWorkspaceNavigation.h"
 #include "LiveEtwCapture.h"
 #include "OfflineSegmentFiles.h"
+#include "BehaviorRuleSeverity.h" // 规则释义行着色与报告共用的级别判定。
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/DetailLayoutHost.h" // 登记详情宿主后设置下方详情的展开比例。
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
@@ -418,6 +420,52 @@ namespace
             }
         }
         return left.index < right.index; // 整表排序是稳定排序，输入按源行下标升序，这里用下标还原同样的次序。
+    }
+
+    // ApplyRuleLevelSeverity：
+    // - 作用：按报告导出的同一判定（BehaviorRuleSeverity：先看 severity，没有时读 Sigma level）补算规则释义行的级别，
+    //   只写 level 的 Sigma 规则命中不再一律显示成绿色；
+    // - 调用方式：紧跟 SegmentEventSemantics 之后调用，整表筛选与完整信息流增量刷新两处都要调用，保证新旧释义可比较；
+    // - 入参 snapshot：本页快照；semantics：SegmentEventSemantics 刚生成、与 snapshot.rows 一一对应的逐行释义；
+    // - 出参：semantics 中命中行的 severity 取两种判定的较大值。命中与行的坐标核对、标题判空与 SegmentEventSemantics 相同，
+    //   SegmentEventPresentation.cpp 改为直接调用 BehaviorRuleSeverity 后这一步可以删除。
+    void ApplyRuleLevelSeverity(const SegmentSnapshot& snapshot, QList<SegmentEventSemantic>& semantics)
+    {
+        if (semantics.size() != snapshot.rows.size())
+        {
+            return; // 释义与快照行数不一致时不猜测对应关系。
+        }
+        const bool chinese = ks::i18n::LanguageManager::instance().currentLanguageId() == QStringLiteral("zh-CN"); // 标题取当前语言。
+        for (const auto& match : snapshot.behavior.matches)
+        {
+            // 1) 命中必须指向本快照里的一行，且该行在本页可显示释义的窗口内。
+            if (match.rowOffset < 0 || match.rowOffset >= snapshot.rows.size())
+            {
+                continue;
+            }
+            const auto& row = snapshot.rows.at(match.rowOffset); // 命中指向的原行。
+            if (!snapshot.rowWindow.containsSemantic(row.evidenceLane, row.sequence))
+            {
+                continue;
+            }
+            // 2) 通道、段号、原记录序号与来源序号全部一致才算同一条记录。
+            const quint64 sourceSequence = row.archivedApi ? row.archivedApi->sourceSequence
+                : row.network ? row.network->flow.observation.producerSequence.value_or(0)
+                : row.liveSourceSequence.value_or(0); // 与规则求值采用同一来源序号规则。
+            if (row.evidenceLane != match.lane || row.segmentOrdinal != match.segment || row.sequence != match.rawSequence
+                || sourceSequence != match.sourceSequence)
+            {
+                continue;
+            }
+            // 3) 没有标题也没有说明的命中不生成释义行，也不参与着色。
+            const auto& title = chinese && !match.behavior.titleZh.empty() ? match.behavior.titleZh : match.behavior.title;
+            if (title.empty() && SegmentBehaviorSummary(match).isEmpty())
+            {
+                continue;
+            }
+            auto& semantic = semantics[match.rowOffset]; // 这一行的释义，级别取较大值。
+            semantic.severity = std::max(semantic.severity, BehaviorRuleSeverity(match.behavior));
+        }
     }
 }
 
@@ -1938,19 +1986,9 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
 
     createPropagationWindow(); // 同一快照驱动独立全屏图，总览不再为图或占位控件分配高度。
 
-    // 关系来自未接入的字典解析；底部只放可证实的当前记录字段。
-    auto* detailsPane = new QWidget(vertical); // 详情来源说明和规范字段文档。
-    auto* detailsLayout = new QVBoxLayout(detailsPane); // 单一滚动责任在共享详情内。
-    detailsLayout->setContentsMargins(0, 0, 0, 0);
-    detailsLayout->addWidget(createNetworkExportActions(detailsPane)); // 动作与原字段详情共用宿主和对象身份。
-    detailsLayout->addWidget(createTargetActions(detailsPane)); // “转到…”：与事件表右键同一组跳转动作。
-    m_details = new ks::ui::StructuredFieldView(detailsPane);
-    m_details->setObjectName(QStringLiteral("aa_archive_event_details"));
-    m_details->setValueModelProjection();
-    m_details->setHiddenProjectionDeferred();
-    detailsLayout->addWidget(m_details, 1);
-    detailsLayout->addWidget(createObjectEvidence(detailsPane)); // 既有对象引用跟随详情，不挤占传播图主区。
-    vertical->addWidget(detailsPane);
+    // 详情槽：左列“记录详情”（共享字段视图，“转到…”与网络导出在它的搜索行），右列“相关对象”；
+    // 详情槽变窄时两列改为上下排列（OfflineSegmentOverview.DetailsPane.cpp）。
+    auto* detailsPane = createDetailsPane(vertical);
     vertical->setSizes({600, 0});
     vertical->setStretchFactor(0, 3);
     vertical->setStretchFactor(1, 1);
@@ -1973,7 +2011,12 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     m_evidenceBody = vertical;
     evidenceLayout->addWidget(vertical, 1);
     layout->addWidget(m_captureContent, 1);
-    ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_details, this, vertical, upper, detailsPane);
+    auto* detailHost = ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_details, this, vertical, upper, detailsPane);
+    if (detailHost)
+    {
+        // 下方详情展开时占表格与详情合计高度的 40%（默认 25%），字段与相关对象不再挤成底部一条。
+        detailHost->setBottomDetailWeight(400);
+    }
 
     // 绑定归档专用动作，焦点留在用户当前使用的控件。
     connect(m_retry, &QPushButton::clicked, this, [this]() {
@@ -2344,6 +2387,7 @@ bool OfflineSegmentOverview::appendFullStreamRows(const std::shared_ptr<const Se
         return false;
     }
     auto semantics = SegmentEventSemantics(*m_snapshot); // 新快照逐行释义（按命中列表生成，不逐行格式化事件文字）。
+    ApplyRuleLevelSeverity(*m_snapshot, semantics); // 级别判定与报告一致，旧行释义按同一规则比较。
     const auto& oldSemantics = m_model->shownSemantics(); // 模型当前显示的旧快照释义。
     if (oldSemantics.size() != previous->rows.size())
     {
@@ -2414,6 +2458,7 @@ void OfflineSegmentOverview::applyFilters()
     const bool showEtw = m_etwSource->isChecked(); // 显示选择不改变底层ETW采集。
     const bool showNetwork = m_networkSource->isChecked(); // 网络与API/ETW允许并集多选。
     auto semantics = SegmentEventSemantics(*m_snapshot); // 仅完整坐标匹配的命中才进入默认语义视图。
+    ApplyRuleLevelSeverity(*m_snapshot, semantics); // 释义行底色：先看 severity，没有时按 Sigma level（与报告一致）。
     refreshMonitorFilters(); // 只复制原已应用规则，不重新解析配置或启动查询。
     for (qsizetype index = 0; index < m_snapshot->rows.size(); ++index)
     {

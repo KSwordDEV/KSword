@@ -3,6 +3,7 @@
 #include "../UI/StructuredFieldView.h"
 #include "../Internationalization/LanguageManager.h"
 #include "BehaviorInputFormat.h"
+#include "PassiveApiCaptureErrorText.h"
 
 #include <algorithm>
 
@@ -188,9 +189,10 @@ void NativeSessionApiPane::AppendFields(ks::ui::FieldDocument& document, const p
     document.field(QStringLiteral("收到包数"), QString::number(capture.received));
     document.field(QStringLiteral("无效包数"), QString::number(capture.invalidPackets));
     document.field(QStringLiteral("缓冲丢包数"), QString::number(capture.bufferDropped));
-    for (const auto& error : capture.errors) // 每条原控制错误完整保留，原文不当作翻译键。
+    for (const auto& error : capture.errors) // 每条原控制错误逐条显示；原文不当作翻译键，按固定开头对照成中文。
     {
-        document.field(QStringLiteral("采集错误"), QString::fromStdWString(error));
+        // 认出的英文错误显示中文说明（参数放在末尾括号），认不出的原样显示；原文另列在技术信息里。
+        document.field(QStringLiteral("采集错误"), DescribeCaptureDiagnostic(QString::fromStdWString(error)));
     }
 
     // 仅匹配实际来源PID+创建时间，不能拿processes首行或native目标补管道身份。
@@ -259,6 +261,10 @@ void NativeSessionApiPane::AppendFields(ks::ui::FieldDocument& document, const p
     {
         document.field(QStringLiteral("启动阶段代码"),
             QString::fromLatin1(ks::winapi_monitor::CaptureStartupStageName(capture.startup->stage)));
+    }
+    for (const auto& error : capture.errors) // 采集错误原文，复制、导出和与 CLI 回执核对时使用。
+    {
+        document.field(QStringLiteral("采集错误原文"), QString::fromStdWString(error));
     }
 }
 } // namespace ks::behavior_analysis

@@ -1,4 +1,5 @@
 #include "BehaviorReportModel.h"
+#include "BehaviorRuleSeverity.h"
 
 #include <QDateTime>
 #include <QTimeZone>
@@ -163,44 +164,11 @@ QString ReportMetadataText(const json::JsonValue& object, std::string_view key)
     return field && field->tryGetString(value) ? QString::fromStdString(value) : QString();
 }
 
-// 级别映射：先看来源规则原文的 severity；没有时读 Sigma 规则的 level（都不区分大小写）。
-// Sigma 转换规则只有 level 字段，不读它会让这类命中全部显示“未分级”。
+// 级别映射：报告与事件表共用 BehaviorRuleSeverity（先看来源规则原文的 severity，没有时读 Sigma 的 level，
+// 都不区分大小写；critical/high→3，medium→2，low→1，其它→0；rawText 为未改大小写的原级别字符串）。
 int ReportSeverityOf(const Ksword::BehaviorAnalysis::Rules::ApiPresetBehavior& behavior, QString* rawText)
 {
-    if (rawText)
-    {
-        rawText->clear();
-    }
-    const auto* original = FindOriginalRule(behavior); // 规则原文。
-    if (!original)
-    {
-        return 0;
-    }
-    std::string text; // 原级别字符串；非字符串级别不推断。
-    const auto* severity = FindMemberInsensitive(*original, QStringLiteral("severity")); // 原级别成员。
-    if (!severity || !severity->tryGetString(text))
-    {
-        // sigmaLevel：Sigma 规则的级别成员（informational / low / medium / high / critical）。
-        const auto* sigmaLevel = FindMemberInsensitive(*original, QStringLiteral("level"));
-        if (!sigmaLevel || !sigmaLevel->tryGetString(text))
-        {
-            return 0;
-        }
-    }
-    const auto level = QString::fromStdString(text).trimmed().toLower(); // 规范化的级别。
-    if (rawText)
-    {
-        *rawText = QString::fromStdString(text);
-    }
-    if (level == QStringLiteral("critical") || level == QStringLiteral("high"))
-    {
-        return 3;
-    }
-    if (level == QStringLiteral("medium"))
-    {
-        return 2;
-    }
-    return level == QStringLiteral("low") ? 1 : 0;
+    return BehaviorRuleSeverity(behavior, rawText);
 }
 
 // 级别编号转稳定键。

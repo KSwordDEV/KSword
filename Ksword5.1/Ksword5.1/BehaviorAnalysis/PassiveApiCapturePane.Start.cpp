@@ -12,7 +12,9 @@
 #include <QCheckBox>
 #include <QPointer>
 #include "../UI/ParameterWorkspace.h"
+#include <algorithm>
 #include <limits>
+#include <vector>
 
 namespace ks::behavior_analysis
 {
@@ -100,14 +102,58 @@ namespace ks::behavior_analysis
             };
             m_startPanel->cancelStartRequested = [guard]()
             {
-                if (guard && guard->m_busy && !guard->m_stopping)
+                if (guard)
                 {
-                    guard->stop(); // 启动阶段取消：请求原会话停止并撤销已做的准备。
+                    guard->cancelStartup(); // 启动阶段取消：请求原会话停止并撤销已做的准备（与运行屏进度行同一入口）。
                 }
             };
         }
         retranslate(); // 分区标题与选项文字。
         return m_optionsGroup;
+    }
+
+    // 启动阶段取消：有进行中的监控且还没开始停止时，请求原会话停止并撤销已做的准备；其余情况不做任何事。
+    void PassiveApiCapturePane::cancelStartup()
+    {
+        if (m_busy && !m_stopping)
+        {
+            stop();
+        }
+    }
+
+    // 开始面板：项目是否已打开、收尾入口、启动进度（第 k/9 步，可取消）；启动进度变化时另行通知运行屏。
+    void PassiveApiCapturePane::publishStartPanelState()
+    {
+        const auto progress = startupProgress(); // 开始面板与运行屏共用的启动进度；total 为 0 表示不在启动阶段。
+        if (m_startPanel)
+        {
+            m_startPanel->setProjectAvailable(!m_context.manifest.isEmpty() && !m_context.projectId.isEmpty());
+            // 收尾入口：可以直接重试时给“重试收尾”，否则指向后台任务。
+            const auto targets = m_owner ? m_owner->targetStates() : std::vector<Ksword::BehaviorAnalysis::ApiTargetState>{};
+            const bool unresolved = std::any_of(targets.begin(), targets.end(),
+                [](const auto& target) { return !target.cleanupComplete; }); // 是否有目标的收尾还没完成。
+            StartRecoveryAction recovery = StartRecoveryAction::None; // 本次要显示的恢复入口。
+            if (!m_busy && m_currentReceipt.captureRecoveryPending && !m_currentReceipt.captureRecoveryInProgress)
+            {
+                recovery = StartRecoveryAction::RetryCleanup;
+            }
+            else if (!m_busy && m_owner && (m_currentReceipt.cleanupUnconfirmed || unresolved) && !m_currentReceipt.cleanupInProgress)
+            {
+                recovery = StartRecoveryAction::OpenBackgroundTasks;
+            }
+            m_startPanel->setRecoveryAction(recovery);
+            // 启动进度：实时监控已受理、尚未就绪时显示“第 k/9 步”并可取消；total 为 0 时收起进度行。
+            m_startPanel->setStartupProgress(progress.step, progress.total, progress.stage, progress.total > 0);
+        }
+        // 值变化才通知，避免每次刷新按钮资格都重排运行屏的进度行。
+        if (progress != m_publishedStartupProgress)
+        {
+            m_publishedStartupProgress = progress;
+            if (startupProgressChanged)
+            {
+                startupProgressChanged();
+            }
+        }
     }
 
     // 新采样和运行中追加都先解析冻结输入；现场纳入、注入和清退始终属于原采样worker。

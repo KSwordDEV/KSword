@@ -58,6 +58,7 @@ namespace ks::behavior_analysis
         void UpdateMode(); // 按断点类型显示对应行，保留各类型已有输入。
         void Retranslate(); // 重写占位符与随状态变化的提示。
         void ComputeImageSha256(); // 后台计算模块文件的 SHA256 并填入期望值。
+        void PickExport(); // 打开模块选择窗（含导出函数列表），填入模块路径与导出名或 RVA。
         void ApplyDefinition(int index); // 选择定义后带入 RVA、期望散列与条件（条件框为空时）。
         void SelectDefinitionId(const std::string& id); // 载入列表项时按 ID 选中定义；未读到时保留一个临时项。
         void SetEditorStatus(const QString& text, bool warning); // 表单下方的说明行。
@@ -68,6 +69,8 @@ namespace ks::behavior_analysis
         QLineEdit* m_module = nullptr; // 模块完整路径。
         QPushButton* m_browse = nullptr; // 选择模块文件的图标按钮。
         QLineEdit* m_location = nullptr; // 导出名或 RVA。
+        QPushButton* m_pickExport = nullptr; // 从进程模块选择导出函数的图标按钮。
+        QWidget* m_locationRow = nullptr; // 导出名/RVA 输入与选择按钮共用一行。
         QLineEdit* m_imageSha256 = nullptr; // 期望的模块文件 SHA256；私有类型隐藏并保留。
         QPushButton* m_hashButton = nullptr; // 从模块文件计算 SHA256。
         QComboBox* m_definition = nullptr; // 关联的项目断点定义；只有模块 RVA 类型发送。

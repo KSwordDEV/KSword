@@ -25,6 +25,7 @@ class QMenu;
 class QModelIndex;
 class QPushButton;
 class QShortcut;
+class QSplitter;
 class QStackedWidget;
 class QTableView;
 class QTimer;
@@ -181,7 +182,7 @@ namespace ks::behavior_analysis
         // 高危会话动作的统一确认；返回用户是否确认。action 是按钮文字，risk 写后果与恢复方法。
         bool confirmSessionAction(const QString& action, const QString& headline, const QString& risk);
         // —— 三屏切换（OfflineSegmentOverview.Screens.cpp）——
-        // 创建三屏专用的会话行按钮（“返回结果”“导出报告”）并接上导出器通知；bar 为会话行控件。
+        // 创建三屏专用的会话行按钮（“返回结果”“导出报告”），接上导出器通知与启动进度通知；bar 为会话行控件。
         void createScreenActions(QWidget* bar);
         // 收集当前状态量并调用 EvaluateOverviewScreen；只读成员，不修改界面。
         OverviewScreen currentScreen() const;
@@ -224,6 +225,15 @@ namespace ks::behavior_analysis
         QWidget* ensureCaptureEndNotice();
         // 记录“结束监控”点击的结果并刷新说明区：reason 为已翻译的不能执行原因，空串表示已执行（清除旧原因）。
         void showCaptureEndFeedback(const QString& reason);
+        // —— 启动监控的进度（OfflineSegmentOverview.Screens.cpp）——
+        // 刷新运行屏的启动进度行：API 监控已受理、尚未就绪时在会话行下方显示“第 k/9 步：阶段”、进度与取消，
+        // 就绪、出错、开始停止或离开运行屏时收起。applyScreen 末尾与 PassiveApiCapturePane::startupProgressChanged 调用。
+        void updateCaptureStartPresentation();
+        // —— 详情槽（OfflineSegmentOverview.DetailsPane.cpp）——
+        // 创建事件表下方的详情槽并加入 vertical：左列“记录详情”（共享字段视图，“转到…”与网络导出放在它的搜索行左侧），
+        // 右列“相关对象”（createObjectEvidence）；详情槽变窄时两列改为上下排列。
+        // 入参 vertical：事件区与详情共用的纵向分隔器；返回：详情槽控件，交给共享详情宿主登记。
+        QWidget* createDetailsPane(QSplitter* vertical);
         // —— 事件跳转（OfflineSegmentOverview.Navigation.cpp）——
         // 向菜单追加“转到进程 / 文件页定位 / 注册表 / 服务 / 内存工作台”等动作；返回追加的动作数。
         int addEventNavigationActions(QMenu& menu, const SegmentRow& row);
@@ -233,9 +243,9 @@ namespace ks::behavior_analysis
         int addBehaviorRuleActions(QMenu& menu, const SegmentRow& row);
         // 双击事件行：打开该行所属进程的详情；没有 PID 时打开字段详情。
         void openEventRowProcess(const SegmentRow& row, const QModelIndex& index);
-        // 创建详情区上方的“转到”按钮行；返回行控件。
+        // 创建“转到…”按钮行（放在记录详情搜索行左侧的动作组里）；入参 parent 为动作组；返回行控件，默认隐藏。
         QWidget* createTargetActions(QWidget* parent);
-        // 按当前选中记录更新“转到”按钮的可见性与说明。
+        // 按当前选中记录更新“转到”按钮的可见性与说明，并同步整个动作组的显隐。
         void updateTargetActions();
         // 把事件行的进程转成对象工具条可用的冻结目标；没有 PID 与启动时间时返回空。
         std::shared_ptr<const PropagationObjectContext> rowObjectContext(const SegmentRow& row) const;
@@ -378,7 +388,8 @@ namespace ks::behavior_analysis
         QPushButton* m_emptyPrimary = nullptr; // 空态主动作：开始监控或新建项目。
         QPushButton* m_emptySecondary = nullptr; // 空态次动作：查看采样或打开项目。
         QWidget* m_evidenceBody = nullptr; // 瀑布、事件表与详情所在的分隔区，空态时隐藏。
-        QWidget* m_targetActions = nullptr; // 详情区上方的“转到”按钮行。
+        QWidget* m_detailActions = nullptr; // 记录详情搜索行左侧的动作组：“转到…”与网络记录导出；两者都不可用时整组隐藏。
+        QWidget* m_targetActions = nullptr; // 动作组里的“转到…”按钮行。
         QPushButton* m_targetMenuButton = nullptr; // “转到…”按钮，菜单内容随当前记录生成。
         ks::ui::InlineProgressStrip* m_readProgress = nullptr; // 读取采样的页内进度行，带取消。
         quint64 m_readProgressRun = 0; // 当前读取占用的进度轮次，迟到的收尾不会隐藏新一轮进度。

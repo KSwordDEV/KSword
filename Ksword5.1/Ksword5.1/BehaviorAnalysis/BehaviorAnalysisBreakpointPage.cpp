@@ -630,7 +630,7 @@ void BehaviorAnalysisBreakpointPage::prepareLiveSelection()
     }
 }
 
-// 选进程 → 列出模块 → 选模块：只把模块文件名填入表单，RVA 仍由用户填写。
+// 选进程 → 列出模块 → 选模块（可再选导出函数）：填入模块文件名；选了导出函数时切到 RVA 方式并填入它的偏移。
 void BehaviorAnalysisBreakpointPage::pickModuleFromProcess()
 {
     if (m_saving || m_project.id.isEmpty())
@@ -638,12 +638,24 @@ void BehaviorAnalysisBreakpointPage::pickModuleFromProcess()
         return;
     }
     const QPointer<BehaviorAnalysisBreakpointPage> alive(this); // 选择窗期间页面可能关闭。
-    const auto picked = PickProcessModule(this, 0, 0, TrimDefinition(m_module->text()).toString());
+    const bool rvaMode = m_kind->currentData().toInt() == static_cast<int>(LocationKind::Rva); // 当前是否 RVA 方式。
+    const auto picked = PickProcessModule(this, 0, 0, TrimDefinition(m_module->text()).toString(),
+        ModuleExportUse::Rva, rvaMode ? TrimDefinition(m_location->text()).toString() : QString());
     if (!alive || !picked || picked->moduleName.isEmpty())
     {
         return;
     }
     m_module->setText(picked->moduleName);
+    if (picked->exportEntry)
+    {
+        // 导出函数按模块内偏移保存；调试符号方式需要 PDB，这里不改写符号名。
+        const int rvaIndex = m_kind->findData(static_cast<int>(LocationKind::Rva)); // RVA 选项索引。
+        if (rvaIndex >= 0)
+        {
+            m_kind->setCurrentIndex(rvaIndex);
+        }
+        m_location->setText(QStringLiteral("0x%1").arg(QString::number(picked->exportEntry->rva, 16).toUpper()));
+    }
     m_location->setFocus(Qt::OtherFocusReason);
 }
 
@@ -955,7 +967,7 @@ void BehaviorAnalysisBreakpointPage::retranslate()
     m_condition->setBasicExamples(WatchConditionExamples(true));
     m_module->setPlaceholderText(sourceText(QStringLiteral("例如 example.dll；也可点右侧按钮从进程中选择")));
     m_pickModule->setAccessibleName(sourceText(QStringLiteral("从进程中选择模块")));
-    m_pickModule->setToolTip(sourceText(QStringLiteral("选择运行中的进程，从它已加载的模块里选一个，只填写模块文件名。")));
+    m_pickModule->setToolTip(sourceText(QStringLiteral("选择运行中的进程，从它已加载的模块里选一个；选了导出函数时一并填入它的偏移。")));
     m_kindLabel->setText(sourceText(QStringLiteral("定位方式")));
     m_enabled->setText(sourceText(QStringLiteral("启用此断点")));
     m_enabled->setToolTip(sourceText(QStringLiteral("停用的断点仍保存在项目中，但不能在进程中启用。")));

@@ -46,6 +46,12 @@ void SetFieldListGroups(HWND view, std::vector<FieldGroup> groups);
 // SetFieldListEmptyText 设置没有字段时列表中央显示的文字（默认“暂无字段”）。
 void SetFieldListEmptyText(HWND view, const std::wstring& text);
 
+// SetFieldListFilter 只显示名称或值与 query 匹配的字段（不区分大小写；useRegex 为 true 时按正则表达式匹配，
+// 写错的正则按普通文字匹配，与列表筛选框的规则相同）。query 为空时恢复显示全部字段。
+// 调用方式：SetFieldListFilter(view, GetFilterBarText(bar), GetFilterBarRegexEnabled(bar))。
+// 搜索期间分组全部展开，不改写用户记住的折叠状态；复制全部与 BuildFieldListText 仍输出全部字段。
+void SetFieldListFilter(HWND view, const std::wstring& query, bool useRegex = false);
+
 // BuildFieldListText 把全部字段整理成文本（每组“【标题】”开头，每行“名称\t值”），用于复制与导出。
 std::wstring BuildFieldListText(HWND view);
 

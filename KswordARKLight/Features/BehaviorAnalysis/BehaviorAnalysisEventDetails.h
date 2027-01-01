@@ -1,7 +1,8 @@
 #pragma once
 
-// “监控与事件”页的详情区（lg1-27）：事件详情正文接入 Light 共享的 Ui::DetailLayoutHost，
-// 位置跟随全局“详细信息位置”（右侧 / 下方折叠 / 独立窗口），并带查找、复制全部、导出。
+// “监控与事件”页的详情区（lg1-27）：事件详情正文是共享字段视图 Ui::DetailFieldPane（搜索框 + “名称 / 值”字段），
+// 接入 Light 共享的 Ui::DetailLayoutHost，位置跟随全局“详细信息位置”（右侧 / 下方折叠 / 独立窗口），
+// 宿主的查找跳到字段搜索框，复制全部、导出输出全部字段。
 // 同时负责选中网络记录的导出动作，以及从选中事件取地址给内存窗口预填（lg1-19）。
 
 #include "BehaviorAnalysisPageCore.h"
@@ -22,7 +23,7 @@ bool CreateEventDetails(Page& page);
 // 调用：Layout 计算出结果区后调用。宿主不存在时直接返回 area。
 RECT LayoutEventDetails(Page& page, const RECT& area);
 
-// UpdateDetails 按当前选择生成详情文字（结论 → 预览 → 采样概况 → 技术信息）并写进详情正文；
+// UpdateDetails 按当前选择生成详情字段（事件 → 规则命中 → 原始内容 → 采样概况 → 技术信息）并写进详情字段视图；
 // 同时刷新网络导出按钮的资格。调用：选择、发布或语言变化后调用。
 void UpdateDetails(Page& page);
 
@@ -36,7 +37,8 @@ void SetEventDetailsPageVisible(Page& page, bool visible);
 // DestroyEventDetails 先撤下共享详情宿主（归还正文、关闭独立窗口），再由页面销毁正文。调用：WM_DESTROY。
 void DestroyEventDetails(Page& page);
 
-// EventDetailTabStops 返回详情区参与页面 Tab 遍历的控件：详情宿主的按钮（展开/收起、查找、复制、导出），最后是正文。
+// EventDetailTabStops 返回详情区参与页面 Tab 遍历的控件：详情宿主的按钮（展开/收起、查找、复制、导出），
+// 最后是字段视图内部的搜索框、正则开关、清除按钮与字段列表。
 std::vector<HWND> EventDetailTabStops(const Page& page);
 
 // NetworkExportSample 返回当前详情对应的已发布采样（网络记录导出用）；目录草稿与实时行没有导出身份时为空。

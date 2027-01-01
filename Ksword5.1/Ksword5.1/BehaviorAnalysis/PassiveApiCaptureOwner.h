@@ -281,6 +281,9 @@ namespace ks::behavior_analysis
         bool attemptCaptureCleanup(PassiveApiCaptureReceipt& receipt, bool retry, bool otherUnconfirmed);
         void finishCaptureCleanup(PassiveApiCaptureReceipt& receipt,
             bool otherUnconfirmed); // 原worker保留原会话至确认，参数不向GUI暴露。
+        // 收尾是否已确认完成：写入器已关闭、receipt 两项未确认标志为假、没有保留的网络策略 owner。
+        // 只由原采集线程或其退出后的登记任务调用；返回 true 后不得再调用上面两个收尾函数。
+        bool captureCleanupSettled(const PassiveApiCaptureReceipt& receipt) const;
 
         struct NetworkRequest
         {

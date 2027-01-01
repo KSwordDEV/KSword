@@ -276,7 +276,15 @@ namespace ks::behavior_analysis
                 hint = sourceText(QStringLiteral("记录到的事件会显示在这里。"));
             }
             QStringList lines; // 非空的状态与说明，各占一行。
-            const auto status = captureSessionStatus(); // 当前监控的一行状态。
+            auto status = captureSessionStatus(); // 当前监控的状态：首行是结论，后面是收尾与目标等补充行。
+            // 启动步骤已在会话行下方的进度行显示（updateCaptureStartPresentation）时，不再重复首行“正在启动监控 · 第 k/9 步…”，
+            // 只保留目标与收尾等补充行。
+            const bool stepsShown = starting && apiSessionActive() && m_screen == OverviewScreen::Monitoring &&
+                m_apiCapture->startupProgress().total > 0; // 启动进度行此刻是否显示。
+            if (stepsShown)
+            {
+                status = status.section(u'\n', 1);
+            }
             if (!status.isEmpty())
             {
                 lines << status;
