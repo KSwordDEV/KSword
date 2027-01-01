@@ -10,6 +10,7 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/ThemeAccentIcon.h"
 
 #include <QBoxLayout>
@@ -35,8 +36,10 @@
 //    关系图、会话详情、调试工具条；开始表单收起（“添加目标”时借同一面板弹窗打开）；
 // 3) 结果屏（Results）：本次采样的事件、详情、关系图，加“导出报告”和“新的监控”。
 // 判定是 ToolbarCapabilities 的纯函数 EvaluateOverviewScreen；本文件收集状态量并应用显隐。
+// 运行屏的启动阶段在会话行下方显示分步骤启动进度（updateCaptureStartPresentation），就绪后收起。
 // 调用方式：updateLiveControls 末尾调 applyScreen（所有状态变化都经过那里）；
-//          createSessionBar 调 createScreenActions 创建两个新按钮。
+//          createSessionBar 调 createScreenActions 创建两个新按钮；
+//          启动步骤变化时 PassiveApiCapturePane::startupProgressChanged 直接调 updateCaptureStartPresentation。
 // ============================================================
 
 namespace ks::behavior_analysis
@@ -46,6 +49,60 @@ namespace ks::behavior_analysis
     namespace
     {
         constexpr char kReportProgressSlot[] = "behavior_report_export"; // 导出报告进度行的槽位标识。
+        constexpr char kCaptureStartProgressSlot[] = "behavior_capture_start"; // 运行屏启动进度行的槽位标识。
+
+        // CaptureStartRunOwner 作用：启动进度行本轮使用的所有者标签；同一次启动内换步骤不重置已等待秒数。
+        QString CaptureStartRunOwner()
+        {
+            return QStringLiteral("behavior_capture_start");
+        }
+    }
+
+    // 运行屏的启动进度行：API 监控已受理、尚未就绪时，在会话行下方显示“第 k/9 步：阶段”、进度条、已等待秒数与取消；
+    // 就绪、出错、开始停止或离开运行屏时收起。步骤与开始表单里的进度行同一来源（PassiveApiCapturePane::startupProgress），
+    // 取消也走同一入口（cancelStartup）。只改显示，不发起启动或停止。
+    void OfflineSegmentOverview::updateCaptureStartPresentation()
+    {
+        if (!m_sessionBar || !m_apiCapture)
+        {
+            return; // 构造期间会话行尚未创建。
+        }
+        const auto progress = m_apiCapture->startupProgress(); // 当前启动步骤；total 为 0 表示不在启动阶段。
+        const bool starting = m_screen == OverviewScreen::Monitoring && progress.total > 0; // 是否显示进度行。
+        if (!starting)
+        {
+            // 没有在启动（或不在运行屏）：本轮进度行收起；行从未创建过时什么都不做。
+            if (auto* strip = ks::ui::FindInlineProgressSlot(this, kCaptureStartProgressSlot))
+            {
+                ks::ui::FinishInlineProgressOwner(strip, CaptureStartRunOwner());
+            }
+            return;
+        }
+        auto* rootLayout = qobject_cast<QBoxLayout*>(layout()); // 页根纵向布局，进度行插在会话行下方。
+        auto* strip = ks::ui::EnsureInlineProgressSlot(this, rootLayout, m_sessionBar, kCaptureStartProgressSlot);
+        if (!strip)
+        {
+            return;
+        }
+        const auto stage = sourceText(QStringLiteral("第 %1/%2 步：%3"))
+            .arg(progress.step).arg(progress.total).arg(progress.stage); // 与开始表单进度行同一写法。
+        if (!strip->isActive() || ks::ui::InlineProgressRunOwner(strip) != CaptureStartRunOwner())
+        {
+            // 新一轮启动：立即显示（与开始表单一致），总量为步骤数，可取消。
+            strip->setShowDelay(0);
+            ks::ui::BeginInlineProgressRun(strip, CaptureStartRunOwner(), stage, progress.total);
+            const QPointer<OfflineSegmentOverview> alive(this); // 取消回调只在页面仍存活时生效。
+            strip->setCancelHandler([alive]()
+            {
+                if (alive && alive->m_apiCapture)
+                {
+                    alive->m_apiCapture->cancelStartup(); // 请求原会话停止并撤销已做的准备。
+                }
+            });
+            strip->setCancelToolTip(sourceText(QStringLiteral("停止这次启动，已做的准备会被撤销。")));
+        }
+        strip->setStage(stage);
+        strip->setProgress(progress.step, progress.total);
     }
 
     // 创建“返回结果”和“导出报告”两个按钮（先挂在会话行上，由 createSessionBar 统一排列），并接上点击与导出器通知。
@@ -81,6 +138,15 @@ namespace ks::behavior_analysis
         {
             updateReportAction();
         });
+
+        // 启动步骤变化时刷新运行屏的启动进度行；控制器在构造函数前段（createApiCaptureControls）已创建。
+        if (m_apiCapture)
+        {
+            m_apiCapture->startupProgressChanged = [this]()
+            {
+                updateCaptureStartPresentation();
+            };
+        }
     }
 
     // 只读成员：API 监控（准备目标、运行、停止、收尾待重试）或“仅 ETW”监控（运行、停止、收尾待重试）。
@@ -443,6 +509,7 @@ namespace ks::behavior_analysis
         updateReportAction();
         updateEmptyState(); // 运行屏的启动状态随监控进度更新，不只在读取发布时刷新。
         updateCaptureEndPresentation(); // 结束进度行与收尾说明随结束阶段和当前屏切换。
+        updateCaptureStartPresentation(); // 启动进度行只在运行屏的启动阶段显示。
         m_applyingScreen = false;
     }
 }

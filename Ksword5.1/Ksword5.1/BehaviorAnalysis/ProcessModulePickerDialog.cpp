@@ -1,6 +1,7 @@
 #include "../Framework.h"
 #include "ProcessModulePickerDialog.h"
 #include "BehaviorInputFormat.h"
+#include "ModuleExportPane.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
@@ -21,6 +22,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSplitter>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
 
@@ -60,10 +62,12 @@ namespace ks::behavior_analysis
         constexpr int kModuleSizeRole = Qt::UserRole + 3; // 模块大小。
     }
 
-    // 模态选择窗：参数区选进程与筛选，结果区显示模块列表，固定动作栏放“列出模块/使用/取消”。
+    // 模态选择窗：参数区选进程与筛选，结果区显示模块列表（需要时右侧再列出导出函数），
+    // 固定动作栏放“列出模块/使用/取消”。
     std::optional<PickedProcessModule> PickProcessModule(QWidget* parent, std::uint32_t pid,
-        std::uint64_t creation, const QString& preferredModule)
+        std::uint64_t creation, const QString& preferredModule, ModuleExportUse exportUse, const QString& preferredExport)
     {
+        const bool withExports = exportUse != ModuleExportUse::None; // 是否列出导出函数。
         QDialog dialog(parent); // 局部模态窗口，关闭即释放。
         dialog.setObjectName(QStringLiteral("behavior_analysis_module_picker"));
         dialog.setWindowTitle(sourceText(QStringLiteral("选择进程中的模块")));
@@ -75,7 +79,7 @@ namespace ks::behavior_analysis
         workspace->useStackedLayout();
         root->addWidget(workspace);
 
-        // 参数：目标进程、身份行和模块名筛选。
+        // 参数：目标进程、身份行、模块名筛选；需要导出函数时再加导出筛选。
         auto* form = new QFormLayout();
         form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         auto* selector = new ks::ui::ProcessSelector(workspace);
@@ -91,7 +95,13 @@ namespace ks::behavior_analysis
         filter->setClearButtonEnabled(true);
         form->addRow(sourceText(QStringLiteral("目标进程")), selector);
         form->addRow(identity);
-        form->addRow(sourceText(QStringLiteral("筛选")), filter);
+        form->addRow(withExports ? sourceText(QStringLiteral("筛选模块")) : sourceText(QStringLiteral("筛选")), filter);
+        ModuleExportPane* exportPane = nullptr; // 导出函数栏；不需要导出时为空。
+        if (withExports)
+        {
+            exportPane = new ModuleExportPane(workspace, exportUse, preferredExport);
+            form->addRow(sourceText(QStringLiteral("筛选导出函数")), exportPane->searchField());
+        }
         workspace->parameters()->addLayout(form);
         if (!preferredModule.isEmpty())
         {
@@ -100,12 +110,28 @@ namespace ks::behavior_analysis
             ks::ui::StyleParameterSecondaryText(hint);
             workspace->parameters()->addWidget(hint);
         }
+        if (withExports)
+        {
+            auto* exportHint = new QLabel(sourceText(QStringLiteral(
+                "选中模块后，右侧列出它的导出函数；选中一项会一并带回，不选则只带回模块。")), workspace);
+            exportHint->setWordWrap(true);
+            ks::ui::StyleParameterSecondaryText(exportHint);
+            workspace->parameters()->addWidget(exportHint);
+        }
 
         // 结果：状态行 + 模块表；表格只用于选择，操作条为 None。
+        // 需要导出函数时，模块列（状态行 + 模块表）在左，导出函数栏在右，中间可拖动分隔。
+        QWidget* moduleColumn = withExports ? new QWidget(workspace) : nullptr; // 左侧模块列容器。
+        QVBoxLayout* moduleLayout = workspace->results(); // 状态行与模块表所在的布局。
+        if (moduleColumn != nullptr)
+        {
+            moduleLayout = new QVBoxLayout(moduleColumn);
+            moduleLayout->setContentsMargins(0, 0, 0, 0);
+        }
         auto* status = new QLabel(workspace);
         status->setWordWrap(true);
         status->setTextFormat(Qt::PlainText);
-        workspace->results()->addWidget(status);
+        moduleLayout->addWidget(status);
         auto* table = new ks::ui::TableActionTableView(workspace);
         table->setObjectName(QStringLiteral("behavior_analysis_module_picker_table"));
         auto* model = new QStandardItemModel(0, 4, table);
@@ -122,7 +148,20 @@ namespace ks::behavior_analysis
             {{0, QStringLiteral("module")}, {1, QStringLiteral("base")}, {2, QStringLiteral("size")}, {3, QStringLiteral("path")}},
             capabilities);
         ks::ui::ApplyTablePresentation(table);
-        workspace->results()->addWidget(table, 1);
+        moduleLayout->addWidget(table, 1);
+        if (moduleColumn != nullptr)
+        {
+            // 左右两栏按 1:1 起步，不允许把任一栏拖到看不见。
+            auto* split = new QSplitter(Qt::Horizontal, workspace);
+            split->setObjectName(QStringLiteral("behavior_analysis_module_picker_split"));
+            split->setChildrenCollapsible(false);
+            split->setHandleWidth(6);
+            split->addWidget(moduleColumn);
+            split->addWidget(exportPane);
+            split->setStretchFactor(0, 1);
+            split->setStretchFactor(1, 1);
+            workspace->results()->addWidget(split, 1);
+        }
 
         // 动作：列出模块、使用所选模块、取消。
         auto* list = new QPushButton(sourceText(QStringLiteral("列出模块")), workspace);
@@ -145,15 +184,41 @@ namespace ks::behavior_analysis
             const auto selectedPid = selector->resolvedSinglePid(); // 当前输入解释出的 PID。
             return ModuleListRequest{selectedPid, selectedPid ? selector->resolvedSingleCreationTime() : 0};
         };
-        // updateActions：按选区与身份是否一致更新“使用此模块”的可用性与释义。
+        // currentModuleTarget：把当前唯一选中的模块行转成导出栏的目标；没有选中时返回空。
+        const auto currentModuleTarget = [&]() -> std::optional<ModuleExportTarget> {
+            const auto rows = table->selectionModel()->selectedRows(); // 唯一选中行。
+            if (rows.size() != 1 || shown.pid == 0)
+            {
+                return std::nullopt;
+            }
+            const auto* item = model->item(rows.front().row(), 0); // 存放模块数据的单元格。
+            if (item == nullptr)
+            {
+                return std::nullopt;
+            }
+            ModuleExportTarget target; // 交给导出栏的模块值。
+            target.pid = shown.pid;
+            target.creation = shown.creation;
+            target.moduleName = item->text();
+            target.modulePath = item->data(kModulePathRole).toString();
+            target.baseAddress = item->data(kModuleBaseRole).toULongLong();
+            target.sizeBytes = item->data(kModuleSizeRole).toUInt();
+            return target;
+        };
+        // updateActions：按选区、身份是否一致及所选导出能否使用，更新“使用此模块”的可用性与释义。
         const auto updateActions = [&]() {
             const auto current = currentIdentity(); // 当前选择器身份。
             const bool sameProcess = current.pid != 0 && current.pid == shown.pid && current.creation == shown.creation;
             const bool selected = table->selectionModel()->selectedRows().size() == 1;
-            accept->setEnabled(sameProcess && selected);
-            accept->setToolTip(accept->isEnabled() ? sourceText(QStringLiteral("把所选模块带回断点页，不会立即设置断点。"))
+            const QString exportBlocked = exportPane != nullptr ? exportPane->blockedReason() : QString(); // 所选导出不能用的原因。
+            const bool withExport = exportPane != nullptr && exportPane->selectedExport().has_value(); // 是否一并带回导出。
+            accept->setEnabled(sameProcess && selected && exportBlocked.isEmpty());
+            accept->setToolTip(accept->isEnabled()
+                ? (withExport ? sourceText(QStringLiteral("把所选模块和导出函数带回，不会立即设置断点。"))
+                    : sourceText(QStringLiteral("把所选模块带回断点页，不会立即设置断点。")))
                 : !sameProcess ? sourceText(QStringLiteral("请先为当前进程列出模块。"))
-                : sourceText(QStringLiteral("请先在列表中选择一个模块。")));
+                : !selected ? sourceText(QStringLiteral("请先在列表中选择一个模块。"))
+                : exportBlocked);
             list->setEnabled(current.pid != 0 && current.creation != 0);
         };
         // updateIdentity：刷新身份行；换了进程时清空旧列表，避免把旧进程的模块用于新进程。
@@ -168,6 +233,10 @@ namespace ks::behavior_analysis
             {
                 model->removeRows(0, model->rowCount());
                 shown = {};
+                if (exportPane != nullptr)
+                {
+                    exportPane->setTarget(std::nullopt); // 旧进程的导出列表一并清空。
+                }
                 status->setText(sourceText(QStringLiteral("选好进程后点击“列出模块”。")));
                 ks::ui::ApplyStatusRole(status, ks::ui::StatusRole::Idle);
             }
@@ -236,7 +305,7 @@ namespace ks::behavior_analysis
                     }
                     else if (preferredRow >= 0)
                     {
-                        table->selectRow(preferredRow);
+                        table->selectRow(preferredRow); // 选区变化会让导出栏开始读取该模块。
                         table->scrollTo(model->index(preferredRow, 0));
                         status->setText(sourceText(QStringLiteral("共 %1 个模块，已自动选中 %2。"))
                             .arg(model->rowCount()).arg(preferredModule));
@@ -257,13 +326,17 @@ namespace ks::behavior_analysis
                     ks::ui::ApplyStatusRole(status, ks::ui::StatusRole::Error);
                 });
         };
-        // acceptSelection：冻结所选行与当前身份，关闭窗口。
+        // acceptSelection：冻结所选行、所选导出与当前身份，关闭窗口。
         const auto acceptSelection = [&]() {
             const auto rows = table->selectionModel()->selectedRows(); // 唯一选中行。
             const auto current = currentIdentity(); // 确认时的进程身份。
             if (rows.size() != 1 || current.pid != shown.pid || current.creation != shown.creation || shown.pid == 0)
             {
                 return;
+            }
+            if (exportPane != nullptr && !exportPane->blockedReason().isEmpty())
+            {
+                return; // 选了不能用的导出时不确认，原因已在状态行与按钮释义里。
             }
             const auto* item = model->item(rows.front().row(), 0); // 存放模块数据的单元格。
             PickedProcessModule result; // 返回给调用页的值。
@@ -275,6 +348,10 @@ namespace ks::behavior_analysis
             result.modulePath = item->data(kModulePathRole).toString();
             result.baseAddress = item->data(kModuleBaseRole).toULongLong();
             result.sizeBytes = item->data(kModuleSizeRole).toUInt();
+            if (exportPane != nullptr)
+            {
+                result.exportEntry = exportPane->selectedExport(); // 导出栏只在对应当前模块时给出可用项。
+            }
             picked = result;
             dialog.accept();
         };
@@ -285,10 +362,22 @@ namespace ks::behavior_analysis
         QObject::connect(accept, &QPushButton::clicked, &dialog, [&] { acceptSelection(); });
         QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
         QObject::connect(table, &QTableView::doubleClicked, &dialog, [&] { acceptSelection(); });
-        QObject::connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, &dialog, [&] { updateActions(); });
+        QObject::connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, &dialog, [&] {
+            if (exportPane != nullptr)
+            {
+                exportPane->setTarget(currentModuleTarget()); // 换模块时重新列出导出函数。
+            }
+            updateActions();
+        });
+        if (exportPane != nullptr)
+        {
+            exportPane->selectionChanged = [&] { updateActions(); };
+            exportPane->activated = [&] { acceptSelection(); };
+        }
 
         workspace->finish();
-        ks::ui::applyResponsiveWindowGeometry(&dialog, parent, QSize(860, 600), QSize(520, 380));
+        ks::ui::applyResponsiveWindowGeometry(&dialog, parent,
+            withExports ? QSize(1040, 660) : QSize(860, 600), withExports ? QSize(640, 420) : QSize(520, 380));
         updateIdentity();
         if (pid != 0 && creation != 0)
         {
@@ -296,6 +385,13 @@ namespace ks::behavior_analysis
         }
         dialog.exec();
         operation->close(); // 先关闭回投门禁，迟到的枚举结果不再访问已销毁的局部控件。
+        // 局部 lambda 先于 dialog 销毁：断开选区信号并清空导出栏回调，销毁子控件时不再回调它们。
+        QObject::disconnect(table->selectionModel(), nullptr, &dialog, nullptr);
+        if (exportPane != nullptr)
+        {
+            exportPane->selectionChanged = {};
+            exportPane->activated = {};
+        }
         return picked;
     }
 }

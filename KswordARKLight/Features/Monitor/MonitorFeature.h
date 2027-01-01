@@ -8,9 +8,6 @@ namespace Ksword::Features::Monitor {
 // 创建API Monitor、ETW、内核回调和行为分析工作区；子页保持各自唯一采集所有者。
 HWND CreateMonitorFeaturePage(HWND parent, const RECT& bounds);
 
-// 从BehaviorAnalysis项目入口激活所属Monitor工作区中的既有独立API Monitor页。
-bool ActivateApiMonitorFromBehaviorAnalysis(HWND behaviorAnalysisPage);
-
 bool RequestMonitorFeatureProcess(HWND page, DWORD processId);
 
 // AA筛选器复用独立ETW页的原入口；只物化原页面，不启动第二采集会话。

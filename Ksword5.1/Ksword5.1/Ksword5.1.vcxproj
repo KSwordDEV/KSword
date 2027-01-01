@@ -644,6 +644,10 @@
     <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.End.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.CaptureEnd.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.FullStream.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleSeverity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.DetailsPane.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportFileWrite.cpp" />
+    <ClCompile Include="BehaviorAnalysis\ModuleExportPane.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -1478,6 +1482,9 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportHtmlParts.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportEntry.h" />
     <ClInclude Include="BehaviorAnalysis\CaptureEndState.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleSeverity.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportFileWrite.h" />
+    <ClInclude Include="BehaviorAnalysis\ModuleExportPane.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />
@@ -3025,6 +3032,7 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringWrite.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringWriteCapture.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackVectorWriteEffects.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.cpp" />
     <!-- 离线检测及其映像、节视图连续性依赖。 -->
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageHeaderDifference.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageMemoryIntegrity.cpp" />
@@ -3120,6 +3128,7 @@
     <ClInclude Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackXmmContext.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackXmmFacts.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeExecutionEntryRead.h" />
     <ClInclude Include="..\..\shared\evidence\ApiCallerSnapshot.h" />
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />

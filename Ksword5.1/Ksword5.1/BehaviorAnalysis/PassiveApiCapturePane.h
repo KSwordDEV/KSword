@@ -108,6 +108,20 @@ namespace ks::behavior_analysis
         QString endStepText() const;
         // 收尾待重试（或正在重试）时没完成的收尾项；其余阶段返回空列表。收尾说明原文按文本与语言缓存解析结果。
         QVector<CaptureCleanupItem> pendingCleanupItems() const;
+        // —— 启动进度（实现见 PassiveApiCapturePane.cpp / PassiveApiCapturePane.Start.cpp）——
+        // StartupProgress：实时监控已受理、尚未就绪时的启动进度；开始面板与运行屏的进度行共用同一份值。
+        struct StartupProgress
+        {
+            int step = 0; // 已完成的步骤数；0 表示还没有完成任何步骤。
+            int total = 0; // 步骤总数；0 表示不在启动阶段，进度行应收起。
+            QString stage; // 当前阶段的已翻译短标签，如“已准备监控配置”。
+            bool operator==(const StartupProgress&) const = default;
+        };
+        // 读取当前启动进度；只读已发布回执与本端标志，不查询后台。
+        StartupProgress startupProgress() const;
+        // 启动阶段的取消：请求原会话停止并撤销已做的准备；没有在进行的监控或已在停止时不做任何事。
+        // 开始面板与运行屏进度行的取消按钮共用这一入口。
+        void cancelStartup();
         // 兼容旧入口：开始面板已固定提供“启动程序”等方式，这里不再切换任何来源。
         void focusExecutableSource();
         // 开始面板与添加窗口共用的显式入口；运行中提交给原采样，不创建第二owner。
@@ -123,6 +137,8 @@ namespace ks::behavior_analysis
         bool hasSessionDetails() const noexcept { return m_owner != nullptr; }
 
         std::function<void()> statusChanged; // 让总览同步工具提示和底栏。
+        // 启动进度（startupProgress 的值）变化时调用，运行屏据此刷新进度行；回调里不得修改本控制器状态。
+        std::function<void()> startupProgressChanged;
         std::function<void(const SampleRequest&)> registered; // 刷新现有项目目录，不切换用户当前页。
         // 宿主提供查看上下文的禁用原因；无输入，空文本表示可提交，不执行现场查询或改变草稿。
         std::function<QString()> targetContextDisabledReason;
@@ -162,7 +178,8 @@ namespace ks::behavior_analysis
         ks::ui::FieldDocument handoffDocument() const;
         // 若会话详情窗口已打开，用最新回执刷新它；未打开时不做任何工作。
         void renderReceipt();
-        // 把启动阶段、禁用原因对应的收尾入口推给开始面板（若已接上）。
+        // 把启动阶段、禁用原因对应的收尾入口推给开始面板（若已接上）；启动进度变化时调用 startupProgressChanged。
+        // 实现见 PassiveApiCapturePane.Start.cpp。
         void publishStartPanelState();
         // 会话详情追加“没完成的收尾”分区（类别 → 说明）；不在收尾待重试时不追加。实现见 PassiveApiCapturePane.End.cpp。
         void appendPendingCleanup(ks::ui::FieldDocument& document) const;
@@ -206,5 +223,6 @@ namespace ks::behavior_analysis
         mutable QString m_cleanupItemsJson; // 上次解析的收尾说明原文，原文不变时复用解析结果。
         mutable QString m_cleanupItemsLanguage; // 上次解析时的界面语言，切换语言后重新翻译。
         mutable QVector<CaptureCleanupItem> m_cleanupItemsCache; // 上次从收尾说明解析出的收尾项。
+        StartupProgress m_publishedStartupProgress; // 上次通知出去的启动进度；值不变时不重复调用 startupProgressChanged。
     };
 }

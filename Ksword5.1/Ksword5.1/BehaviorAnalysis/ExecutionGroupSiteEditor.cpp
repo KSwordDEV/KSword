@@ -2,6 +2,7 @@
 #include "ExecutionGroupSiteEditor.h"
 #include "GroupControlPresentation.h"
 #include "PrivateAddressWatchFields.h"
+#include "ProcessModulePickerDialog.h"
 #include "RuleConditionEditor.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Control/NativeBreakpointImageIdentity.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectStorage.h"
@@ -24,6 +25,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
@@ -163,10 +165,23 @@ namespace ks::behavior_analysis
         ks::ui::NormalizeToolbarLayout(moduleLayout);
         addRow(QStringLiteral("模块路径"), m_moduleRow);
 
-        // 导出名或 RVA。
-        m_location = new QLineEdit(body);
+        // 导出名或 RVA：输入框 + “从进程模块选择导出函数”图标按钮；仍可手填。
+        m_locationRow = new QWidget(body);
+        auto* locationLayout = new QHBoxLayout(m_locationRow);
+        locationLayout->setContentsMargins(0, 0, 0, 0);
+        locationLayout->setSpacing(8);
+        m_location = new QLineEdit(m_locationRow);
         m_location->setMaxLength(4096);
-        addRow(QStringLiteral("导出名或 RVA"), m_location);
+        m_pickExport = new QPushButton(m_locationRow);
+        m_pickExport->setObjectName(QStringLiteral("execution_group_pick_export"));
+        language.bindToolTip(m_pickExport, {}, QStringLiteral("从进程已加载的模块里选择导出函数，填入模块路径和导出名或 RVA。"));
+        m_pickExport->setAccessibleName(sourceText(QStringLiteral("从进程模块选择导出函数")));
+        KswordTheme::ApplyStandardIconButtonMetrics(m_pickExport);
+        ks::ui::SetThemeButtonIcon(m_pickExport, QIcon(QStringLiteral(":/Icon/process_list.svg")));
+        locationLayout->addWidget(m_location, 1);
+        locationLayout->addWidget(m_pickExport);
+        ks::ui::NormalizeToolbarLayout(locationLayout);
+        addRow(QStringLiteral("导出名或 RVA"), m_locationRow);
         language.bindToolTip(m_location, {}, QStringLiteral("导出名区分大小写；RVA 按十六进制填写（可带 0x），须落在指令开头。"));
 
         // 期望文件 SHA256：输入框 + “从文件计算”。
@@ -234,6 +249,7 @@ namespace ks::behavior_analysis
                 m_module->setText(QDir::toNativeSeparators(path)); // 取消选择时保留原输入。
             }
         });
+        connect(m_pickExport, &QPushButton::clicked, this, [this] { PickExport(); });
         connect(m_hashButton, &QPushButton::clicked, this, [this] { ComputeImageSha256(); });
         connect(m_definition, &QComboBox::currentIndexChanged, this, [this](int index) { ApplyDefinition(index); });
         connect(m_kind, &QComboBox::currentIndexChanged, this, [this] { UpdateMode(); });
@@ -270,7 +286,7 @@ namespace ks::behavior_analysis
         const bool imageWrite = m_kind->currentIndex() == 4; // 映像页写入沿用地址和页数输入。
         m_identity->SetPageExecutionMode(m_kind->currentIndex() == 3 || imageWrite, image, imageWrite);
         m_form->setRowVisible(m_moduleRow, image);
-        m_form->setRowVisible(m_location, image);
+        m_form->setRowVisible(m_locationRow, image);
         m_form->setRowVisible(m_hashRow, image); // 不清除隐藏输入；Prepare 只在模块类型发送。
         m_form->setRowVisible(m_definition, m_kind->currentIndex() == 1); // 定义只发送给模块 RVA 类型。
         m_form->setRowVisible(m_condition, !imageWrite); // 映像页写入暂不支持条件；隐藏的原文保留。
@@ -315,6 +331,36 @@ namespace ks::behavior_analysis
             {
                 SetEditorStatus(sourceText(QStringLiteral("计算 SHA256 时出错，请重试。")), true);
             });
+    }
+
+    // 打开模块选择窗（带导出函数列表）：填入模块路径，选了导出函数时按当前类型填导出名或 RVA；不改目标进程。
+    void ExecutionGroupSiteEditor::PickExport()
+    {
+        PrivateAddressWatchTarget process; // 表单当前所选进程；没选时在选择窗里再选。
+        const bool hasProcess = m_identity->Prepare(process, false, false);
+        const bool rva = m_kind->currentIndex() == 1; // 模块 RVA 类型填偏移，模块导出类型填名称。
+        const QPointer<ExecutionGroupSiteEditor> alive(this); // 模态选择窗期间编辑器可能被销毁。
+        const auto picked = PickProcessModule(this, hasProcess ? process.pid : 0U, hasProcess ? process.creation : 0U,
+            QFileInfo(m_module->text().trimmed()).fileName(), rva ? ModuleExportUse::Rva : ModuleExportUse::Name,
+            m_location->text().trimmed());
+        if (!alive || !picked)
+        {
+            return;
+        }
+        m_module->setText(QDir::toNativeSeparators(picked->modulePath));
+        if (picked->exportEntry)
+        {
+            m_location->setText(rva ? QStringLiteral("0x%1").arg(picked->exportEntry->rva, 0, 16) : picked->exportEntry->name);
+        }
+        // 模块来自别的进程（或表单还没选进程）时提醒：目标进程仍以上方选择为准。
+        if (!hasProcess || picked->pid != process.pid || picked->creation != process.creation)
+        {
+            SetEditorStatus(sourceText(QStringLiteral("模块来自 PID %1，上方的目标进程没有随之改变。")).arg(picked->pid), true);
+        }
+        else
+        {
+            SetEditorStatus({}, false);
+        }
     }
 
     // 后台读取项目里的断点定义，重建下拉框并保留当前选择。

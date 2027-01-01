@@ -15,12 +15,14 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include <QAbstractItemModel>
+#include <QFrame>
 #include <QHeaderView>
 #include <QHashFunctions>
 #include <QHostAddress>
 #include <QLabel>
 #include <QPushButton>
 #include <QItemSelectionModel>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStringList>
 #include <QToolButton>
@@ -1059,14 +1061,27 @@ private:
     bool m_hasGroups = false; // 只在发布新拓扑时变动，批量增删叶项期间保持有效。
 };
 
-// 底部证据图独立于可折叠详情，每个有明确身份的对象节点使用统一菜单。
+// 详情槽右列“相关对象”：事件与对象节点 → 查看回执 → 可能的执行路径（树与断点草稿按钮）。
+// 每个有明确身份的对象节点使用统一菜单；正文在列内滚动，详情槽较矮时各块不互相挤压遮挡。
+// 入参 parent：临时父控件（createDetailsPane 随后把返回的面板放进两列分隔器）；返回：相关对象面板。
 QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
 {
-    auto* panel = new QWidget(parent); // 已选记录的对象引用与查看回执。
+    auto* panel = new QWidget(parent); // 已选记录的对象引用、执行路径与查看回执。
+    panel->setObjectName(QStringLiteral("aa_archive_related_objects"));
     ks::ui::StylePrimaryContentPanel(panel, false);
-    auto* layout = new QVBoxLayout(panel); // 共享内容面内的紧凑证据区。
-    layout->setContentsMargins(8, 8, 8, 8);
-    m_objectStatus = new QLabel(panel);
+    auto* panelLayout = new QVBoxLayout(panel); // 共享内容面的留白；正文放在下面的滚动区里。
+    panelLayout->setContentsMargins(8, 8, 8, 8);
+    panelLayout->setSpacing(0);
+    auto* scroll = new QScrollArea(panel); // 与左侧瀑布栏同一写法：无边框、正文随宽度伸缩，只在放不下时滚动。
+    scroll->setObjectName(QStringLiteral("aa_archive_related_objects_scroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    auto* body = new QWidget(scroll); // 滚动正文：各块按自然高度自上而下排列，多余高度留在底部。
+    auto* layout = new QVBoxLayout(body); // 块与块之间 8px。
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(8);
+    m_objectStatus = new QLabel(body);
     m_objectStatus->setTextFormat(Qt::PlainText);
     m_objectStatus->setWordWrap(true);
     m_objectStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1114,7 +1129,7 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
     };
     auto* menu = new ObjectContextMenu(panel, std::move(callbacks)); // 唯一菜单处理器。
     m_objectMenu = menu; // 关系图节点菜单借同一个处理器填充“对象证据”子菜单。
-    m_objects = new OfflineObjectEvidence(panel, menu);
+    m_objects = new OfflineObjectEvidence(body, menu);
     // 节点身份由采样对象字典解析：进程节点显示“PID · 进程名”；线程对象编号没有来源，保持“身份未确认”。
     m_objects->setObjectResolver([this](const ArchivedObjectObservation& object) -> std::optional<EvidenceObjectLabel> {
         if (!matchesSample(object) || object.kind != ArchivedObjectKind::Process)
@@ -1128,28 +1143,13 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
         }
         return EvidenceObjectLabel{identity->pid, 0, identity->processName};
     });
-    // 保留面板入口，让未选事件与无关系记录都有明确空态。
+    // 1) 事件标题与对象节点（含未选事件、无关系记录的空态），下面是“查看证据”的回执。
     layout->addWidget(m_objects);
     layout->addWidget(m_objectStatus);
-    auto* draftActions = new QWidget(panel); // 证据树动作沿现有工具带自适应换行，不增加外层滚动。
-    auto* draftFlow = new ks::ui::FlowLayout(draftActions, 0, 8, 8);
     auto& language = ks::i18n::LanguageManager::instance(); // 与原页面共用动态双语绑定。
-    m_prepareExecutionAddress = new QPushButton(draftActions);
-    m_prepareExecutionRange = new QPushButton(draftActions);
-    m_prepareExecutionAddress->setObjectName(QStringLiteral("aa_relation_set_exec_breakpoint"));
-    m_prepareExecutionRange->setObjectName(QStringLiteral("aa_relation_set_range_breakpoint"));
-    // 按钮文字随语言切换；悬停提示随当前选择变化，由 updateExecutionDraftActions 设置。
-    language.bindText(m_prepareExecutionAddress, {}, QStringLiteral("设为执行断点"));
-    language.bindText(m_prepareExecutionRange, {}, QStringLiteral("设为范围断点"));
-    draftFlow->addWidget(m_prepareExecutionAddress);
-    draftFlow->addWidget(m_prepareExecutionRange);
-    ks::ui::NormalizeToolbarLayout(draftFlow);
-    layout->addWidget(draftActions);
-    connect(m_prepareExecutionAddress, &QPushButton::clicked, this, [this] { prepareSelectedExecutionDraft(false); });
-    connect(m_prepareExecutionRange, &QPushButton::clicked, this, [this] { prepareSelectedExecutionDraft(true); });
 
-    // 独立展开关系列表。原图、对象菜单和原图的窄窗换行继续由原控件负责。
-    m_archiveRelationToggle = new QToolButton(panel);
+    // 2) 可能的执行路径：展开按钮 + 路径面板（状态、说明、树、断点草稿按钮）。原图、对象菜单和窄窗换行继续由原控件负责。
+    m_archiveRelationToggle = new QToolButton(body);
     m_archiveRelationToggle->setObjectName(QStringLiteral("aa_archive_relation_toggle"));
     m_archiveRelationToggle->setCheckable(true);
     m_archiveRelationToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -1158,10 +1158,11 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
     layout->addWidget(m_archiveRelationToggle, 0, Qt::AlignLeft);
     m_archiveRelationToggle->hide();
 
-    // 与底部面板等宽，树视口独立滚动，不把全部分组行加入页面高度。
-    m_archiveRelationPanel = new QWidget(panel);
-    auto* relationLayout = new QVBoxLayout(m_archiveRelationPanel); // 复用外侧证据面的留白。
+    // 与相关对象列等宽，树视口限高并独立滚动，不把全部分组行加入列高度。
+    m_archiveRelationPanel = new QWidget(body);
+    auto* relationLayout = new QVBoxLayout(m_archiveRelationPanel); // 复用外侧证据面的留白，行距与外层一致。
     relationLayout->setContentsMargins(0, 0, 0, 0);
+    relationLayout->setSpacing(8);
     m_archiveRelationStatus = new QLabel(m_archiveRelationPanel);
     m_archiveRelationStatus->setTextFormat(Qt::PlainText);
     m_archiveRelationStatus->setWordWrap(true);
@@ -1206,8 +1207,28 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
     ks::ui::SetTablePresentationDensity(m_archiveRelationTree, ks::ui::TablePresentationDensity::Compact);
     ks::ui::ApplyTablePresentation(m_archiveRelationTree);
     relationLayout->addWidget(m_archiveRelationTree);
+
+    // 断点草稿按钮作用于树里选中的执行记录，放在树正下方；路径面板收起时一起收起，不再压在上方说明文字上。
+    auto* draftActions = new QWidget(m_archiveRelationPanel); // 按钮行，窄列时自动换行。
+    auto* draftFlow = new ks::ui::FlowLayout(draftActions, 0, 8, 8);
+    m_prepareExecutionAddress = new QPushButton(draftActions);
+    m_prepareExecutionRange = new QPushButton(draftActions);
+    m_prepareExecutionAddress->setObjectName(QStringLiteral("aa_relation_set_exec_breakpoint"));
+    m_prepareExecutionRange->setObjectName(QStringLiteral("aa_relation_set_range_breakpoint"));
+    // 按钮文字随语言切换；悬停提示随当前选择变化，由 updateExecutionDraftActions 设置。
+    language.bindText(m_prepareExecutionAddress, {}, QStringLiteral("设为执行断点"));
+    language.bindText(m_prepareExecutionRange, {}, QStringLiteral("设为范围断点"));
+    draftFlow->addWidget(m_prepareExecutionAddress);
+    draftFlow->addWidget(m_prepareExecutionRange);
+    ks::ui::NormalizeToolbarLayout(draftFlow);
+    relationLayout->addWidget(draftActions);
+    connect(m_prepareExecutionAddress, &QPushButton::clicked, this, [this] { prepareSelectedExecutionDraft(false); });
+    connect(m_prepareExecutionRange, &QPushButton::clicked, this, [this] { prepareSelectedExecutionDraft(true); });
     layout->addWidget(m_archiveRelationPanel);
     m_archiveRelationPanel->hide();
+    layout->addStretch(1); // 多余高度留在列底部，各块保持自然高度。
+    scroll->setWidget(body);
+    panelLayout->addWidget(scroll, 1);
 
     // Qt 原生方向键浏览。双击或 Enter 激活叶项，分组自身只改变展开状态。
     connect(m_archiveRelationToggle, &QToolButton::toggled, this, [this](bool expanded) {

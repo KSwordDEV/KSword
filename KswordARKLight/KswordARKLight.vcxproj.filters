@@ -421,6 +421,7 @@
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="Features\BehaviorAnalysis\ModuleExportDialog.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
@@ -598,6 +599,8 @@
     <ClCompile Include="Ui\ParameterSections.cpp"><Filter>Ui</Filter></ClCompile>
     <ClCompile Include="Ui\ModulePicker.cpp"><Filter>Ui</Filter></ClCompile>
     <ClCompile Include="Ui\ProcessModuleDialog.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\DetailFieldText.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\DetailFieldPane.cpp"><Filter>Ui</Filter></ClCompile>
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverAlpc.cpp"><Filter>ArkDriverClient</Filter></ClCompile>
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverBlind.cpp"><Filter>ArkDriverClient</Filter></ClCompile>
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverDispatch.cpp"><Filter>ArkDriverClient</Filter></ClCompile>
@@ -1081,6 +1084,7 @@
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="Features\BehaviorAnalysis\ModuleExportDialog.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
@@ -1436,6 +1440,8 @@
     <ClInclude Include="Ui\ParameterSections.h"><Filter>Ui</Filter></ClInclude>
     <ClInclude Include="Ui\ModulePicker.h"><Filter>Ui</Filter></ClInclude>
     <ClInclude Include="Ui\ProcessModuleDialog.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\DetailFieldText.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\DetailFieldPane.h"><Filter>Ui</Filter></ClInclude>
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverCapabilities.h">
       <Filter>ArkDriverClient</Filter>
     </ClInclude>
@@ -2604,9 +2610,11 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.cpp" />
     <ClCompile Include="Features\Kernel\KernelCallbackRuleEditorDialog.cpp"><Filter>Features\Kernel</Filter></ClCompile>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.h" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.h" />
   </ItemGroup>
 </Project>

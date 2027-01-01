@@ -683,41 +683,22 @@ void PassiveApiCapturePane::updateControls()
     publishStartPanelState();
 }
 
-// 开始面板：项目是否已打开、收尾入口、启动进度（第 k/9 步，可取消）。
-void PassiveApiCapturePane::publishStartPanelState()
+// 启动进度：实时监控已受理、尚未就绪、没有出错也没在停止时给出“第 k/9 步”的值；其余情况 total 为 0。
+// 开始面板与运行屏的进度行都读这里（publishStartPanelState 见 PassiveApiCapturePane.Start.cpp）。
+PassiveApiCapturePane::StartupProgress PassiveApiCapturePane::startupProgress() const
 {
-    if (!m_startPanel)
-    {
-        return;
-    }
-    m_startPanel->setProjectAvailable(!m_context.manifest.isEmpty() && !m_context.projectId.isEmpty());
-    // 收尾入口：可以直接重试时给“重试收尾”，否则指向后台任务。
-    const auto targets = m_owner ? m_owner->targetStates() : std::vector<Ksword::BehaviorAnalysis::ApiTargetState>{};
-    const bool unresolved = std::any_of(targets.begin(), targets.end(), [](const auto& target) { return !target.cleanupComplete; });
-    StartRecoveryAction recovery = StartRecoveryAction::None; // 本次要显示的恢复入口。
-    if (!m_busy && m_currentReceipt.captureRecoveryPending && !m_currentReceipt.captureRecoveryInProgress)
-    {
-        recovery = StartRecoveryAction::RetryCleanup;
-    }
-    else if (!m_busy && m_owner && (m_currentReceipt.cleanupUnconfirmed || unresolved) && !m_currentReceipt.cleanupInProgress)
-    {
-        recovery = StartRecoveryAction::OpenBackgroundTasks;
-    }
-    m_startPanel->setRecoveryAction(recovery);
-    // 启动进度：实时监控已受理、尚未就绪时显示。
+    StartupProgress progress; // 默认不在启动阶段。
     const bool live = m_owner && (m_owner->request().cooperative || m_owner->request().explicitAttachment || m_owner->request().launched);
-    if (m_busy && live && !m_stopping && !m_currentReceipt.cleanupInProgress && !m_currentReceipt.agentReady
-        && m_currentReceipt.error.isEmpty())
+    if (!m_busy || !live || m_stopping || m_currentReceipt.cleanupInProgress || m_currentReceipt.agentReady
+        || !m_currentReceipt.error.isEmpty())
     {
-        const int step = m_currentReceipt.startup ? static_cast<int>(m_currentReceipt.startup->stage) + 1 : 0; // 已完成的步骤数。
-        const QString stage = m_currentReceipt.startup ? StartupStageText(m_currentReceipt.startup->stage)
-            : sourceText(QStringLiteral("正在准备…"));
-        m_startPanel->setStartupProgress(step, kStartupStageCount, stage, true);
+        return progress;
     }
-    else
-    {
-        m_startPanel->setStartupProgress(0, 0, {}, false);
-    }
+    progress.step = m_currentReceipt.startup ? static_cast<int>(m_currentReceipt.startup->stage) + 1 : 0; // 已完成的步骤数。
+    progress.total = kStartupStageCount;
+    progress.stage = m_currentReceipt.startup ? StartupStageText(m_currentReceipt.startup->stage)
+        : sourceText(QStringLiteral("正在准备…"));
+    return progress;
 }
 
 // 会话详情主文档：本次监控状态、请求或结果来源、规则命中；只使用已发布回执与冻结请求。

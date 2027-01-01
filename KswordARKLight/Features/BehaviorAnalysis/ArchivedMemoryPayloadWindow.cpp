@@ -1,4 +1,5 @@
 #include "ArchivedMemoryPayloadWindow.h"
+#include "BehaviorAnalysisButtonTips.h" // 灰显按钮的原因提示（登记在父窗口上，灰显时才出现）。
 #include "ReplayStatusText.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/MemorySnapshotReader.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectStorage.h"
@@ -87,6 +88,9 @@ struct Window {
     ArchivedMemoryPayloadPrefill prefill;                                      // 打开时的预填参数。
     std::vector<SegmentChoice> segments;                                       // 当前段列表。
     bool segmentsLoaded = false;                                               // 段列表是否已读取完成。
+    bool segmentListFailed = false;                                            // 段列表读取出错且一段也没列出。
+    bool exporting = false;                                                    // 当前后台任务是导出（否则是读取）。
+    DisabledButtonTips disabledTips;                                           // 读取、导出、复制三个按钮灰显时的原因提示。
     std::shared_ptr<const Payload> result; // 显示结果与后来修改的参数草稿分别持有身份。
     std::unique_ptr<Ui::AsyncSnapshotTask<Completion>> task;                   // 读取/导出任务。
     std::unique_ptr<Ui::AsyncSnapshotTask<SegmentList>> listTask;              // 段列表任务。
@@ -249,13 +253,71 @@ bool Idle(const Window& window)
         window.listTask && !window.listTask->running();
 }
 
-// 按当前状态更新按钮可用性与状态行。
+// 返回“读取”“导出”共用的忙碌原因；窗口空闲时返回空串。
+// 调用：BusyReason(window)。入参：窗口状态。返回：一句灰显原因（先说正在做什么，再说何时可用）。
+std::wstring BusyReason(const Window& window)
+{
+    if (window.retiring) {
+        return L"窗口正在关闭";
+    }
+    if (window.choosing) {
+        return L"正在选择保存位置，关闭保存对话框后可用";
+    }
+    if (!window.task || !window.listTask) {
+        return L"窗口还没有准备好";
+    }
+    if (window.listTask->running()) {
+        return L"正在读取内存段列表，读完后可用";
+    }
+    if (window.task->running()) {
+        return window.exporting ? L"正在导出，完成后可用" : L"正在读取，完成后可用";
+    }
+    return {};
+}
+
+// 返回“读取”按钮灰显的原因；可以读取时返回空串。
+// 调用：ReadReason(window)。原因依次为：忙碌、段列表读取失败、采样没有内存段。
+std::wstring ReadReason(const Window& window)
+{
+    auto busy = BusyReason(window); // 正在进行的其它操作。
+    if (!busy.empty()) {
+        return busy;
+    }
+    if (window.segments.empty()) {
+        return window.segmentListFailed ? L"内存段列表读取失败，关闭窗口后重新打开再试"
+            : L"该采样没有保存内存内容，没有可读取的内存段";
+    }
+    return {};
+}
+
+// 返回“导出”按钮灰显的原因；可以导出时返回空串。
+// 调用：ExportReason(window)。原因依次为：忙碌、还没有读取结果、结果里没有字节。
+std::wstring ExportReason(const Window& window)
+{
+    auto busy = BusyReason(window); // 正在进行的其它操作。
+    if (!busy.empty()) {
+        return busy;
+    }
+    if (!window.result) {
+        return L"还没有读取结果，先选择内存段并点击“读取”";
+    }
+    if (window.result->bytes.empty()) {
+        return L"上次读取没有可导出的字节";
+    }
+    return {};
+}
+
+// 按当前状态更新按钮可用性、灰显原因与状态行。
 void Refresh(Window& window)
 {
     const bool idle = Idle(window); // 是否可以开始新操作。
     ::EnableWindow(window.read, idle && !window.segments.empty());
     ::EnableWindow(window.save, idle && window.result && !window.result->bytes.empty());
     ::EnableWindow(window.copy, !window.shownDetails.empty());
+    // 灰显原因只在按钮灰显时出现；按钮可用时挂在按钮上的普通释义照常显示。
+    window.disabledTips.SetReason(window.read, ReadReason(window));
+    window.disabledTips.SetReason(window.save, ExportReason(window));
+    window.disabledTips.SetReason(window.copy, window.shownDetails.empty() ? std::wstring(L"还没有详情，读取后可以复制") : std::wstring());
     Ui::SetParameterStatus(window.status, window.statusKind, window.statusText);
 }
 
@@ -334,6 +396,7 @@ void Layout(Window& window)
     const int detailTop = actionTop + actionHeight + gap;
     const int detailHeight = (std::max)(1, static_cast<int>(bounds.bottom) - detailTop - edge);
     ::MoveWindow(window.details, edge, detailTop, width, detailHeight, TRUE);
+    window.disabledTips.Refresh(); // 按钮移动后，灰显原因提示的矩形跟着更新。
 }
 
 // 当前选中的段；没有选择时返回空。
@@ -360,6 +423,7 @@ void PopulateSegments(Window& window, SegmentList list)
 {
     window.segments = std::move(list.segments);
     window.segmentsLoaded = true;
+    window.segmentListFailed = window.segments.empty() && !list.problem.empty(); // 供“读取”灰显原因区分失败与真没有段。
     ::SendMessageW(window.ordinal, CB_RESETCONTENT, 0, 0);
     if (window.segments.empty()) {
         ::SendMessageW(window.ordinal, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"没有可导出的内存段"));
@@ -442,6 +506,7 @@ void StartRead(Window& window)
     // 后台读取；完成前已显示的结果与导出保持不变。
     SetStatus(window, Ui::ParameterStatusKind::Running,
         L"正在读取第 " + std::to_wstring(request.ordinal) + L" 段…（已显示的结果保留）");
+    window.exporting = false; // 本次后台任务是读取，灰显原因写“正在读取”。
     window.task->request([request] { return Read(request); },
         [&window](std::uint64_t, std::optional<Completion>&& result, std::exception_ptr exception) {
             if (exception || !result) {
@@ -488,6 +553,7 @@ void Export(Window& window)
         return;
     }
     SetStatus(window, Ui::ParameterStatusKind::Running, L"正在导出…");
+    window.exporting = true; // 本次后台任务是导出，灰显原因写“正在导出”。
     window.task->request([payload, destination] {
         Completion result; // 导出结果文字。
         const auto saved = Ui::WriteBinaryToDestination(destination, payload->bytes,
@@ -599,6 +665,8 @@ bool Create(Window& window)
     Ui::SetToolTipText(window.tooltip, window.ordinal, L"选择要读取的内存段");
     Ui::SetToolTipText(window.tooltip, window.base, L"十六进制地址，可省略 0x；需与长度同时填写");
     Ui::SetToolTipText(window.tooltip, window.length, L"十进制字节数；需与起始地址同时填写");
+    // 灰显原因提示：灰显的按钮收不到鼠标消息，原因提示登记在窗口上，由 Refresh 按状态更新。
+    static_cast<void>(window.disabledTips.Create(window.hwnd));
 
     // 预填参数：地址以 0x 十六进制、长度以十进制写入，并立即显示回显。
     if (window.prefill.base) ::SetWindowTextW(window.base, Ui::FormatAddress(*window.prefill.base).c_str());
@@ -701,6 +769,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
             ::DestroyWindow(window->tooltip); // 提示窗口按顶层窗口归属，需要手动销毁。
             window->tooltip = nullptr;
         }
+        window->disabledTips.Destroy(); // 灰显原因提示窗口同样按顶层窗口归属，一并销毁。
         break;
     case WM_NCDESTROY:
         if (window->task) window->task->cancel();

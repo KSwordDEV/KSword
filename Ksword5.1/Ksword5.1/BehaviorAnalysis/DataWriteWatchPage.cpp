@@ -1879,7 +1879,7 @@ namespace
                 : sourceText(QStringLiteral("请填写导出函数名。")))
             : !QFileInfo(m_image->text().trimmed()).isAbsolute() ? sourceText(QStringLiteral("请选择测试程序。"))
             : sourceText(QStringLiteral("请填写数据导出名。")); // 启动按钮不可用的原因。
-        actionHint(m_browse, sourceText(imageAttachmentDraft ? QStringLiteral("从进程中选择模块") : launchDraft
+        actionHint(m_browse, sourceText(imageAttachmentDraft ? QStringLiteral("从进程中选择模块和导出函数") : launchDraft
             ? QStringLiteral("选择要启动的程序") : QStringLiteral("选择测试程序")),
             sourceText(QStringLiteral("监控进行中不能更换程序或模块。")));
         actionHint(m_start, sourceText(imageWriteDraft || privateDraft || imageAttachmentDraft
@@ -2441,7 +2441,7 @@ namespace
         }
     }
 
-    // 模块方式且已选进程：在该进程已加载的模块里选；否则打开文件选择框。
+    // 模块方式且已选进程：在该进程已加载的模块里选，可一并选导出函数填入导出名或 RVA；否则打开文件选择框。
     void DataWriteWatchPage::browseTarget()
     {
         const auto kind = m_siteKind->currentData().toInt(); // 当前监视方式。
@@ -2450,11 +2450,18 @@ namespace
         if (imageAttachment && m_privateFields->Prepare(process, false, false))
         {
             const QPointer<DataWriteWatchPage> alive(this); // 模态选择窗期间页面可能关闭。
+            const auto exportUse = kind == 6 ? ModuleExportUse::Name : ModuleExportUse::Rva; // 导出名方式或 RVA 方式。
             const auto picked = PickProcessModule(this, process.pid, process.creation,
-                QFileInfo(m_image->text().trimmed()).fileName());
+                QFileInfo(m_image->text().trimmed()).fileName(), exportUse, m_export->text().trimmed());
             if (alive && picked && !m_owner)
             {
                 m_image->setText(picked->modulePath);
+                if (picked->exportEntry)
+                {
+                    // 选了导出函数：导出名方式填名称，RVA 方式填十六进制偏移。
+                    m_export->setText(kind == 6 ? picked->exportEntry->name
+                        : QStringLiteral("0x%1").arg(picked->exportEntry->rva, 0, 16));
+                }
             }
             return;
         }

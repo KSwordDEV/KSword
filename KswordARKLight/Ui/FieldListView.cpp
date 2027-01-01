@@ -6,6 +6,7 @@
 #include "ExportUtil.h"
 #include "ListViewUtil.h"
 #include "MenuUtil.h"
+#include "VirtualListView.h" // 搜索字段时复用列表筛选框的同一匹配规则（不区分大小写 / 正则）。
 
 #include <commctrl.h>
 #include <windowsx.h>
@@ -51,6 +52,9 @@ struct FieldListState {
     std::wstring emptyText = L"暂无字段";         // 空列表时中央显示的文字。
     std::map<std::wstring, bool> collapsedByTitle; // 用户折叠/展开过的分组状态（按标题记忆）。
     std::wstring infoTipBuffer;                   // 悬停提示文字缓冲。
+    std::wstring filterQuery;                     // 当前搜索文字；空表示显示全部字段。
+    bool filterRegex = false;                     // 搜索文字是否按正则表达式匹配。
+    bool filteredView = false;                    // 列表当前是否是搜索结果（此时分组全部展开，不记忆折叠状态）。
 };
 
 // StateFromWindow 取出容器状态。
@@ -110,7 +114,8 @@ const FieldEntry* SelectedEntry(const FieldListState& state)
 // RememberCollapseState 记下当前各分组是否折叠，下次替换字段时沿用用户的选择。
 void RememberCollapseState(FieldListState& state)
 {
-    if (!state.groupView) {
+    // 搜索结果里的分组是临时全部展开的，不能当成用户的选择记下来。
+    if (!state.groupView || state.filteredView) {
         return;
     }
     for (std::size_t index = 0; index < state.groups.size(); ++index) {
@@ -136,15 +141,47 @@ void Rebuild(FieldListState& state)
         [](const FieldGroup& group) { return !group.title.empty(); });
     ListView_EnableGroupView(state.list, state.groupView ? TRUE : FALSE);
 
+    // 搜索时先算出要显示的字段：名称、显示值、复制值任一匹配即保留（与列表筛选框同一规则）。
+    const bool filtering = !state.filterQuery.empty(); // 本次是否按搜索文字筛选。
+    std::vector<bool> keep;                             // 按扁平下标记录字段是否显示。
+    if (filtering) {
+        std::vector<VirtualListRow> candidates; // 每个字段一行，三列依次为名称、显示值、复制值。
+        for (const FieldGroup& group : state.groups) {
+            for (const FieldEntry& entry : group.fields) {
+                VirtualListRow row;
+                row.cells = { entry.name, entry.value, entry.copyValue };
+                candidates.push_back(std::move(row));
+            }
+        }
+        keep.assign(candidates.size(), false);
+        for (const std::size_t matched : VirtualListView::FilterRowIndexes(candidates, state.filterQuery, state.filterRegex)) {
+            if (matched < keep.size()) {
+                keep[matched] = true;
+            }
+        }
+    }
+    state.filteredView = filtering;
+
+    std::size_t flatIndex = 0; // 当前字段在全部字段中的扁平下标，与 keep 对应。
     for (std::size_t groupIndex = 0; groupIndex < state.groups.size(); ++groupIndex) {
         const FieldGroup& group = state.groups[groupIndex];
         const int groupId = static_cast<int>(groupIndex) + 1; // 分组编号（从 1 起）。
+        const std::size_t groupStart = flatIndex;            // 本组第一个字段的扁平下标。
+        flatIndex += group.fields.size();
+        // 搜索时本组没有匹配字段就整组跳过，不插入空分组标题。
+        if (filtering && std::none_of(keep.begin() + static_cast<std::ptrdiff_t>(groupStart),
+                keep.begin() + static_cast<std::ptrdiff_t>(flatIndex), [](bool value) { return value; })) {
+            continue;
+        }
         if (state.groupView) {
-            // 折叠状态：用户操作过的按记忆，否则按默认值；不可折叠的组始终展开。
+            // 折叠状态：用户操作过的按记忆，否则按默认值；不可折叠的组始终展开；搜索期间全部展开。
             bool collapsed = group.collapsedByDefault;
             const auto remembered = state.collapsedByTitle.find(group.title);
             if (remembered != state.collapsedByTitle.end()) {
                 collapsed = remembered->second;
+            }
+            if (filtering) {
+                collapsed = false;
             }
             std::wstring header = group.title; // LVGROUP 需要可写指针。
             LVGROUP native{};
@@ -157,6 +194,9 @@ void Rebuild(FieldListState& state)
             ListView_InsertGroup(state.list, -1, &native);
         }
         for (std::size_t fieldIndex = 0; fieldIndex < group.fields.size(); ++fieldIndex) {
+            if (filtering && !keep[groupStart + fieldIndex]) {
+                continue; // 搜索时不匹配的字段不显示；复制全部仍从 state.groups 输出。
+            }
             const FieldEntry& entry = group.fields[fieldIndex];
             std::wstring name = entry.name;                 // 名称列文字。
             std::wstring value = DisplayValue(entry.value); // 值列文字（单行）。
@@ -291,7 +331,10 @@ bool HandleNotify(FieldListState& state, const NMHDR& header, LRESULT& result)
     case LVN_GETEMPTYMARKUP: {
         auto& markup = const_cast<NMLVEMPTYMARKUP&>(reinterpret_cast<const NMLVEMPTYMARKUP&>(header));
         markup.dwFlags = EMF_CENTERED;
-        ::lstrcpynW(markup.szMarkup, state.emptyText.c_str(), L_MAX_URL_LENGTH);
+        // 搜索没有结果时说明是“没有匹配”，和“本来就没有字段”区分开。
+        const std::wstring emptyText = state.filteredView && !state.groups.empty()
+            ? std::wstring(L"没有匹配的字段，换个搜索词或清空搜索框") : state.emptyText; // 本次显示的空列表文字。
+        ::lstrcpynW(markup.szMarkup, emptyText.c_str(), L_MAX_URL_LENGTH);
         result = TRUE;
         return true;
     }
@@ -433,6 +476,23 @@ void SetFieldListEmptyText(HWND view, const std::wstring& text)
     if (state->list) {
         ::InvalidateRect(state->list, nullptr, TRUE);
     }
+}
+
+void SetFieldListFilter(HWND view, const std::wstring& query, const bool useRegex)
+{
+    FieldListState* state = StateFromWindow(view);
+    if (!state || !state->list) {
+        return;
+    }
+    // 条件没变时不重建，避免列表滚动位置与选中行被重置。
+    if (state->filterQuery == query && state->filterRegex == useRegex) {
+        return;
+    }
+    RememberCollapseState(*state); // 进入搜索前先记下用户当前的折叠选择（搜索中不会改写）。
+    state->filterQuery = query;
+    state->filterRegex = useRegex;
+    Rebuild(*state);
+    Layout(*state);
 }
 
 std::wstring BuildFieldListText(HWND view)

@@ -300,14 +300,17 @@ namespace
 
 namespace
 {
-    // 一条规则命中的位置与规则，后接全部命中行为；位置写成“采样数据 raw/段 #序号”放在括号里。
+    // 一条规则命中的位置与规则，后接全部命中行为；位置写成“采样数据第 N 段第 M 条”放在括号里。
     // 调用：AppendRuleMatch(text, L"命中", segment, match)。入参：目标文本、行标签、段号与命中。无返回值。
     void AppendRuleMatch(std::wstring& text, const wchar_t* label, std::uint64_t segment,
         const Ksword::BehaviorAnalysis::Rules::ApiPresetMatch& match)
     {
+        // 行首：标签、API 名与规则 ID。
         text += L"\r\n" + std::wstring(label) + L"：" + ks::r3::process::Utf8ToWide(match.api) + L" · 规则 " +
-            ks::r3::process::Utf8ToWide(match.ruleId) + L"（采样数据 raw/" + std::to_wstring(segment) +
-            L" #" + std::to_wstring(match.rawSequence) + L"，来源序号 " + std::to_wstring(match.sourceSequence) + L"）";
+            ks::r3::process::Utf8ToWide(match.ruleId);
+        // 括号里：采样数据中的段号与条目序号，再接来源序号（与 NativeSessionApiFields 的命中写法一致）。
+        text += L"（采样数据第 " + std::to_wstring(segment) + L" 段第 " + std::to_wstring(match.rawSequence) +
+            L" 条，来源序号 " + std::to_wstring(match.sourceSequence) + L"）";
         text += ApiBehaviorDetails(ApiMatchBehaviors(match)); // 一份原包坐标承载全部行为，不按命中扩增原包计数。
     }
 
@@ -318,14 +321,16 @@ namespace
             : std::wstring(L"未知");
     }
 
-    // 候选一侧在采样数据里的位置，缺失时写“未知”。
+    // 候选一侧在采样数据里的位置，写成“第 N 段第 M 条”；缺失时写“位置未知”。
+    // 调用：L"（采样数据位置：写入 " + ReceiptLocation(latest.write) + L"）"。入参：候选一侧的记录引用。返回位置文字。
     std::wstring ReceiptLocation(const Ksword::BehaviorAnalysis::Detection::EvidenceRef& evidence)
     {
         if (!evidence.raw)
         {
-            return L"未知";
+            return L"位置未知";
         }
-        return L"raw/" + std::to_wstring(evidence.raw->segmentOrdinal) + L" #" + std::to_wstring(evidence.raw->sequence);
+        return L"第 " + std::to_wstring(evidence.raw->segmentOrdinal) + L" 段第 " +
+            std::to_wstring(evidence.raw->sequence) + L" 条";
     }
 }
 
@@ -432,7 +437,7 @@ namespace
                 ReceiptProcess(latest.targetPid, latest.targetCreationFileTime);
             text += L"\r\n  写入起始地址 " + Ui::FormatAddress(latest.writtenAddress) + L"，实际写入 " +
                 std::to_wstring(latest.writtenBytes) + L" 字节，请求线程入口 " + Ui::FormatAddress(latest.requestedStartAddress) +
-                L"（写入 " + ReceiptLocation(latest.write) + L"，创建线程 " + ReceiptLocation(latest.threadCreate) + L"）";
+                L"（采样数据位置：写入 " + ReceiptLocation(latest.write) + L"，创建线程 " + ReceiptLocation(latest.threadCreate) + L"）";
         }
         text += L"\r\n  范围：只关联实际写入与之后的线程创建请求；线程是否执行需看执行记录。";
 
@@ -446,7 +451,7 @@ namespace
                 std::to_wstring(latest.targetTid) + L" · " + Ui::FormatStartedAt(latest.targetThreadCreationFileTime);
             text += L"\r\n  写入起始地址 " + Ui::FormatAddress(latest.writtenAddress) + L"，实际写入 " +
                 std::to_wstring(latest.writtenBytes) + L" 字节，APC 例程 " + Ui::FormatAddress(latest.requestedRoutineAddress) +
-                L"（写入 " + ReceiptLocation(latest.write) + L"，APC 入队 " + ReceiptLocation(latest.queue) + L"）";
+                L"（采样数据位置：写入 " + ReceiptLocation(latest.write) + L"，APC 入队 " + ReceiptLocation(latest.queue) + L"）";
         }
         text += L"\r\n  范围：入队成功后 APC 是否投递或执行需看执行记录；例程地址为请求值。";
 
@@ -461,7 +466,7 @@ namespace
             text += L"\r\n  写入起始地址 " + Ui::FormatAddress(latest.writtenAddress) + L"，实际写入 " +
                 std::to_wstring(latest.writtenBytes) + L" 字节，请求 IP " + Ui::FormatAddress(latest.requestedIp) +
                 L"，请求 SP " + Ui::FormatAddress(latest.requestedSp) + L"，" + std::to_wstring(latest.contextArchitecture) +
-                L" 位上下文（写入 " + ReceiptLocation(latest.write) + L"，上下文请求 " + ReceiptLocation(latest.context) + L"）";
+                L" 位上下文（采样数据位置：写入 " + ReceiptLocation(latest.write) + L"，上下文请求 " + ReceiptLocation(latest.context) + L"）";
         }
         text += L"\r\n  范围：IP、SP 与寄存器组都是请求值；上下文是否生效、之后是否执行需看执行记录。";
 

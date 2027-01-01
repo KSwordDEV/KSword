@@ -136,6 +136,14 @@ std::wstring ProcessIdentityLabel(const RecordedProcessNames& names, std::uint64
     return ProcessName(name, processId) + L" · " + Ui::FormatStartedAt(creation);
 }
 
+// 输入记录所属的数据类别、段号与序号，返回“采样数据第 N 段第 M 条”这类位置文字，放在节点标题末尾括号里。
+// 调用：RecordLocationText(L"采样数据", 1, 5)。入参：类别名称（采样数据／原生执行记录／网络记录／ETW 记录）、段号、序号。
+// 返回：一行位置文字；不带括号，由调用方决定放置方式。
+std::wstring RecordLocationText(const wchar_t* stream, std::uint64_t segment, std::uint64_t sequence)
+{
+    return std::wstring(stream) + L"第 " + std::to_wstring(segment) + L" 段第 " + std::to_wstring(sequence) + L" 条";
+}
+
 // 输入已核验网络行，输出“协议 方向 · 本地 → 远端 · 进程”叶标题；采样数据位置放在末尾括号。
 // streamKind 只参与恢复选择的定位键，不再显示。
 std::wstring NetworkLeafText(const EvidenceRecord& row, std::uint32_t /*streamKind*/)
@@ -145,8 +153,9 @@ std::wstring NetworkLeafText(const EvidenceRecord& row, std::uint32_t /*streamKi
     const auto transport = flow.transport == NetworkTransport::Tcp ? L"TCP" : L"UDP";
     const auto family = flow.family == NetworkFamily::IPv6 ? L"IPv6" : L"IPv4";
     const auto direction = flow.direction == NetworkDirection::Outbound ? L"出站" : L"入站";
-    const auto directory = row.lane == RawEvidenceLane::NetworkTraffic ? L"raw-network" :
-        row.lane == RawEvidenceLane::MixedEtw ? L"raw-etw" : L"raw";
+    // 记录所在的数据类别：独立网络流量、混合 ETW 或 API 采样数据，只用于末尾位置文字。
+    const auto directory = row.lane == RawEvidenceLane::NetworkTraffic ? L"网络记录" :
+        row.lane == RawEvidenceLane::MixedEtw ? L"ETW 记录" : L"采样数据";
     std::wstring name; // 已保存的映像名，只用于展示。
     if (record.processImage && !record.processImage->name.empty())
     {
@@ -158,8 +167,7 @@ std::wstring NetworkLeafText(const EvidenceRecord& row, std::uint32_t /*streamKi
     return std::wstring(transport) + L"/" + family + L" " + direction + L" · " +
         NetworkEndpointText(flow.family, flow.sourceField) + L" → " + NetworkEndpointText(flow.family, flow.destinationField) +
         L" · " + ProcessName(name, flow.processId) + NetworkAttributionText(flow.processAttribution) +
-        L"（" + directory + L"/" + std::to_wstring(record.segmentOrdinal) + L" #" +
-        std::to_wstring(record.flow.recordSequence) + L"）";
+        L"（" + RecordLocationText(directory, record.segmentOrdinal, record.flow.recordSequence) + L"）";
 }
 
 // 输入原行，输出真实坐标，不使用当前表格下标。
@@ -180,14 +188,14 @@ NetworkKey NetworkCoordinate(const EvidenceRecord& row, std::uint32_t streamKind
         {row.lane, record.segmentOrdinal, record.flow.recordSequence, record.flow.recordOffset}};
 }
 
-// 输入双方原行与角色，输出“角色：API（raw/段 #序号）”叶标题；kind 是候选类型，请求不冒充执行。
+// 输入双方原行与角色，输出“角色：API（采样数据第 N 段第 M 条）”叶标题；kind 是候选类型，请求不冒充执行。
 std::wstring LeafText(const EvidenceRecord& row, bool write, int kind)
 {
     const wchar_t* role = write ? L"写入" : kind == 6 ? L"回调进入前观察" : kind == 5 ? L"上下文恢复请求"
         : kind == 4 ? L"恢复线程请求" : kind == 3 ? L"内存范围请求" : kind == 2 ? L"设置上下文请求"
         : kind == 1 ? L"APC 入队" : L"创建线程"; // 节点角色名称。
-    return std::wstring(role) + L"：" + row.apiClue + L"（raw/" + std::to_wstring(row.segmentOrdinal) + L" #" +
-        std::to_wstring(row.sequence) + L"）";
+    return std::wstring(role) + L"：" + row.apiClue + L"（" +
+        RecordLocationText(L"采样数据", row.segmentOrdinal, row.sequence) + L"）";
 }
 
 // 输入无损协议整数，输出无前缀大写十六进制地址；零值仍保留为零。
@@ -668,8 +676,8 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
             row.write = candidate.write.value_or(EvidenceRecord{});
             row.request = candidate.request;
             row.kind = candidate.kind == 6 ? 15 : candidate.kind == 5 ? 14 : candidate.kind == 4 ? 9 : candidate.kind + 3; // 显式映射，AACB1不撞线程恢复根。
-            row.title = candidate.request.apiClue + L" → 原生执行（raw-native/" +
-                std::to_wstring(candidate.nativeOrdinal) + L" #" + std::to_wstring(candidate.nativeSequence) + L"）";
+            row.title = candidate.request.apiClue + L" → 原生执行（" +
+                RecordLocationText(L"原生执行记录", candidate.nativeOrdinal, candidate.nativeSequence) + L"）";
             const auto* sameProcess = candidate.sourceDocument.find("sameProcess"); // 与 Qt 同读规范来源，不从 PID 或标题猜测作用域。
             bool localContinuation = false; // 只有显式布尔字段才允许展示本地或跨进程标签。
             if (candidate.kind != 3 && sameProcess && sameProcess->tryGetBool(localContinuation))
@@ -851,7 +859,7 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
             }
             // 调用结果只消费本包返回值；采样数据位置放在末尾括号。
             const auto leaf = Insert(hwnd_, parent, row.apiName + (succeeded ? L"：创建成功" : L"：创建失败") +
-                L"（raw/" + std::to_wstring(row.segmentOrdinal) + L" #" + std::to_wstring(row.sequence) + L"）", value + 2);
+                L"（" + RecordLocationText(L"采样数据", row.segmentOrdinal, row.sequence) + L"）", value + 2);
             if (selectedProcessCreate == Coordinate(row))
             {
                 TreeView_SelectItem(hwnd_, actor && selectedProcessCreateRole == 0 ? actor :
@@ -996,13 +1004,13 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
                     text += L" · " + (nativeTarget.first ? processLabel(nativeTarget.first, nativeTarget.second) : std::wstring(L"进程未知")) +
                         L" · TID " + number(thread, "tid", false) +
                         L" · IP " + number(native, "instructionAddress", true) +
-                        L"（raw-native/" + std::to_wstring(pair.execution->nativeOrdinal) + L" #" +
-                        std::to_wstring(pair.execution->nativeSequence) + L"）";
+                        L"（" + RecordLocationText(L"原生执行记录", pair.execution->nativeOrdinal,
+                            pair.execution->nativeSequence) + L"）";
                 }
                 if (pair.execution && side == 1 && pair.execution->kind == 3)
                 {
-                    text = L"API 请求：" + pair.request.apiClue + L"（raw/" + std::to_wstring(pair.request.segmentOrdinal) +
-                        L" #" + std::to_wstring(pair.request.sequence) + L"）";
+                    text = L"API 请求：" + pair.request.apiClue + L"（" +
+                        RecordLocationText(L"采样数据", pair.request.segmentOrdinal, pair.request.sequence) + L"）";
                 }
                 if (pair.execution && side == 0 && !pair.execution->write)
                 {
@@ -1094,7 +1102,7 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
         {
             const auto& entry = history_[index]; // 原生流段号及实际记录坐标不借用API原行。
             const auto text = NativeObservationText(entry) + nameSuffix(RecordedNativeTarget(entry.sourceDocument)) +
-                L"（raw-native/" + std::to_wstring(entry.nativeOrdinal) + L" #" + std::to_wstring(entry.nativeSequence) +
+                L"（" + RecordLocationText(L"原生执行记录", entry.nativeOrdinal, entry.nativeSequence) +
                 L"）"; // 原生强目标名在前，采样数据位置在末尾括号。
             const auto leaf = Insert(hwnd_, statusNode, text, kHistoryLeaf + static_cast<LPARAM>(index));
             if (selectedHistory && Ksword::Evidence::SameNativeExecutionHistory(*selectedHistory, entry))

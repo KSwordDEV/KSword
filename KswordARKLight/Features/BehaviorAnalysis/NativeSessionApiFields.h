@@ -39,4 +39,11 @@ std::wstring FormatLightNativeSessionApiProgress(const Ksword::BehaviorAnalysis:
 std::wstring FormatLightNativeSessionApiCheckpoint(const Ksword::BehaviorAnalysis::ProjectApiCheckpoint& checkpoint,
     const Ksword::BehaviorAnalysis::CooperativeApiRuleReceipt& rules);
 
+// LightCaptureErrorText 把共享采集代码写进 capture.errors 的英文错误换成界面用的中文说明。
+// 调用方式：text += L"采集错误：" + LightCaptureErrorText(capture.errors.front());
+// 入参 raw：一条英文错误原文，例如“open capture target 1234; error=5”。
+// 返回：认出时写“发生了什么。怎么办。（PID 1234 · 错误 5）”，参数放在末尾括号；
+//       认不出时写“监控过程中出错（原文）”；原文为空白时返回空串。不访问进程或文件。
+std::wstring LightCaptureErrorText(const std::wstring& raw);
+
 } // namespace Ksword::Features::BehaviorAnalysis

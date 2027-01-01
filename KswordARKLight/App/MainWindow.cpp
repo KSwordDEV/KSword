@@ -564,8 +564,10 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             const auto scheme = static_cast<Ksword::Ui::DetailDisplayScheme>(id - kDetailDisplayMenuId);
             const bool saved = Ksword::Ui::SetGlobalDetailDisplayScheme(scheme);
             Ksword::Ui::UpdateDetailDisplayMenu(detailDisplayMenu_, kDetailDisplayMenuId);
-            if (!saved && statusText_) ::SetWindowTextW(statusText_, PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ?
-                L"无法保存详情位置；仍使用原方案。" : L"Could not save the detail position; previous choice retained.");
+            // 保存失败时在状态栏说明：位置没有保存，界面继续按原来的位置显示详情。
+            if (!saved && statusText_) {
+                ::SetWindowTextW(statusText_, L"详细信息位置没有保存，仍按原来的位置显示。");
+            }
             return 0;
         }
         if (id >= kWindowMenuDockBaseId && id < kWindowMenuDockBaseId + static_cast<int>(modules_.size())) {
@@ -677,8 +679,8 @@ void MainWindow::createMenuBar() {
     detailDisplayMenu_ = Ksword::Ui::CreateDetailDisplayMenu(kDetailDisplayMenuId);
     if (detailDisplayMenu_) {
         ::AppendMenuW(windowMenu_, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(windowMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(detailDisplayMenu_),
-            PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? L"详细信息位置" : L"Detail position");
+        // Light 界面只用中文：子菜单标题与 DetailLayoutHost 里的四个位置选项保持同一语言。
+        ::AppendMenuW(windowMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(detailDisplayMenu_), L"详细信息位置");
     }
     ::AppendMenuW(mainMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(windowMenu_), L"窗口");
     ::AppendMenuW(mainMenu_, MF_STRING, kNavigationPaletteMenuId, L"导航");

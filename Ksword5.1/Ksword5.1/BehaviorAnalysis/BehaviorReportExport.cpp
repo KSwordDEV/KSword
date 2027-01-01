@@ -1,6 +1,7 @@
 #include "../Framework.h"
 #include "BehaviorReportExport.h"
 #include "BehaviorReportCollector.h"
+#include "BehaviorReportFileWrite.h"
 #include "BehaviorReportHtml.h"
 #include "BehaviorReportJson.h"
 #include "OfflineSegmentReader.h"
@@ -30,7 +31,8 @@
 // BehaviorReportExport.cpp
 // 作用：共享报告导出器（UI 线程）。
 // 流程：入口按钮 → exportSample：冻结请求与词条快照 → 保存框（HTML，JSON 同名）→ 后台任务：
-//      收集（读取采样、汇总）→ 生成 JSON 与 HTML → QSaveFile 写两份文件 → UI 线程提示结果。
+//      收集（读取采样、汇总）→ 生成 JSON 与 HTML → 两份都写进临时文件后依次改名提交
+//      （失败时两份都保持原样，见 BehaviorReportFileWrite.cpp）→ UI 线程提示结果。
 // 约定：同一时间只允许一份导出；后台不调用 LanguageManager，也不碰任何 QObject；可随时取消。
 // ============================================================
 
@@ -151,11 +153,53 @@ namespace
         return sourceText(QStringLiteral("无法读取这个采样，报告没有生成：%1")).arg(reason);
     }
 
-    // WriteFailureText：写文件失败时的说明。
+    // LeftoverText：
+    // - 作用：列出写入后没能删除的多余文件（临时文件或被替换下来的旧文件）；
+    // - 入参 write：写文件结果；返回：以换行开头的说明与路径列表，没有多余文件时为空串。
+    QString LeftoverText(const ReportWriteResult& write)
+    {
+        if (write.leftovers.isEmpty())
+        {
+            return {};
+        }
+        QString text = QLatin1Char('\n') + sourceText(QStringLiteral("下面的多余文件没能删除，可以手动删除：")); // 说明与列表。
+        for (const auto& path : write.leftovers)
+        {
+            text += QLatin1Char('\n') + QDir::toNativeSeparators(path);
+        }
+        return text;
+    }
+
+    // UnrestoredText：
+    // - 作用：列出没能改回原名的原有文件（内容仍在备份名下），告诉用户怎样手动恢复；
+    // - 入参 write：写文件结果；返回：以换行开头的说明与“备份名 → 原名”列表，没有时为空串。
+    QString UnrestoredText(const ReportWriteResult& write)
+    {
+        const auto count = qMin(write.unrestored.size(), write.unrestoredTargets.size()); // 成对的条目数。
+        if (count == 0)
+        {
+            return {};
+        }
+        QString text = QLatin1Char('\n')
+            + sourceText(QStringLiteral("原有文件的内容仍然保留，把左边的文件改名为右边的名字即可恢复：")); // 说明与列表。
+        for (qsizetype index = 0; index < count; ++index)
+        {
+            text += QLatin1Char('\n') + QStringLiteral("%1 → %2").arg(QDir::toNativeSeparators(write.unrestored.at(index)),
+                QDir::toNativeSeparators(write.unrestoredTargets.at(index)));
+        }
+        return text;
+    }
+
+    // WriteFailureText：写文件失败时的说明（原因 → 原有文件是否保持原样 → 多余文件）。
     QString WriteFailureText(const ReportWriteResult& write)
     {
         QString reason; // 原因短句。
-        if (write.error.endsWith(QLatin1String("-open")))
+        if (write.error.endsWith(QLatin1String("-readonly")))
+        {
+            const auto& path = write.error.startsWith(QLatin1String("json")) ? write.jsonPath : write.htmlPath; // 只读的那份文件。
+            reason = sourceText(QStringLiteral("%1 是只读文件，取消它的只读属性后重试")).arg(QDir::toNativeSeparators(path));
+        }
+        else if (write.error.endsWith(QLatin1String("-open")))
         {
             reason = sourceText(QStringLiteral("无法创建文件"));
         }
@@ -175,7 +219,11 @@ namespace
         {
             reason = sourceText(QStringLiteral("%1（错误 %2）")).arg(reason).arg(write.errorCode);
         }
-        return sourceText(QStringLiteral("报告没有保存，两份文件都没有写入：%1")).arg(reason);
+        // 两份都撤回成功：原有文件（如果有）保持原样；有文件没能改回原名时换一种说法并列出恢复方法。
+        const QString headline = write.unrestored.isEmpty()
+            ? sourceText(QStringLiteral("报告没有保存，两份文件都没有写入：%1")).arg(reason)
+            : sourceText(QStringLiteral("报告没有保存，原有文件没能全部改回原名：%1")).arg(reason); // 首行结论。
+        return headline + UnrestoredText(write) + LeftoverText(write);
     }
 
     // RunExportJob：后台完整流程；只用值和冻结的词条快照。
@@ -406,7 +454,8 @@ bool BehaviorReportExporter::exportSample(QWidget* parent, const ReportRequest& 
                 const auto text = sourceText(QStringLiteral("报告已保存。")) + QLatin1Char('\n')
                     + sourceText(QStringLiteral("判定：%1")).arg(verdict) + QLatin1Char('\n')
                     + sourceText(QStringLiteral("网页报告：%1")).arg(QDir::toNativeSeparators(result.write.htmlPath)) + QLatin1Char('\n')
-                    + sourceText(QStringLiteral("数据文件：%1")).arg(QDir::toNativeSeparators(result.write.jsonPath)); // 结果说明。
+                    + sourceText(QStringLiteral("数据文件：%1")).arg(QDir::toNativeSeparators(result.write.jsonPath))
+                    + LeftoverText(result.write); // 结果说明（被替换下来的旧文件没删掉时附在最后）。
                 showMessage(true, text, result.write.htmlPath);
             }
             else if (result.outcome == ExportOutcome::ReadFailed)

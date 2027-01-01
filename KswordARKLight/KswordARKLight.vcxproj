@@ -498,6 +498,7 @@
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.cpp" />
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.cpp" />
     <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ModuleExportDialog.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPage.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPageFiles.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPageLayout.cpp" />
@@ -606,6 +607,8 @@
     <ClCompile Include="Ui\ParameterSections.cpp" />
     <ClCompile Include="Ui\ModulePicker.cpp" />
     <ClCompile Include="Ui\ProcessModuleDialog.cpp" />
+    <ClCompile Include="Ui\DetailFieldText.cpp" />
+    <ClCompile Include="Ui\DetailFieldPane.cpp" />
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverAlpc.cpp" />
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverBlind.cpp" />
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverDispatch.cpp" />
@@ -916,6 +919,7 @@
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisRelations.h" />
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisViewSwitch.h" />
     <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisActionReasons.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\ModuleExportDialog.h" />
     <ClInclude Include="Features\Network\TrafficFilterPage.h" />
     <ClInclude Include="Features\Network\TrafficFilterPageState.h" />
     <ClInclude Include="Features\Network\TrafficFilterSettingsShared.h" />
@@ -1041,6 +1045,8 @@
     <ClInclude Include="Ui\ParameterSections.h" />
     <ClInclude Include="Ui\ModulePicker.h" />
     <ClInclude Include="Ui\ProcessModuleDialog.h" />
+    <ClInclude Include="Ui\DetailFieldText.h" />
+    <ClInclude Include="Ui\DetailFieldPane.h" />
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverCapabilities.h" />
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverClient.h" />
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverError.h" />
@@ -1886,8 +1892,10 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.cpp" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.h" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.h" />
   </ItemGroup>
 </Project>

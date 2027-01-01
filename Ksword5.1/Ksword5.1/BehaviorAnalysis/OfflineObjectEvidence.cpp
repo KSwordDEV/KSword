@@ -148,7 +148,8 @@ OfflineObjectEvidence::OfflineObjectEvidence(QWidget* owner, ObjectContextMenu* 
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
     m_eventLabel = new QLabel(this);
-    m_eventLabel->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+    // 事件标题是这一列的分区标题，与下方说明、节点同一左边线；连线从左侧主干分出（见 paintEvent）。
+    m_eventLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_eventLabel->setTextFormat(Qt::PlainText);
     m_eventLabel->setWordWrap(true);
     ks::ui::StylePrimarySectionTitle(m_eventLabel);
@@ -321,7 +322,8 @@ void OfflineObjectEvidence::paintEvent(QPaintEvent* event)
     const auto surface = ks::ui::MainControlSurfaceColor(KswordTheme::SurfaceColor(), this); // 用实际内容面校准线条对比度。
     painter.setPen(QPen(KswordTheme::EnsureTextContrast(KswordTheme::BorderStrongColor(), surface, 3.0), 1));
     const auto eventBox = m_eventLabel->geometry(); // 以事件标签底边为所有关系的起点。
-    const QPoint origin(eventBox.center().x(), eventBox.bottom()); // 事件锚点。
+    const int spine = kEdgeGutter / 2; // 左侧主干：标题左对齐，连线从标题起始处下方分出，横排与竖排共用。
+    const QPoint origin(eventBox.left() + spine, eventBox.bottom()); // 事件锚点。
     const int junction = (origin.y() + m_nodes.front().button->geometry().top()) / 2; // 首行上方的分支高度。
     painter.drawLine(origin, QPoint(origin.x(), junction));
 
@@ -331,7 +333,6 @@ void OfflineObjectEvidence::paintEvent(QPaintEvent* event)
         const QRect box = node.button->geometry(); // 和鼠标命中的实际按钮共用几何。
         if (m_vertical)
         {
-            const int spine = kEdgeGutter / 2; // 所有窄布局分支的竖向通道。
             const QPoint points[]{{origin.x(), junction}, {spine, junction}, {spine, box.center().y()},
                 {box.left(), box.center().y()}};
             painter.drawPolyline(points, 4);

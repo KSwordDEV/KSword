@@ -1130,6 +1130,10 @@
     <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.End.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.CaptureEnd.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.FullStream.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleSeverity.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.DetailsPane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportFileWrite.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ModuleExportPane.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3468,6 +3472,9 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportHtmlParts.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportEntry.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\CaptureEndState.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleSeverity.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportFileWrite.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ModuleExportPane.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h">
       <Filter>Header Files</Filter>
@@ -6298,6 +6305,7 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackVectorWriteEffects.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.cpp"><Filter>Source Files</Filter></ClCompile>
     <!-- 检测与回放实现归入既有源码目录。 -->
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageHeaderDifference.cpp">
       <Filter>Source Files</Filter>
@@ -6564,6 +6572,7 @@
     </ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackXmmContext.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackXmmFacts.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\ModuleExportList.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeExecutionEntryRead.h" />
     <ClInclude Include="..\..\shared\evidence\ApiCallerSnapshot.h" />
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />

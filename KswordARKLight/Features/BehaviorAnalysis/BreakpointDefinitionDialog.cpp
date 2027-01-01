@@ -1,5 +1,6 @@
 #include "BreakpointDefinitionDialog.h"
 
+#include "ModuleExportDialog.h"
 #include "RuleConditionInput.h"
 #include "../../Ui/AddressInput.h"
 #include "../../Ui/Controls.h"
@@ -25,7 +26,7 @@ namespace Project = Ksword::BehaviorAnalysis;
 constexpr wchar_t kDialogClass[] = L"KswordLight.BreakpointDefinitionDialog";
 constexpr int kClientWidthDips = 520; // 客户区宽度（DIP）。
 // 子控件编号；保存和取消沿用 IDOK / IDCANCEL，回车与 Esc 由 IsDialogMessage 映射过来。
-enum : int { kModule = 1101, kPickModule, kKind, kLocation, kEnabled, kCondition, kStatus };
+enum : int { kModule = 1101, kPickModule, kKind, kLocation, kEnabled, kCondition, kStatus, kPickExport };
 
 // DialogState 是一次对话框的全部状态，归 ShowBreakpointDefinitionDialog 的栈所有。
 struct DialogState {
@@ -38,6 +39,9 @@ struct DialogState {
     HWND moduleLabel = nullptr, module = nullptr, pickModule = nullptr; // 模块文件名与“从进程选择”。
     HWND kindLabel = nullptr, kind = nullptr; // 定位方式。
     HWND locationLabel = nullptr, location = nullptr, locationEcho = nullptr; // 位置与十六进制回显。
+    HWND pickExport = nullptr; // “选导出函数”：列出模块导出函数并填入偏移。
+    Ui::ProcessModuleChoice pickedModule; // 最近一次从进程选中的模块（含完整路径），供列导出函数复用。
+    bool hasPickedModule = false; // pickedModule 是否有效。
     HWND enabled = nullptr; // 启用这条定义。
     HWND conditionLabel = nullptr, condition = nullptr; // 停下条件。
     HWND note = nullptr; // 保存后的效果说明。
@@ -123,7 +127,8 @@ int LayoutDialog(DialogState& state, bool arrange) {
     place(state.kind, edge + label, y, width - label, Scale(200));
     y += row + gap;
     place(state.locationLabel, edge, y + Scale(5), label - Scale(4), Scale(22));
-    place(state.location, edge + label, y, width - label, row);
+    place(state.location, edge + label, y, width - label - gap - pickWidth, row);
+    place(state.pickExport, edge + width - pickWidth, y, pickWidth, row); // 与“从进程选择…”同宽、右对齐。
     y += row;
     place(state.locationEcho, edge + label, y, width - label, Scale(20));
     y += Scale(20) + gap;
@@ -217,8 +222,53 @@ void PickModule(DialogState& state) {
     Ui::ProcessModuleChoice choice;
     if (!Ui::ShowProcessModuleDialog(state.hwnd, choice, options)) return;
     ::SetWindowTextW(state.module, choice.module.moduleName.c_str());
+    state.pickedModule = choice; // 记住完整路径，“选导出函数…”可直接列出它的导出。
+    state.hasPickedModule = true;
     Ui::SetParameterStatus(state.status, Ui::ParameterStatusKind::Hint,
         L"已选择 " + choice.module.moduleName + L"；接着填写模块内偏移或符号名。");
+}
+
+// PickExport 列出模块的导出函数，选中后切到“模块内偏移”并填入它的偏移。
+// 模块框里的名称与最近一次从进程选中的模块相同时直接复用；否则先打开“选择进程和模块”。
+void PickExport(DialogState& state) {
+    const auto moduleText = Trim(Ui::ReadControlText(state.module)); // 当前模块框文字。
+    const bool reuse = state.hasPickedModule && !moduleText.empty() &&
+        ::CompareStringOrdinal(moduleText.c_str(), -1, state.pickedModule.module.moduleName.c_str(), -1, TRUE) == CSTR_EQUAL;
+    if (!reuse) {
+        Ui::ProcessModuleDialogOptions options;
+        options.title = L"选择导出函数所在模块";
+        options.confirmText = L"列出导出函数";
+        options.preferredModule = moduleText;
+        Ui::ProcessModuleChoice choice;
+        if (!Ui::ShowProcessModuleDialog(state.hwnd, choice, options)) return;
+        state.pickedModule = choice;
+        state.hasPickedModule = true;
+        ::SetWindowTextW(state.module, choice.module.moduleName.c_str());
+    }
+    const auto& module = state.pickedModule.module; // 要列出导出函数的模块。
+    if (!module.pathKnown || module.modulePath.empty()) {
+        Ui::SetParameterStatus(state.status, Ui::ParameterStatusKind::Failure,
+            L"读不到 " + module.moduleName + L" 的文件路径，无法列出导出函数；可以手动填写模块内偏移。");
+        return;
+    }
+    ModuleExportDialogRequest request; // 列导出函数的请求（值）。
+    const std::uint64_t creation = state.pickedModule.process.creationTime100ns; // 0 表示读不到创建时间。
+    request.processId = creation != 0U ? state.pickedModule.process.processId : 0U; // 读不到创建时间时只解析文件。
+    request.processCreationTime100ns = creation;
+    request.moduleName = module.moduleName;
+    request.modulePath = module.modulePath;
+    request.moduleBase = module.baseAddress;
+    request.moduleSize = module.sizeKnown ? module.imageSize : 0U;
+    request.preferredExport = OffsetMode(state) ? Trim(Ui::ReadControlText(state.location)) : std::wstring();
+    ModuleExportDialogChoice exportChoice; // 用户选中的导出函数。
+    if (!ShowModuleExportDialog(state.hwnd, request, exportChoice)) return;
+    ::SendMessageW(state.kind, CB_SETCURSEL, 0, 0); // 导出函数按模块内偏移保存。
+    ::SetWindowTextW(state.location, Ui::FormatAddress(exportChoice.rva).c_str());
+    UpdateLocation(state);
+    const std::wstring exportName = exportChoice.name.empty()
+        ? L"序号 " + std::to_wstring(exportChoice.ordinal) : exportChoice.name; // 状态行里的导出名。
+    Ui::SetParameterStatus(state.status, Ui::ParameterStatusKind::Hint,
+        L"已填入 " + exportName + L" 的模块内偏移 " + Ui::FormatAddress(exportChoice.rva) + L"。");
 }
 
 // LoadInitial 把进入时的定义填进表单。
@@ -253,6 +303,7 @@ bool CreateChildren(DialogState& state) {
     state.locationLabel = Ui::CreateText(state.hwnd, 0, L"模块内偏移", 0, 0, 1, 1);
     state.location = ::CreateWindowExW(WS_EX_CLIENTEDGE, WC_EDITW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
         0, 0, 1, 1, state.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLocation)), ::GetModuleHandleW(nullptr), nullptr);
+    state.pickExport = Ui::CreateButton(state.hwnd, kPickExport, L"选导出函数…", 0, 0, 1, 1);
     state.locationEcho = Ui::CreateText(state.hwnd, 0, L"", 0, 0, 1, 1);
     state.enabled = ::CreateWindowExW(0, WC_BUTTONW, L"启用这条定义", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         0, 0, 1, 1, state.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEnabled)), ::GetModuleHandleW(nullptr), nullptr);
@@ -263,7 +314,7 @@ bool CreateChildren(DialogState& state) {
     state.okButton = Ui::CreateButton(state.hwnd, IDOK, L"保存定义", 0, 0, 1, 1, Ui::ButtonRole::Primary);
     state.cancelButton = Ui::CreateButton(state.hwnd, IDCANCEL, L"取消", 0, 0, 1, 1);
     for (const HWND control : {state.projectLabel, state.moduleLabel, state.module, state.pickModule, state.kindLabel, state.kind,
-        state.locationLabel, state.location, state.locationEcho, state.enabled, state.conditionLabel, state.condition,
+        state.locationLabel, state.location, state.pickExport, state.locationEcho, state.enabled, state.conditionLabel, state.condition,
         state.note, state.status, state.okButton, state.cancelButton}) {
         if (!control) return false;
     }
@@ -276,6 +327,7 @@ bool CreateChildren(DialogState& state) {
     ::SendMessageW(state.module, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"例如 kernel32.dll"));
     ::SendMessageW(state.condition, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"可选；留空表示每次都停"));
     Ui::SetToolTipText(state.tooltip, state.pickModule, L"从正在运行的进程里选择模块，自动填入文件名。");
+    Ui::SetToolTipText(state.tooltip, state.pickExport, L"列出模块的导出函数，选中后填入它的模块内偏移。");
     Ui::SetToolTipText(state.tooltip, state.kind, L"模块内偏移最常用；符号名目前只保存，不能载入到断点。");
     Ui::SetToolTipText(state.tooltip, state.enabled, L"不启用的定义会保留，但不能载入到断点。");
     Ui::SetToolTipText(state.tooltip, state.condition, L"条件为真时才停下；写法见展开编辑器里的说明。");
@@ -316,6 +368,9 @@ LRESULT CALLBACK DialogProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             return 0;
         case kPickModule:
             if (HIWORD(wp) == BN_CLICKED) PickModule(*state);
+            return 0;
+        case kPickExport:
+            if (HIWORD(wp) == BN_CLICKED) PickExport(*state);
             return 0;
         case IDOK:
             if (HIWORD(wp) == BN_CLICKED) TryAccept(*state);

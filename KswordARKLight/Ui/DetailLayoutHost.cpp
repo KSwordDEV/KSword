@@ -38,6 +38,12 @@ std::wstring Document(HWND editor) {
     text.resize(static_cast<std::size_t>(::GetWindowTextW(editor, text.data(), length + 1)));
     return text;
 }
+// IsEditControl 判断正文是否为系统 EDIT 控件；只有 EDIT 才接文本查找条（字段视图等自带搜索）。
+bool IsEditControl(HWND control) {
+    wchar_t className[16]{}; // 正文控件的窗口类名。
+    return control && ::GetClassNameW(control, className, static_cast<int>(sizeof(className) / sizeof(className[0]))) &&
+        ::lstrcmpiW(className, L"Edit") == 0;
+}
 }
 
 DetailDisplayScheme GlobalDetailDisplayScheme() { return Scheme(); }
@@ -81,7 +87,13 @@ struct DetailLayoutHost::Impl {
     std::wstring title;
     HWND tooltip = nullptr;   // 四个按钮共用的悬停提示窗口，按顶层窗口归属，析构时手动销毁。
     std::wstring toggleTip;   // 展开/收起按钮当前登记的提示文字，相同时不重复登记。
+    DetailContentActions content; // 非 EDIT 正文的文本来源与查找动作；为空时按 EDIT 处理。
     bool available = false, pageVisible = false, expanded = false, floatingRequested = false, visibilityQueued = false;
+
+    // documentText 返回“复制全部”“导出”使用的完整文本：优先用页面提供的来源，否则读正文控件的窗口文字。
+    std::wstring documentText() const {
+        return content.document ? content.document() : Document(editor);
+    }
 
     ~Impl() {
         for (const auto ancestor : ancestors) if (::IsWindow(ancestor))
@@ -255,10 +267,14 @@ struct DetailLayoutHost::Impl {
             if (LOWORD(wp) == kToggle) {
                 if (!self->isRight() && !self->isFloating()) self->expanded = !self->expanded;
                 self->arrange();
-            } else if (LOWORD(wp) == kFind) OpenTextFindSupport(self->editor);
-            else if (LOWORD(wp) == kCopy) CopyTextToClipboard(hwnd, Document(self->editor), self->title);
+            } else if (LOWORD(wp) == kFind) {
+                // 字段视图等非 EDIT 正文用页面提供的查找动作（跳到搜索框），EDIT 正文打开文本查找条。
+                if (self->content.find) self->content.find();
+                else OpenTextFindSupport(self->editor);
+            }
+            else if (LOWORD(wp) == kCopy) CopyTextToClipboard(hwnd, self->documentText(), self->title);
             else if (LOWORD(wp) == kExport) {
-                const auto document = Document(self->editor); // Freeze before the native save-dialog message loop.
+                const auto document = self->documentText(); // Freeze before the native save-dialog message loop.
                 std::wstring error;                                       // 保存失败时的原因（含错误码）。
                 const std::wstring detailName = self->title;              // 详情名称，同样在对话框消息循环前冻结。
                 const std::wstring dialogTitle = L"导出" + detailName;    // 保存对话框标题，例如“导出采样详情”。
@@ -317,7 +333,8 @@ bool DetailLayoutHost::create(HWND page, HWND view, HWND editor, std::wstring ti
     SetToolTipText(self.tooltip, self.actions[3], L"把详情全文保存为文本文件");
     for (const auto control : self.actions) if (!::SetWindowSubclass(control, Impl::Keys, 1140, reinterpret_cast<DWORD_PTR>(&self))) return false;
     if (!::SetWindowSubclass(editor, Impl::Keys, 1140, reinterpret_cast<DWORD_PTR>(&self))) return false;
-    AttachTextFindSupport(editor);
+    // 只有 EDIT 正文接文本查找条；字段视图等自带搜索的正文由 setContentActions 提供查找动作。
+    if (IsEditControl(editor)) AttachTextFindSupport(editor);
     SetWindowFontRecursive(self.pane);
     Hosts().push_back(self.pane);
     // Include the page itself: WM_SHOWWINDOW precedes the visible-bit change;
@@ -328,6 +345,8 @@ bool DetailLayoutHost::create(HWND page, HWND view, HWND editor, std::wstring ti
     }
     return true;
 }
+// setContentActions：保存页面提供的文本来源与查找动作，之后按钮点击时使用。
+void DetailLayoutHost::setContentActions(DetailContentActions actions) { impl_->content = std::move(actions); }
 void DetailLayoutHost::layout(const RECT& area) { impl_->area = area; impl_->arrange(); }
 void DetailLayoutHost::setSelectionAvailable(bool available) {
     if (impl_->available == available) return;
