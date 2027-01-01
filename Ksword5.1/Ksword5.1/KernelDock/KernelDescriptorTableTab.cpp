@@ -14,6 +14,7 @@
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在工具栏下方按阶段显示。
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
 #include "../theme.h"
 
@@ -182,6 +183,10 @@ void KernelDescriptorTableTab::initializeUi()
     }
     toolbar->addWidget(m_filterEdit, 1);
     toolbar->addWidget(m_statusLabel);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口；驱动启动后自动重新读取本页。
+    // 按钮是本页子控件，回调里的 this 与按钮同生命周期；结果回到界面线程时用 findIn 取回。
+    auto* driverStartButton = new ks::ui::DriverStartButton(this, [this]() { refreshAsync(); });
+    toolbar->addWidget(driverStartButton);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
 
@@ -420,11 +425,20 @@ void KernelDescriptorTableTab::applyResult(
     }
     m_rows.clear();
     m_trustedIdtBaselines.clear();
+    // 驱动没有运行时显示“加载驱动”入口，其它结果（含成功）隐藏。
+    if (ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(this))
+    {
+        driverStartButton->showForResult(result.io);
+    }
     if (!result.io.ok)
     {
         // failureKey 与 fallbackText 由固定子页类型决定，避免错误信息仍写成 IDT/GDT 混合查询。
         const bool idtOnly = m_tableKind == KernelDescriptorTableKind::Idt;
-        const QString errorText = result.io.message.empty()
+        // driverIssueText：打不开驱动设备时的用户说明；空串表示失败与打开设备无关，沿用原有失败文字。
+        const QString driverIssueText = ks::ui::DriverAccessIssueStatusText(result.io);
+        const QString errorText = !driverIssueText.isEmpty()
+            ? driverIssueText
+            : result.io.message.empty()
             ? kernelText(
                 idtOnly
                     ? "kernel.descriptor.status.failed.idt"
@@ -977,15 +991,19 @@ void KernelDescriptorTableTab::restoreSelectedIdtBaseline()
     if (!preflight.io.ok ||
         preflight.status != KSWORD_ARK_IDT_RESTORE_STATUS_FORCE_REQUIRED)
     {
+        // preflightDriverIssueText：驱动设备打不开时的用户说明；此时状态与 NTSTATUS 都没有意义，只显示这一句。
+        const QString preflightDriverIssueText = ks::ui::DriverAccessIssueText(preflight.io);
         QMessageBox::critical(
             this,
             kernelText("kernel.descriptor.restore.title", QStringLiteral("恢复 IDT 基线")),
-            kernelText(
-                "kernel.descriptor.restore.preflight_failed",
-                QStringLiteral("R0 预检未通过。状态 %1，NTSTATUS %2。\n%3"))
-                .arg(preflight.status)
-                .arg(hex32(static_cast<std::uint32_t>(preflight.lastStatus)))
-                .arg(QString::fromStdString(preflight.io.message)));
+            !preflightDriverIssueText.isEmpty()
+                ? preflightDriverIssueText
+                : kernelText(
+                    "kernel.descriptor.restore.preflight_failed",
+                    QStringLiteral("R0 预检未通过。状态 %1，NTSTATUS %2。\n%3"))
+                    .arg(preflight.status)
+                    .arg(hex32(static_cast<std::uint32_t>(preflight.lastStatus)))
+                    .arg(QString::fromStdString(preflight.io.message)));
         return;
     }
 
@@ -1021,15 +1039,19 @@ void KernelDescriptorTableTab::restoreSelectedIdtBaseline()
         true);
     if (!restored.io.ok || restored.status != KSWORD_ARK_IDT_RESTORE_STATUS_OK)
     {
+        // restoreDriverIssueText：驱动设备打不开时的用户说明（写入没有发生）；其它失败沿用原有状态文字。
+        const QString restoreDriverIssueText = ks::ui::DriverAccessIssueText(restored.io);
         QMessageBox::critical(
             this,
             kernelText("kernel.descriptor.restore.title", QStringLiteral("恢复 IDT 基线")),
-            kernelText(
-                "kernel.descriptor.restore.failed",
-                QStringLiteral("IDT 恢复失败。状态 %1，NTSTATUS %2。\n%3"))
-                .arg(restored.status)
-                .arg(hex32(static_cast<std::uint32_t>(restored.lastStatus)))
-                .arg(QString::fromStdString(restored.io.message)));
+            !restoreDriverIssueText.isEmpty()
+                ? restoreDriverIssueText
+                : kernelText(
+                    "kernel.descriptor.restore.failed",
+                    QStringLiteral("IDT 恢复失败。状态 %1，NTSTATUS %2。\n%3"))
+                    .arg(restored.status)
+                    .arg(hex32(static_cast<std::uint32_t>(restored.lastStatus)))
+                    .arg(QString::fromStdString(restored.io.message)));
         return;
     }
     QMessageBox::information(

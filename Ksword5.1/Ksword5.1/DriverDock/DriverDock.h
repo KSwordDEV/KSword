@@ -45,6 +45,7 @@ class DriverIntegrityVerdictPages;
 struct DriverIntegrityVerdictState;
 
 // Qt 前置声明：减少头文件编译耦合。
+class QAction;
 class QCheckBox;
 class QIcon;
 class QButtonGroup;
@@ -716,8 +717,91 @@ private:
     void rebuildLoadedModuleTable();
 
     // syncOperateFormBySelectedService：
-    // - 作用：把选中服务行参数同步到操作表单。
+    // - 作用：把选中服务行参数同步到操作表单；
+    // - 调用方式：只在双击（或无鼠标模式下回车）服务行时调用；单击切换选择不再回填，
+    //   避免用户在操作页填了一半的内容被静默替换。
     void syncOperateFormBySelectedService();
+
+    // ============ 驱动服务启停确认与表单回填（DriverDock.ServiceControlGuard.cpp）============
+    // DriverServiceActionOrigin：
+    // - 作用：标明一次挂载请求来自哪个入口；
+    // - 决定进度行显示在哪一页，以及服务未注册（错误 1060）时是否提供“注册并挂载”。
+    enum class DriverServiceActionOrigin : int
+    {
+        OperatePage = 0, // OperatePage：驱动操作页的“挂载”按钮，服务名与驱动文件取自表单。
+        ServiceList      // ServiceList：驱动服务列表右键“标准启动”，服务名取自右键前固定的行快照。
+    };
+
+    // DriverServiceControlKind：需要先确认再执行的服务动作种类。
+    enum class DriverServiceControlKind : int
+    {
+        Load = 0, // Load：挂载（启动）驱动服务。
+        Unload,   // Unload：卸载（停止）驱动服务。
+        Register  // Register：注册新服务或更新已有服务的配置。
+    };
+
+    // findCachedDriverService：
+    // - 作用：按服务名（忽略大小写）在最近一次枚举的服务缓存里查找记录；
+    // - 传入 serviceName：SCM 服务短名；传出：找到时返回缓存记录指针（下次刷新前有效），否则 nullptr。
+    const DriverServiceRecord* findCachedDriverService(const QString& serviceName) const;
+
+    // confirmDriverServiceControl：
+    // - 作用：执行挂载、卸载、注册/更新前弹出共享确认框，写清服务名、驱动文件与后果；
+    // - 调用方式：操作页按钮与服务列表右键在置忙、派发后台任务之前调用；
+    // - 传入 kind：动作种类；serviceName：目标服务名；formBinaryPath：操作页填写的驱动文件（右键入口传空）；
+    // - 传出：用户点了动作按钮返回 true；取消、关窗返回 false。
+    bool confirmDriverServiceControl(
+        DriverServiceControlKind kind,
+        const QString& serviceName,
+        const QString& formBinaryPath);
+
+    // confirmRegisterAndLoadDriverService：
+    // - 作用：挂载遇到服务未注册时，用共享确认框询问是否“注册并挂载”；
+    // - 传入 serviceName：服务名；binaryPath：将要写入的驱动文件（已去引号）；
+    // - 传出：用户选择“注册并挂载”返回 true，其余返回 false。
+    bool confirmRegisterAndLoadDriverService(const QString& serviceName, const QString& binaryPath);
+
+    // handleMissingDriverServiceOnLoad：
+    // - 作用：挂载返回错误 1060（服务未注册）后的处理；操作页入口提供“注册并挂载”，其它入口只写原因与做法；
+    // - 调用方式：挂载结果回到 UI 线程后调用；
+    // - 传入 operationEvent：本次挂载的日志事件；serviceName：挂载的服务名；origin：挂载入口；
+    // - 传出：无；结果写入操作日志，用户同意时转入注册流程并在成功后挂载。
+    void handleMissingDriverServiceOnLoad(
+        const kLogEvent& operationEvent,
+        const QString& serviceName,
+        DriverServiceActionOrigin origin);
+
+    // driverServiceLoadFailureText：
+    // - 作用：把挂载失败整理成“原因 + 怎么办 + 错误码”的一句话，常见错误码给出具体做法；
+    // - 传入 serviceName：服务名；errorCode：Win32 错误码（0 表示没有系统错误码）；
+    //   errorText：服务层返回的原始错误文本；origin：挂载入口（影响 1060 的说法）；
+    // - 传出：可直接写入操作日志的文本。
+    static QString driverServiceLoadFailureText(
+        const QString& serviceName,
+        std::uint32_t errorCode,
+        const QString& errorText,
+        DriverServiceActionOrigin origin);
+
+    // fillOperateFormFromService：
+    // - 作用：按服务名从缓存取出配置，回填操作页的六个字段；
+    // - 调用方式：双击服务行、服务列表右键“填入驱动操作页”时调用；
+    // - 传入 serviceName：SCM 服务短名；传出：找到并回填返回 true，缓存中没有该服务返回 false。
+    bool fillOperateFormFromService(const QString& serviceName);
+
+    // prefillServiceNameFromDriverFile：
+    // - 作用：浏览选中 .sys 后，服务名为空或仍是上次按文件名自动填的值时，按文件名预填服务名；
+    // - 传入 filePath：用户选中的驱动文件路径；传出：无。
+    void prefillServiceNameFromDriverFile(const QString& filePath);
+
+    // applyServiceLifecycleActionState：
+    // - 作用：按服务缓存状态设置服务列表右键“标准启动 / 标准卸载”的可用性，灰显时把原因写进悬停提示；
+    // - 传入 startAction/stopAction：两个菜单项；serviceName：右键前固定的服务名；
+    //   controlBusy：是否已有服务控制操作在进行；传出：无。
+    void applyServiceLifecycleActionState(
+        QAction* startAction,
+        QAction* stopAction,
+        const QString& serviceName,
+        bool controlBusy) const;
 
     // refreshSelectedServiceStateToForm：
     // - 作用：按表单服务名回查 SCM 并刷新状态日志。
@@ -726,12 +810,25 @@ private:
 
     // ========================= 驱动操作 =========================
     // registerOrUpdateDriverService：
-    // - 作用：注册新驱动服务，或更新已存在服务配置。
-    void registerOrUpdateDriverService();
+    // - 作用：注册新驱动服务，或更新已存在服务配置；
+    // - 传入 loadAfterRegister：为 true 时表示来自“注册并挂载”，用户已在确认框同意，
+    //   不再弹注册确认，注册成功后直接挂载同一个服务；按钮点击使用默认 false。
+    void registerOrUpdateDriverService(bool loadAfterRegister = false);
 
     // loadSelectedDriverService：
-    // - 作用：启动（挂载）表单中的目标驱动服务。
+    // - 作用：启动（挂载）表单中的目标驱动服务；先弹确认框，再交给 startDriverService。
     void loadSelectedDriverService();
+
+    // startDriverService：
+    // - 作用：启动（挂载）指定驱动服务的现成实现，不再弹确认框；
+    // - 调用方式：操作页挂载按钮确认后、服务列表右键“标准启动”确认后、“注册并挂载”注册成功后调用；
+    // - 传入 serviceNameText：服务名；binaryPathText：签名错误提示里显示的驱动文件（可为空）；
+    //   origin：请求入口，决定进度行位置与服务未注册时的处理；
+    // - 传出：无；结果写入操作日志，随后刷新服务与模块列表。
+    void startDriverService(
+        const QString& serviceNameText,
+        const QString& binaryPathText,
+        DriverServiceActionOrigin origin);
 
     // unloadSelectedDriverService：
     // - 作用：停止（卸载）表单中的目标驱动服务。
@@ -892,6 +989,7 @@ private:
     std::uint64_t m_serviceFormRevision = 0;
     bool m_serviceFormOwnsBusy = false;
     QString m_serviceFormSubmittedName;
+    QString m_autoFilledServiceName;                  // 上次浏览驱动文件时按文件名自动填入的服务名；用户改过或从列表回填后不再覆盖。
     QPushButton* m_registerOrUpdateButton = nullptr;  // 注册/更新按钮。
     QPushButton* m_loadDriverButton = nullptr;        // 挂载按钮。
     QPushButton* m_unloadDriverButton = nullptr;      // 卸载按钮。

@@ -1488,6 +1488,8 @@ void HardwareDeviceManagerPage::showDeviceContextMenu(const QPoint& localPositio
     // - 处理：显式使用主题不透明背景，避免继承透明父级导致浅色模式不可读；
     // - 返回：无，只影响菜单展示，不改变设备操作逻辑。
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // 菜单项提示：QMenu 默认不显示 QAction 的 tooltip，打开后灰显项的原因（如仅支持 oem*.inf）才会在悬停时出现。
+    menu.setToolTipsVisible(true);
     QAction* propertiesAction = menu.addAction(QStringLiteral("查看属性"));
     QAction* driverDetailsAction = menu.addAction(QStringLiteral("驱动程序详细信息"));
     QAction* copyInstanceIdAction = menu.addAction(QStringLiteral("复制 Instance ID"));

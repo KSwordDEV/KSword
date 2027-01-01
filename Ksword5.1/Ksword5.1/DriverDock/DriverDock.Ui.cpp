@@ -1456,11 +1456,8 @@ void DriverDock::initializeConnections()
             queueDriverTableFilter(TableFilterTarget::Modules);
         });
 
-    // 内核模块页：刷新、过滤和统一详情布局连接。
-    connect(m_serviceTable, &QTableWidget::itemSelectionChanged, this, [this]()
-        {
-            syncOperateFormBySelectedService();
-        });
+    // 服务列表：单击切换选择不再回填驱动操作页，避免用户填了一半的内容被静默替换；
+    // 只有双击（无鼠标模式下回车）或右键“填入驱动操作页”才带入服务配置。
     ks::ui::InstallKeyboardItemActivation(m_serviceTable);
     connect(m_serviceTable, &QTableWidget::cellDoubleClicked, this, [this](const int, const int)
         {
@@ -1474,6 +1471,7 @@ void DriverDock::initializeConnections()
         {
             showServiceTableContextMenu(localPosition);
         });
+    // 内核模块页：右键菜单与统一详情布局连接。
     connect(m_moduleTable, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& localPosition)
         {
             showModuleTableContextMenu(localPosition);
@@ -1517,6 +1515,8 @@ void DriverDock::initializeConnections()
             if (!filePath.isEmpty() && m_binaryPathEdit != nullptr)
             {
                 m_binaryPathEdit->setText(filePath);
+                // 服务名为空或仍是上次按文件名自动填的值时，按新文件名预填服务名。
+                prefillServiceNameFromDriverFile(filePath);
             }
         });
     connect(m_registerOrUpdateButton, &QPushButton::clicked, this, [this]()

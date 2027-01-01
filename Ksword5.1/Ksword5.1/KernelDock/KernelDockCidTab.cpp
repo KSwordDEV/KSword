@@ -17,6 +17,7 @@
 // ============================================================
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableInteractionSupport.h"
@@ -165,6 +166,37 @@ namespace
         return trimmedText;
     }
 
+    // friendlyIoResult 作用：把一次查询的统一结果转成状态栏、详情区可读的短文本。
+    // - 调用方式：工作线程拼错误说明、CID 表摘要时调用；只读取结果字段，不访问界面；
+    // - 入参 io：ArkDriverClient 返回的统一结果；
+    // - 返回：打不开驱动设备时为中文说明（含错误码）；其它情形交给 friendlyIoMessage 按原规则处理消息文本。
+    QString friendlyIoResult(const ksword::ark::IoResult& io)
+    {
+        // driverIssueText：驱动没有运行 / 没有权限等打开失败的说明；空串表示设备已打开，失败在后续请求里。
+        const QString driverIssueText = ks::ui::DriverAccessIssueText(io);
+        if (!driverIssueText.isEmpty())
+        {
+            return driverIssueText;
+        }
+        return friendlyIoMessage(QString::fromStdString(io.message));
+    }
+
+    // refreshFailedStatusText 作用：生成整轮刷新失败时工具栏状态标签的文字。
+    // - 调用方式：applyRefreshResult 与 applyFilter 在上一轮刷新失败时调用（界面线程）；
+    // - 入参 driverOpenFailed / driverWin32Error：本轮是否连驱动设备都打不开及对应错误码；
+    //   errorText：三项查询拼出的原有失败说明；
+    // - 返回：打不开驱动设备时为带“状态：”前缀的统一说明，否则为原有“刷新失败”文字。
+    QString refreshFailedStatusText(const bool driverOpenFailed, const unsigned long driverWin32Error, const QString& errorText)
+    {
+        // driverIssueText：统一的驱动不可用说明；空串表示失败与打开设备无关。
+        const QString driverIssueText = ks::ui::DriverAccessIssueStatusText(driverOpenFailed, driverWin32Error);
+        if (!driverIssueText.isEmpty())
+        {
+            return driverIssueText;
+        }
+        return kernelText("kernel.cid.status.failed", QStringLiteral("状态：刷新失败 - %1")).arg(errorText);
+    }
+
     QString formatAddressText(const std::uint64_t value)
     {
         return QStringLiteral("0x%1").arg(static_cast<qulonglong>(value), 16, 16, QChar('0')).toUpper();
@@ -211,6 +243,10 @@ void KernelDockCidTab::initializeUi()
     m_toolbarLayout->addWidget(m_refreshButton, 0);
     m_toolbarLayout->addWidget(m_filterEdit, 1);
     m_toolbarLayout->addWidget(m_statusLabel, 0);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口；驱动启动后自动重新读取本页。
+    // 按钮是本页子控件，回调里的 this 与按钮同生命周期；结果回到界面线程时用 findIn 取回。
+    auto* driverStartButton = new ks::ui::DriverStartButton(this, [this]() { refreshAsync(); });
+    m_toolbarLayout->addWidget(driverStartButton, 0);
     ks::ui::NormalizeToolbarRow(m_toolbarLayout);
     rootLayout->addLayout(m_toolbarLayout);
 
@@ -352,7 +388,19 @@ void KernelDockCidTab::refreshAsync()
         cidSummary.dynDataCapabilityMask = cidTableResult.dynDataCapabilityMask;
         cidSummary.htTableCodeOffset = cidTableResult.htTableCodeOffset;
         cidSummary.hteLowValueOffset = cidTableResult.hteLowValueOffset;
-        cidSummary.messageText = friendlyIoMessage(QString::fromStdString(cidTableResult.io.message));
+        cidSummary.messageText = friendlyIoResult(cidTableResult.io);
+
+        // driverOpenIo：三项查询里第一个“连驱动设备都打不开”的结果；三项查询共用同一个设备，取一个即可。
+        const ksword::ark::IoResult* const driverOpenIo = processResult.io.deviceOpenFailed
+            ? &processResult.io
+            : threadResult.io.deviceOpenFailed
+            ? &threadResult.io
+            : cidTableResult.io.deviceOpenFailed
+            ? &cidTableResult.io
+            : nullptr;
+        // driverOpenFailed / driverWin32Error：带回界面线程，决定状态文字与“加载驱动”入口。
+        const bool driverOpenFailed = driverOpenIo != nullptr;
+        const unsigned long driverWin32Error = driverOpenIo != nullptr ? driverOpenIo->win32Error : 0UL;
 
         if (processOk)
         {
@@ -385,7 +433,7 @@ void KernelDockCidTab::refreshAsync()
         else
         {
             errorText += kernelText("kernel.cid.error.process", QStringLiteral("进程 cross-view 失败: %1\n"))
-                .arg(friendlyIoMessage(QString::fromStdString(processResult.io.message)));
+                .arg(friendlyIoResult(processResult.io));
         }
 
         if (threadOk)
@@ -424,7 +472,7 @@ void KernelDockCidTab::refreshAsync()
         else
         {
             errorText += kernelText("kernel.cid.error.thread", QStringLiteral("线程 cross-view 失败: %1\n"))
-                .arg(friendlyIoMessage(QString::fromStdString(threadResult.io.message)));
+                .arg(friendlyIoResult(threadResult.io));
         }
 
         if (cidOk)
@@ -473,7 +521,7 @@ void KernelDockCidTab::refreshAsync()
         else
         {
             errorText += kernelText("kernel.cid.error.cid_table", QStringLiteral("R0 CID 表枚举失败: %1\n"))
-                .arg(friendlyIoMessage(QString::fromStdString(cidTableResult.io.message)));
+                .arg(friendlyIoResult(cidTableResult.io));
         }
 
         std::sort(rows.begin(), rows.end(), [](const CidEvidenceRow& left, const CidEvidenceRow& right) {
@@ -498,7 +546,7 @@ void KernelDockCidTab::refreshAsync()
             return;
         }
 
-        QMetaObject::invokeMethod(contextObject, [guardThis, progressGeneration, rows = std::move(rows), errorText, processOk, threadOk, cidOk, cidSummary]() mutable {
+        QMetaObject::invokeMethod(contextObject, [guardThis, progressGeneration, rows = std::move(rows), errorText, processOk, threadOk, cidOk, cidSummary, driverOpenFailed, driverWin32Error]() mutable {
             if (guardThis == nullptr)
             {
                 return;
@@ -512,14 +560,16 @@ void KernelDockCidTab::refreshAsync()
                 rows = std::move(rows),
                 errorText = errorText.trimmed(),
                 success = processOk || threadOk || cidOk,
-                cidSummary]() mutable
+                cidSummary,
+                driverOpenFailed,
+                driverWin32Error]() mutable
             {
                 if (guardThis == nullptr)
                 {
                     return;
                 }
                 guardThis->m_cidSummary = cidSummary;
-                guardThis->applyRefreshResult(std::move(rows), errorText, success);
+                guardThis->applyRefreshResult(std::move(rows), errorText, success, driverOpenFailed, driverWin32Error);
             };
 
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(
@@ -535,18 +585,32 @@ void KernelDockCidTab::refreshAsync()
     }).detach();
 }
 
-void KernelDockCidTab::applyRefreshResult(std::vector<CidEvidenceRow> rows, const QString& errorText, const bool success)
+void KernelDockCidTab::applyRefreshResult(
+    std::vector<CidEvidenceRow> rows,
+    const QString& errorText,
+    const bool success,
+    const bool driverOpenFailed,
+    const unsigned long driverWin32Error)
 {
     m_refreshing.store(false);
     m_refreshButton->setEnabled(true);
     m_lastSnapshotSuccess = success;
     m_lastSnapshotError = errorText;
+    // 打不开驱动设备的状态先记下：重建表格与筛选变化时 applyFilter 也会按它重写失败状态。
+    m_lastDriverOpenFailed = !success && driverOpenFailed;
+    m_lastDriverWin32Error = m_lastDriverOpenFailed ? driverWin32Error : 0UL;
     m_rows = std::move(rows);
     rebuildTable();
 
+    // 驱动没有运行时显示“加载驱动”入口；部分成功或全部成功时隐藏。
+    if (ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(this))
+    {
+        driverStartButton->showForState(m_lastDriverOpenFailed, m_lastDriverWin32Error);
+    }
+
     if (!success)
     {
-        m_statusLabel->setText(kernelText("kernel.cid.status.failed", QStringLiteral("状态：刷新失败 - %1")).arg(errorText));
+        m_statusLabel->setText(refreshFailedStatusText(m_lastDriverOpenFailed, m_lastDriverWin32Error, errorText));
         m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::ErrorHex()));
     }
 }
@@ -686,7 +750,7 @@ void KernelDockCidTab::applyFilter(const bool allowDeferred)
     else m_diagnosticDocument = ks::ui::FieldDocument();
     if (!m_lastSnapshotSuccess)
     {
-        m_statusLabel->setText(kernelText("kernel.cid.status.failed", QStringLiteral("状态：刷新失败 - %1")).arg(m_lastSnapshotError));
+        m_statusLabel->setText(refreshFailedStatusText(m_lastDriverOpenFailed, m_lastDriverWin32Error, m_lastSnapshotError));
         m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::ErrorHex()));
     }
     QSet<QPersistentModelIndex> excluded;

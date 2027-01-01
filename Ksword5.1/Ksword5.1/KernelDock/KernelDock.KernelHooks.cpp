@@ -22,6 +22,7 @@
 // I-02 / I-03：Inline Hook 的磁盘基线走 shared/evidence 的唯一 PE 归一化核。
 #include "../../../shared/evidence/PeImageMap.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一用户说明。
 // NOP 覆盖的首次确认使用不带“不再弹出”的共享确认框。
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../OnlineScan/SandboxUploadActions.h"
@@ -2111,6 +2112,8 @@ void KernelDock::initializeInlineHookTab()
     m_inlineHookToolLayout->addWidget(m_inlineHookModuleEdit, 2);
     m_inlineHookToolLayout->addWidget(m_inlineHookFilterEdit, 2);
     m_inlineHookToolLayout->addWidget(m_inlineHookIncludeCombo, 0);
+    // “加载驱动”入口：默认隐藏，驱动没有运行时出现在行尾，驱动启动后自动重新扫描；须在统一度量之前加入。
+    KernelDockVerdictAccess::addDriverStartButton(*this, KernelVerdictPage::InlineHook, m_inlineHookToolLayout);
     ks::ui::NormalizeToolbarRow(m_inlineHookToolLayout);
     m_inlineHookLayout->addLayout(m_inlineHookToolLayout);
 
@@ -2245,6 +2248,8 @@ void KernelDock::initializeIatEatHookTab()
     m_iatEatHookToolLayout->addWidget(m_iatEatHookModuleEdit, 2);
     m_iatEatHookToolLayout->addWidget(m_iatEatHookFilterEdit, 2);
     m_iatEatHookToolLayout->addWidget(m_iatEatHookIncludeCombo, 0);
+    // “加载驱动”入口：默认隐藏，驱动没有运行时出现在行尾，驱动启动后自动重新扫描；须在统一度量之前加入。
+    KernelDockVerdictAccess::addDriverStartButton(*this, KernelVerdictPage::IatEatHook, m_iatEatHookToolLayout);
     ks::ui::NormalizeToolbarRow(m_iatEatHookToolLayout);
     m_iatEatHookLayout->addLayout(m_iatEatHookToolLayout);
 
@@ -2683,6 +2688,7 @@ void KernelDock::refreshInlineHooksAsync()
         success = scanResult.io.ok;
         const std::uint32_t responseStatus = scanResult.status;        // responseStatus：R0 响应整体状态，READ_FAILED 表示扫描没有进行。
         const bool deviceOpenFailed = scanResult.io.deviceOpenFailed;  // deviceOpenFailed：连驱动设备都打不开（驱动未加载）。
+        const unsigned long win32Error = scanResult.io.win32Error;     // win32Error：失败时的 Win32 错误码，区分驱动没有运行与没有权限。
         if (success)
         {
             const KernelHookModulePathMap modulePathMap = kernelHookQueryLoadedModulePathMap();
@@ -2709,12 +2715,17 @@ void KernelDock::refreshInlineHooksAsync()
         }
         else
         {
-            errorText = kernelText("kernel.hooks.inline.error.io", QStringLiteral("Inline Hook 扫描 IOCTL 调用失败。\nWin32=%1\n详情=%2"))
-                .arg(scanResult.io.win32Error)
-                .arg(friendlyKernelHookIoMessage(scanResult.io.message));
+            // driverIssueText：打不开驱动设备时的统一说明（错误码在末尾），详情区直接显示这一句；
+            // 空串表示设备已打开、失败在后续请求里，沿用原有诊断全文。
+            const QString driverIssueText = ks::ui::DriverAccessIssueText(scanResult.io);
+            errorText = !driverIssueText.isEmpty()
+                ? driverIssueText
+                : kernelText("kernel.hooks.inline.error.io", QStringLiteral("Inline Hook 扫描 IOCTL 调用失败。\nWin32=%1\n详情=%2"))
+                    .arg(scanResult.io.win32Error)
+                    .arg(friendlyKernelHookIoMessage(scanResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, inlineHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, win32Error, inlineHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
             // 扫描结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
             if (guardThis != nullptr)
             {
@@ -2724,7 +2735,7 @@ void KernelDock::refreshInlineHooksAsync()
             }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelInlineHookEntry>>(std::move(resultRows));
-            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, deferredRows]() mutable
+            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, win32Error, deferredRows]() mutable
             {
             std::vector<KernelInlineHookEntry>& resultRows = *deferredRows;
             if (guardThis == nullptr)
@@ -2743,8 +2754,9 @@ void KernelDock::refreshInlineHooksAsync()
                     guardThis->m_refreshInlineHookButton->setEnabled(
                         !guardThis->m_kernelActionOperations[4] || !guardThis->m_kernelActionOperations[4]->isBusy());
                 }
-                KernelDockVerdictAccess::markFailed(*guardThis, KernelVerdictPage::InlineHook,
-                    KernelDockVerdictAccess::scanFailureReason(deviceOpenFailed, errorText));
+                // 摘要行写失败原因（打不开驱动设备时为统一说明），并按结果显示“加载驱动”入口。
+                KernelDockVerdictAccess::markScanFailed(*guardThis, KernelVerdictPage::InlineHook,
+                    deviceOpenFailed, win32Error, errorText);
                 guardThis->m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(errorText));
                 return;
             }
@@ -2855,6 +2867,7 @@ void KernelDock::refreshIatEatHooksAsync()
         success = scanResult.io.ok;
         const std::uint32_t responseStatus = scanResult.status;        // responseStatus：R0 响应整体状态，READ_FAILED 表示扫描没有进行。
         const bool deviceOpenFailed = scanResult.io.deviceOpenFailed;  // deviceOpenFailed：连驱动设备都打不开（驱动未加载）。
+        const unsigned long win32Error = scanResult.io.win32Error;     // win32Error：失败时的 Win32 错误码，区分驱动没有运行与没有权限。
         if (success)
         {
             totalCount = scanResult.totalCount;
@@ -2878,12 +2891,17 @@ void KernelDock::refreshIatEatHooksAsync()
         }
         else
         {
-            errorText = kernelText("kernel.hooks.iat.error.io", QStringLiteral("IAT/EAT 扫描 IOCTL 调用失败。\nWin32=%1\n详情=%2"))
-                .arg(scanResult.io.win32Error)
-                .arg(friendlyKernelHookIoMessage(scanResult.io.message));
+            // driverIssueText：打不开驱动设备时的统一说明（错误码在末尾），详情区直接显示这一句；
+            // 空串表示设备已打开、失败在后续请求里，沿用原有诊断全文。
+            const QString driverIssueText = ks::ui::DriverAccessIssueText(scanResult.io);
+            errorText = !driverIssueText.isEmpty()
+                ? driverIssueText
+                : kernelText("kernel.hooks.iat.error.io", QStringLiteral("IAT/EAT 扫描 IOCTL 调用失败。\nWin32=%1\n详情=%2"))
+                    .arg(scanResult.io.win32Error)
+                    .arg(friendlyKernelHookIoMessage(scanResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, iatEatHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, win32Error, iatEatHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
             // 扫描结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
             if (guardThis != nullptr)
             {
@@ -2893,7 +2911,7 @@ void KernelDock::refreshIatEatHooksAsync()
             }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelIatEatHookEntry>>(std::move(resultRows));
-            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, deferredRows]() mutable
+            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, win32Error, deferredRows]() mutable
             {
             std::vector<KernelIatEatHookEntry>& resultRows = *deferredRows;
             if (guardThis == nullptr)
@@ -2908,8 +2926,9 @@ void KernelDock::refreshIatEatHooksAsync()
                 {
                     guardThis->m_refreshIatEatHookButton->setEnabled(true);
                 }
-                KernelDockVerdictAccess::markFailed(*guardThis, KernelVerdictPage::IatEatHook,
-                    KernelDockVerdictAccess::scanFailureReason(deviceOpenFailed, errorText));
+                // 摘要行写失败原因（打不开驱动设备时为统一说明），并按结果显示“加载驱动”入口。
+                KernelDockVerdictAccess::markScanFailed(*guardThis, KernelVerdictPage::IatEatHook,
+                    deviceOpenFailed, win32Error, errorText);
                 guardThis->m_iatEatHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(errorText));
                 return;
             }

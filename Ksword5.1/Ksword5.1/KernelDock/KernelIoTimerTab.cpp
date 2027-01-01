@@ -10,6 +10,7 @@
 #include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/InlineProgressStrip.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailLayoutRegistry.h"
@@ -191,6 +192,10 @@ void KernelIoTimerTab::initializeUi()
     toolbarLayout->addWidget(m_stopButton);
     toolbarLayout->addWidget(m_filterEdit, 1);
     toolbarLayout->addWidget(m_statusLabel);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口；驱动启动后自动重新查询本页。
+    // 按钮是本页子控件，回调里的 this 与按钮同生命周期；结果回到界面线程时用 findIn 取回。
+    auto* driverStartButton = new ks::ui::DriverStartButton(this, [this]() { refreshAsync(); });
+    toolbarLayout->addWidget(driverStartButton);
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     rootLayout->addLayout(toolbarLayout);
 
@@ -403,6 +408,13 @@ KernelIoTimerTab::Snapshot KernelIoTimerTab::collectSnapshot(
         if (!queryResult.io.ok)
         {
             ++snapshot.queryFailures;
+            // 连驱动设备都打不开：后续每个对象都会同样失败，记下错误码后停止逐个查询。
+            if (queryResult.io.deviceOpenFailed)
+            {
+                snapshot.driverOpenFailed = true;
+                snapshot.driverWin32Error = queryResult.io.win32Error;
+                break;
+            }
             continue;
         }
         if (queryResult.queryStatus == KSWORD_ARK_DRIVER_OBJECT_QUERY_STATUS_PARTIAL)
@@ -479,11 +491,26 @@ void KernelIoTimerTab::applySnapshot(const Snapshot& snapshot)
     rebuildTable();
     updateControlActions();
 
+    // 驱动没有运行时显示“加载驱动”入口，其它结果（含成功）隐藏。
+    if (ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(this))
+    {
+        driverStartButton->showForState(snapshot.driverOpenFailed, snapshot.driverWin32Error);
+    }
+
     if (!snapshot.namespaceError.isEmpty() && snapshot.driverObjectsQueried == 0U)
     {
         m_statusLabel->setText(
             ioTimerText("kernel.iotimer.status.failed", QStringLiteral("状态：查询失败；%1"))
                 .arg(snapshot.namespaceError));
+        return;
+    }
+
+    // driverIssueText：逐个查询时打不开驱动设备的统一说明；空串表示驱动可用，沿用原有统计文字。
+    const QString driverIssueText =
+        ks::ui::DriverAccessIssueStatusText(snapshot.driverOpenFailed, snapshot.driverWin32Error);
+    if (!driverIssueText.isEmpty())
+    {
+        m_statusLabel->setText(driverIssueText);
         return;
     }
 
@@ -754,7 +781,11 @@ void KernelIoTimerTab::runControlAction(const std::uint32_t action)
             updateControlActions();
     if (!result.io.ok)
     {
-        const QString transportText = result.unsupported
+        // driverIssueText：打不开驱动设备时的统一说明（控制请求没有发出）；空串表示失败在后续请求里。
+        const QString driverIssueText = ks::ui::DriverAccessIssueText(result.io);
+        const QString transportText = !driverIssueText.isEmpty()
+            ? driverIssueText
+            : result.unsupported
             ? ioTimerText(
                 "kernel.iotimer.control.unsupported",
                 QStringLiteral("当前 KswordARK 驱动过旧，尚未注册 IoTimer 控制 IOCTL。请更新并重载驱动。"))

@@ -33,6 +33,7 @@
 
 class KernelDock;
 class QEvent;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QWidget;
@@ -131,7 +132,9 @@ public:
     bool collecting = false;                               // collecting：采集正在进行。
     bool failed = false;                                   // failed：最近一次采集失败（含 R0 扫描没有进行）。
     QString failedReason;                                  // failedReason：失败原因（已翻译）。
-    QString failedReasonSource;                            // failedReasonSource：固定失败原因（驱动未加载、后台任务异常）的中文源串，语言切换后据此重新翻译；驱动返回的错误全文为空。
+    QString failedReasonSource;                            // failedReasonSource：固定失败原因（后台任务异常）的中文源串，语言切换后据此重新翻译；驱动返回的错误全文为空。
+    bool failedDriverOpen = false;                         // failedDriverOpen：最近一次失败是连驱动设备都打不开（没有运行 / 没有权限等），语言切换后按错误码重新生成原因。
+    unsigned long failedDriverWin32Error = 0UL;            // failedDriverWin32Error：打不开驱动设备时的 Win32 错误码，写在原因末尾的括号里。
     QString statusToolTip;                                 // statusToolTip：最近一次成功采集的旧状态全文。
     bool statusFromReport = false;                         // statusFromReport：最近一次采集结束于 markCollected，悬停说明与“扫描没有进行”原因可按 report 重写。
     QDateTime sampledAt;                                   // sampledAt：最近一次采集完成时间。
@@ -189,9 +192,24 @@ public:
     static void markCollected(KernelDock& dock, KernelVerdictPage page, const KernelVerdictCollectReport& report);
 
     // scanFailureReason 作用：把刷新失败信息压成摘要行的单行原因。
-    // - 入参 deviceOpenFailed：是否连驱动设备都打不开；errorText：原详情区错误全文（多行）；
-    // - 返回：驱动未加载时为“请加载 KswordARK 驱动后重试。”，否则为错误全文的第一行。
-    static QString scanFailureReason(bool deviceOpenFailed, const QString& errorText);
+    // - 入参 deviceOpenFailed：是否连驱动设备都打不开；win32Error：对应 Win32 错误码；
+    //   errorText：原详情区错误全文（多行）；
+    // - 返回：打不开驱动设备时为共享的驱动不可用说明（驱动没有运行 / 没有权限等，错误码在末尾括号里），
+    //   否则为错误全文的第一行。
+    static QString scanFailureReason(bool deviceOpenFailed, unsigned long win32Error, const QString& errorText);
+
+    // markScanFailed 作用：扫描请求失败时按 scanFailureReason 写摘要行原因，记下驱动状态供语言切换重写，
+    //   并更新本页“加载驱动”入口（只在驱动没有运行时显示）。
+    // - 调用方式：三页刷新回调的失败分支调用，代替 markFailed(scanFailureReason(...)) 组合；
+    // - 入参 dock / page：目标页；deviceOpenFailed / win32Error：IoResult 的两个关键字段；
+    //   errorText：详情区错误全文（多行）。
+    static void markScanFailed(KernelDock& dock, KernelVerdictPage page, bool deviceOpenFailed,
+        unsigned long win32Error, const QString& errorText);
+
+    // addDriverStartButton 作用：在页面工具栏末尾放一个默认隐藏的“加载驱动”按钮，驱动启动后自动重新扫描本页。
+    // - 调用方式：各页 initialize*Tab 在 NormalizeToolbarRow 之前调用一次（工具栏统一度量只登记当时已有的控件）；
+    // - 入参 dock / page：目标页；toolLayout：页面工具栏行（为空或页面尚未创建时不做任何事）。
+    static void addDriverStartButton(KernelDock& dock, KernelVerdictPage page, QHBoxLayout* toolLayout);
 
     // applyNavigationFilter 作用：首页带筛选跳转到本页后清空搜索词并切换判定筛选；
     //   回调页当前显示 Minifilter 回调树且筛选不是“全部”时，先切回回调列表（筛选只作用于回调列表）。
@@ -229,9 +247,20 @@ private:
 
     // retranslateCollectState 作用：语言切换后按当前语言重写保存的采集文字——
     //   最近一次结束于 markCollected 时按 report 重写悬停说明与“扫描没有进行”原因；
-    //   结束于 markFailed 时只重写固定原因，驱动返回的错误全文保持采集时的语言，下次采集后更新。
+    //   结束于 markFailed / markScanFailed 时重写固定原因与驱动不可用说明，
+    //   驱动返回的错误全文保持采集时的语言，下次采集后更新。
     // - 调用方式：languageRefresh 在 refreshSummary 之前调用（界面线程）；入参 dock / page：目标页；无返回值。
     static void retranslateCollectState(KernelDock& dock, KernelVerdictPage page);
+
+    // refreshPage 作用：重新扫描目标页（调用该页原有的刷新函数，互斥与进度由刷新函数自己处理）。
+    // - 调用方式：“加载驱动”按钮在驱动启动后调用（界面线程）；入参 dock / page：目标页；无返回值。
+    static void refreshPage(KernelDock& dock, KernelVerdictPage page);
+
+    // updateDriverStartButton 作用：按本次结果更新目标页“加载驱动”按钮显隐（只有驱动没有运行时显示）。
+    // - 调用方式：markScanFailed / markCollected 调用（界面线程）；
+    // - 入参 dock / page：目标页；deviceOpenFailed / win32Error：本次结果的两个关键字段；无返回值。
+    static void updateDriverStartButton(KernelDock& dock, KernelVerdictPage page, bool deviceOpenFailed,
+        unsigned long win32Error);
 
     // refreshGuidance 作用：按当前选中行重写说明条；没有选中、行未被标出或显示的是 Minifilter 树时隐藏。
     static void refreshGuidance(KernelDock& dock, KernelVerdictPage page);

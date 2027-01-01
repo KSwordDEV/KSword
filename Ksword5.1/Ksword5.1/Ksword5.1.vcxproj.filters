@@ -488,6 +488,7 @@
     <ClCompile Include="MiscDock\ContextMenuCleaner\ContextMenuCleanerTab.Latency.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MiscDock\ContextMenuCleaner\ContextMenuCleanerTab.Delete.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="DriverDock\DriverDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6113,6 +6114,7 @@
     <ClCompile Include="DriverDock\DriverDock.CrossViewVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DriverDock\DriverDock.ServiceControlGuard.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="KernelDock\KernelHookVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
