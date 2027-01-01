@@ -79,6 +79,8 @@ private:
         std::uint32_t queryFailures = 0;
         std::uint32_t partialQueries = 0;
         std::uint32_t duplicateTimersSkipped = 0;
+        bool driverOpenFailed = false;         // driverOpenFailed：逐个查询时连驱动设备都打不开（驱动没有运行 / 没有权限等），查询已提前停止。
+        unsigned long driverWin32Error = 0UL;  // driverWin32Error：打不开驱动设备时的 Win32 错误码，写在状态说明末尾的括号里。
     };
 
     void initializeUi();

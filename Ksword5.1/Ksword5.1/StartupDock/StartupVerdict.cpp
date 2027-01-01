@@ -204,7 +204,7 @@ namespace ks::startup_ui
     {
         // guidance：返回值；“为什么”优先引用后端证据原文，“建议”优先用后端给出的处置说明。
         // 建议里提到的操作只写本页右键菜单真实存在的项，并用菜单上的原文加引号：
-        // “打开文件位置”“打开注册表位置”“上传到沙箱”“禁用”。后端没有为隐藏项页的条目提供禁用和删除，
+        // “打开文件位置”“打开注册表位置”“VirusTotal”“禁用”。后端没有为隐藏项页的条目提供禁用和删除，
         // 这类条目需要清理时经“打开注册表位置”到注册表页处理。
         StartupVerdictGuidance guidance;
         const QString evidence = backendText(entry.detailText);
@@ -225,7 +225,7 @@ namespace ks::startup_ui
                 evidence.isEmpty() ? StartupVerdictReason(kind) : evidence, entry.locationText);
             guidance.advice = backendAdvice.isEmpty()
                 ? ks::i18n::sourceText(QStringLiteral(
-                    "核对位置和指向的文件；不认识时右键“上传到沙箱”或“打开注册表位置”查看。"))
+                    "核对位置和指向的文件；不认识时右键“VirusTotal”查询哈希，或“打开注册表位置”查看。"))
                 : backendAdvice;
             break;
         case StartupVerdictKind::Residue:
@@ -278,14 +278,14 @@ namespace ks::startup_ui
             guidance.why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
                 .arg(imagePath);
             guidance.advice = ks::i18n::sourceText(QStringLiteral(
-                "核对文件来源和发布者；不认识时先右键“上传到沙箱”，再决定是否“禁用”。"));
+                "核对文件来源和发布者；不认识时先右键“VirusTotal”查询哈希，再决定是否“禁用”。"));
             break;
         case StartupVerdictKind::Unsigned:
             guidance.why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1"))
                 .arg(imagePath);
-            // 建议只引用右键菜单里真实存在的两项：“上传到沙箱”与“在文件页定位”。
+            // 建议只引用右键菜单里真实存在的两项：“VirusTotal”与“在文件页定位”。
             guidance.advice = ks::i18n::sourceText(QStringLiteral(
-                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“上传到沙箱”或“在文件页定位”查看。"));
+                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“VirusTotal”查询哈希，或“在文件页定位”查看。"));
             break;
         case StartupVerdictKind::Trusted:
         case StartupVerdictKind::Unknown:

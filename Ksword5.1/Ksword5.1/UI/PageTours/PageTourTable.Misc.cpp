@@ -33,10 +33,11 @@ namespace ks::ui::page_tours
             {"misc", "misc.location", 1, "ks_virtual_location_apply", "应用虚拟定位", "把坐标写入系统设置，可用“清除虚拟定位”还原。"},
             {"misc", "misc.location", 1, "ks_virtual_location_status", "当前状态", "显示正在生效的位置和读到的原始值。"},
             // ---- 杂项 › 蓝屏诊断（未安装时显示说明页与安装按钮，安装后显示控制页） ----
-            {"misc", "misc.bugcheck", 1, "", "蓝屏诊断", "记录蓝屏前的现场，帮助查找原因"},
-            {"misc", "misc.bugcheck", 1, "ks_misc_bugcheck_install", "先安装功能", "此页要先安装：点“本次安装”立即可用，或开启驱动启动时自动安装。"},
-            {"misc", "misc.bugcheck", 1, "ks_bugcheck_control", "暂停设置", "设置蓝屏前暂停的秒数，勾选风险确认后才能开启。"},
-            {"misc", "misc.bugcheck", 1, "ks_bugcheck_enable", "拦截开关", "开启后蓝屏前会先暂停，时间设得太长电脑会一直卡住。"},
+            // 版本 2：“先安装功能”改为指向本页的安装按钮，看过旧版引导的用户再看一次。
+            {"misc", "misc.bugcheck", 2, "", "蓝屏诊断", "记录蓝屏前的现场，帮助查找原因"},
+            {"misc", "misc.bugcheck", 2, "ks_misc_bugcheck_install", "先安装功能", "此页要先安装：点“本次安装”立即可用，或开启驱动启动时自动安装。"},
+            {"misc", "misc.bugcheck", 2, "ks_bugcheck_control", "暂停设置", "设置蓝屏前暂停的秒数，勾选风险确认后才能开启。"},
+            {"misc", "misc.bugcheck", 2, "ks_bugcheck_enable", "拦截开关", "开启后蓝屏前会先暂停，时间设得太长电脑会一直卡住。"},
             // ---- 杂项 › Shell 关联管理 › IE右键菜单 ----
             // 删除步骤改为“删除前自动备份”（原文让用户手动先备份），按表规则这几页版本号加一。
             {"misc", "misc.shell:ie", 2, "", "IE 快捷菜单", "查看和清理 IE 浏览器快捷菜单里加入的项目。"},

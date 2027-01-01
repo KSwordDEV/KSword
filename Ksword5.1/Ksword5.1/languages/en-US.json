@@ -55317,6 +55317,12 @@
     "（推测）": " (inferred)",
     "（数据不完整）": " (incomplete data)",
     "（最后一条事件时间减去开始时间）": " (last event time minus start time)",
-    "（监控目标）": " (monitored target)"
+    "（监控目标）": " (monitored target)",
+    "核对位置和指向的文件；不认识时右键“VirusTotal”查询哈希，或“打开注册表位置”查看。": "Check the location and the file it points to; if unfamiliar, right-click \"VirusTotal\" to look up its hash, or \"Open registry location\" to inspect it.",
+    "核对文件来源和发布者；不认识时先右键“VirusTotal”查询哈希，再决定是否“禁用”。": "Check the file source and publisher; if unfamiliar, right-click \"VirusTotal\" to look up its hash first, then decide whether to \"Disable\" it.",
+    "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“VirusTotal”查询哈希，或“在文件页定位”查看。": "Many small tools are unsigned. If you know this program, no action is needed; otherwise right-click \"VirusTotal\" to look up its hash, or choose \"Locate on File page\".",
+    "历史 NtQuery、内核知识、代码完整性、VBS/HVCI，以及“HVCI 绕过”“RXPF 模拟”两个高危实验页": "Legacy NtQuery, kernel knowledge, code integrity, VBS/HVCI, plus two high-risk experiments: \"HVCI Bypass\" and \"RXPF Emulation\"",
+    "高危 · 实验：验证内存完整性保护能否被绕过，可能导致蓝屏或系统无法启动，建议先在虚拟机中试用；与杂项中的“HVCI 绕过”是同一个页面": "High risk · Experimental: tests whether Memory Integrity protection can be bypassed. It may cause a blue screen or leave Windows unable to start, so try it in a virtual machine first. This is the same page as \"HVCI Bypass\" under Utilities",
+    "高危 · 实验：在禁止执行的内存页上模拟执行指令，可能导致蓝屏或系统无法启动，建议先在虚拟机中试用；与杂项中的“RXPF 模拟”是同一个页面": "High risk · Experimental: emulates instructions on non-executable memory pages. It may cause a blue screen or leave Windows unable to start, so try it in a virtual machine first. This is the same page as \"RXPF Emulation\" under Utilities"
   }
 }

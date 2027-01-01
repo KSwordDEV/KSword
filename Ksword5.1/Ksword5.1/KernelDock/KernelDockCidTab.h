@@ -122,8 +122,14 @@ private:
 
     // applyRefreshResult：
     // - 输入 rows/errorText/success：刷新结果；
-    // - 处理：恢复按钮状态并重建表格。
-    void applyRefreshResult(std::vector<CidEvidenceRow> rows, const QString& errorText, bool success);
+    // - 输入 driverOpenFailed/driverWin32Error：本轮是否连驱动设备都打不开及对应 Win32 错误码；
+    // - 处理：恢复按钮状态并重建表格；驱动没有运行时状态栏显示统一说明并出现“加载驱动”入口。
+    void applyRefreshResult(
+        std::vector<CidEvidenceRow> rows,
+        const QString& errorText,
+        bool success,
+        bool driverOpenFailed,
+        unsigned long driverWin32Error);
 
     // rebuildTable：
     // - 按过滤关键字重建结果表；
@@ -225,6 +231,8 @@ private:
     bool m_filterActive = false;
     bool m_lastSnapshotSuccess = true;
     QString m_lastSnapshotError;
+    bool m_lastDriverOpenFailed = false;        // m_lastDriverOpenFailed：上一轮整轮失败是否因为连驱动设备都打不开。
+    unsigned long m_lastDriverWin32Error = 0UL; // m_lastDriverWin32Error：上一轮打不开驱动设备时的 Win32 错误码，写进状态说明末尾。
     QTimer* m_detailRequestTimer = nullptr;     // detailRequestTimer：R0 对象摘要请求的去抖定时器。
 
     std::atomic_bool m_refreshing{ false };

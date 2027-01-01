@@ -16,6 +16,7 @@
 #include "KernelDock.h"
 #include "KernelHookVerdict.h"
 #include "../UI/CollectionSummaryOverlay.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一说明与“加载驱动”入口。
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ToolbarMetrics.h"
 
@@ -101,19 +102,14 @@ namespace
         return ks::i18n::sourceText(QStringLiteral("无法列出内核模块，扫描没有进行（%1）")).arg(report.lastStatusText);
     }
 
-    // fixedFailureReasonSource 作用：失败原因若是固定原因（驱动未加载、后台任务异常），返回其中文源串，否则返回空。
+    // fixedFailureReasonSource 作用：失败原因若是固定原因（后台任务异常），返回其中文源串，否则返回空。
     // - 调用方式：markFailed 记录原因时调用（界面线程），语言切换后据返回的源串重新翻译；
-    //   驱动返回的错误全文在采集时已按当时语言生成，不在其中；
+    //   驱动不可用说明带错误码，由 markScanFailed 另记错误码重写；驱动返回的错误全文在采集时已按当时语言生成，不在其中；
     // - 入参 reason：已按当前语言翻译的原因；返回：中文源串或空串。
     QString fixedFailureReasonSource(const QString& reason)
     {
-        // driverNeededSource / backgroundFailedSource：scanFailureReason 与各页后台异常分支使用的两个固定原因源串。
-        const QString driverNeededSource = QStringLiteral("请加载 KswordARK 驱动后重试。");
+        // backgroundFailedSource：各页后台异常分支使用的固定原因源串。
         const QString backgroundFailedSource = QStringLiteral("后台任务发生异常。");
-        if (reason == ks::i18n::sourceText(driverNeededSource))
-        {
-            return driverNeededSource;
-        }
         if (reason == ks::i18n::sourceText(backgroundFailedSource))
         {
             return backgroundFailedSource;
@@ -476,6 +472,8 @@ void KernelDockVerdictAccess::markCollecting(KernelDock& dock, const KernelVerdi
     state->failed = false;
     state->failedReason.clear();
     state->failedReasonSource.clear();
+    state->failedDriverOpen = false;
+    state->failedDriverWin32Error = 0UL;
     state->collectTimer.start();
     refreshSummary(dock, page);
 }
@@ -493,6 +491,9 @@ void KernelDockVerdictAccess::markFailed(KernelDock& dock, const KernelVerdictPa
     state->failed = true;
     state->failedReason = reason;
     state->failedReasonSource = fixedFailureReasonSource(reason);
+    // 驱动状态由 markScanFailed 在本函数之后另行记下；这里先清掉上一次的记录。
+    state->failedDriverOpen = false;
+    state->failedDriverWin32Error = 0UL;
     state->statusToolTip.clear();
     state->statusFromReport = false;
     state->collectTimer.invalidate();
@@ -523,6 +524,10 @@ void KernelDockVerdictAccess::markCollected(KernelDock& dock, const KernelVerdic
     state->failed = report.scanNotExecuted;
     state->failedReason = report.scanNotExecuted ? scanNotExecutedReason(report) : QString();
     state->failedReasonSource.clear();
+    state->failedDriverOpen = false;
+    state->failedDriverWin32Error = 0UL;
+    // 请求已到达驱动：驱动在运行，隐藏“加载驱动”入口。
+    updateDriverStartButton(dock, page, false, 0UL);
     refreshSummary(dock, page);
     refreshGuidance(dock, page);
 }
@@ -544,6 +549,12 @@ void KernelDockVerdictAccess::retranslateCollectState(KernelDock& dock, const Ke
         {
             state->failedReason = scanNotExecutedReason(state->report);
         }
+        return;
+    }
+    // 最近一次结束于 markScanFailed 且打不开驱动设备：按记下的错误码重新生成统一说明。
+    if (state->failed && state->failedDriverOpen)
+    {
+        state->failedReason = ks::ui::DriverAccessIssueText(true, state->failedDriverWin32Error);
         return;
     }
     // 最近一次结束于 markFailed：固定原因按源串重新翻译；驱动返回的错误全文保持采集时的语言，下次采集后更新。
@@ -601,14 +612,88 @@ QString KernelDockVerdictAccess::hookStatusToolTip(const KernelDock& dock, const
     return QString();
 }
 
-QString KernelDockVerdictAccess::scanFailureReason(const bool deviceOpenFailed, const QString& errorText)
+QString KernelDockVerdictAccess::scanFailureReason(const bool deviceOpenFailed, const unsigned long win32Error,
+    const QString& errorText)
 {
-    // 驱动设备都打不开时给出处理办法；其它失败取详情全文第一行（详情区仍显示全文）。
-    if (deviceOpenFailed)
+    // 驱动设备都打不开时给出共享说明（区分没有运行 / 没有权限，错误码在末尾）；
+    // 其它失败取详情全文第一行（详情区仍显示全文）。
+    const QString driverIssueText = ks::ui::DriverAccessIssueText(deviceOpenFailed, win32Error);
+    if (!driverIssueText.isEmpty())
     {
-        return ks::i18n::sourceText(QStringLiteral("请加载 KswordARK 驱动后重试。"));
+        return driverIssueText;
     }
     return errorText.section(QLatin1Char('\n'), 0, 0).trimmed();
+}
+
+void KernelDockVerdictAccess::markScanFailed(KernelDock& dock, const KernelVerdictPage page,
+    const bool deviceOpenFailed, const unsigned long win32Error, const QString& errorText)
+{
+    // 先按统一规则写失败原因（markFailed 会清掉上一次的驱动状态）。
+    markFailed(dock, page, scanFailureReason(deviceOpenFailed, win32Error, errorText));
+
+    // driverIssue：本次失败是否属于“打不开驱动设备”；属于时记下错误码，语言切换后据此重新生成原因。
+    const bool driverIssue =
+        ks::ui::ClassifyDriverAccessIssue(deviceOpenFailed, win32Error) != ks::ui::DriverAccessIssue::None;
+    KernelVerdictPageState* state = pageState(dock, page);
+    if (state != nullptr && driverIssue)
+    {
+        state->failedDriverOpen = true;
+        state->failedDriverWin32Error = win32Error;
+    }
+
+    // “加载驱动”入口只在驱动没有运行时出现；其它失败隐藏。
+    updateDriverStartButton(dock, page, deviceOpenFailed, win32Error);
+}
+
+void KernelDockVerdictAccess::addDriverStartButton(KernelDock& dock, const KernelVerdictPage page,
+    QHBoxLayout* toolLayout)
+{
+    // widget：按钮的父控件（本页页面）；页面或工具栏不存在时不创建。
+    QWidget* widget = pageWidget(dock, page);
+    if (widget == nullptr || toolLayout == nullptr)
+    {
+        return;
+    }
+
+    // dockGuard：回调里使用的 Dock 守卫；按钮是本页子控件，Dock 销毁后回调直接返回。
+    const QPointer<KernelDock> dockGuard(&dock);
+    auto* driverStartButton = new ks::ui::DriverStartButton(widget, [dockGuard, page]() {
+        if (dockGuard != nullptr)
+        {
+            refreshPage(*dockGuard, page);
+        }
+    });
+
+    // 放在工具栏末尾：默认隐藏，驱动没有运行时出现在本行最右侧。
+    toolLayout->addWidget(driverStartButton, 0);
+}
+
+void KernelDockVerdictAccess::refreshPage(KernelDock& dock, const KernelVerdictPage page)
+{
+    // 调用各页原有刷新函数；互斥、进度与摘要行状态都由刷新函数自己处理。
+    switch (page)
+    {
+    case KernelVerdictPage::InlineHook:
+        dock.refreshInlineHooksAsync();
+        break;
+    case KernelVerdictPage::IatEatHook:
+        dock.refreshIatEatHooksAsync();
+        break;
+    case KernelVerdictPage::CallbackEnum:
+        dock.refreshCallbackEnumAsync();
+        break;
+    }
+}
+
+void KernelDockVerdictAccess::updateDriverStartButton(KernelDock& dock, const KernelVerdictPage page,
+    const bool deviceOpenFailed, const unsigned long win32Error)
+{
+    // driverStartButton：本页工具栏上的“加载驱动”按钮；页面没有放这个按钮时不做任何事。
+    ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(pageWidget(dock, page));
+    if (driverStartButton != nullptr)
+    {
+        driverStartButton->showForState(deviceOpenFailed, win32Error);
+    }
 }
 
 bool KernelDockVerdictAccess::applyNavigationFilter(KernelDock& dock, const KernelVerdictPage page,

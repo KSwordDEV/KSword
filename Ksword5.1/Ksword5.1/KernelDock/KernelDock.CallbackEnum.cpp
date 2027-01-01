@@ -17,6 +17,7 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一用户说明。
 #include "KernelScanProgress.h"
 #include "../UI/InlineProgressStrip.h"
 #include "../UI/InlineProgressStripHost.h"
@@ -2297,6 +2298,8 @@ void KernelDock::initializeCallbackEnumTab()
     m_callbackEnumToolLayout->addWidget(m_refreshCallbackEnumButton, 0);
     m_callbackEnumToolLayout->addWidget(m_callbackEnumFilterEdit, 1);
     m_callbackEnumToolLayout->addWidget(m_callbackEnumStatusLabel, 0);
+    // “加载驱动”入口：默认隐藏，驱动没有运行时出现在行尾，驱动启动后自动重新遍历；须在统一度量之前加入。
+    KernelDockVerdictAccess::addDriverStartButton(*this, KernelVerdictPage::CallbackEnum, m_callbackEnumToolLayout);
     ks::ui::NormalizeToolbarRow(m_callbackEnumToolLayout);
 
     // 刷新进度行：留在查询头内部，与工具行同底色，结果页签仍与查询头连成一组。
@@ -2584,6 +2587,7 @@ void KernelDock::refreshCallbackEnumAsync()
         const ksword::ark::CallbackEnumResult enumResult = driverClient.enumerateCallbacks();
         const bool success = enumResult.io.ok;
         const bool deviceOpenFailed = enumResult.io.deviceOpenFailed; // deviceOpenFailed：连驱动设备都打不开（驱动未加载）。
+        const unsigned long win32Error = enumResult.io.win32Error;    // win32Error：失败时的 Win32 错误码，区分驱动没有运行与没有权限。
 
         if (success)
         {
@@ -2631,9 +2635,14 @@ void KernelDock::refreshCallbackEnumAsync()
         }
         else
         {
-            errorText = kernelText("kernel.callback.enum.error.io", QStringLiteral("回调遍历 IOCTL 调用失败。\nWin32=%1\n详情=%2"))
-                .arg(enumResult.io.win32Error)
-                .arg(callbackEnumIoMessageText(QString::fromStdString(enumResult.io.message)));
+            // driverIssueText：打不开驱动设备时的统一说明（错误码在末尾），详情区直接显示这一句；
+            // 空串表示设备已打开、失败在后续请求里，沿用原有诊断全文。
+            const QString driverIssueText = ks::ui::DriverAccessIssueText(enumResult.io);
+            errorText = !driverIssueText.isEmpty()
+                ? driverIssueText
+                : kernelText("kernel.callback.enum.error.io", QStringLiteral("回调遍历 IOCTL 调用失败。\nWin32=%1\n详情=%2"))
+                    .arg(enumResult.io.win32Error)
+                    .arg(callbackEnumIoMessageText(QString::fromStdString(enumResult.io.message)));
         }
 
         // 回到 UI 线程：以应用对象为投递目标，工作线程不读取页面指针。
@@ -2642,6 +2651,7 @@ void KernelDock::refreshCallbackEnumAsync()
             [guardThis,
              success,
              deviceOpenFailed,
+             win32Error,
              errorText,
              callbackProgressGeneration,
              responseFlags,
@@ -2664,6 +2674,7 @@ void KernelDock::refreshCallbackEnumAsync()
                 guardThis,
                 success,
                 deviceOpenFailed,
+                win32Error,
                 errorText,
                 responseFlags,
                 responseVersion,
@@ -2686,8 +2697,9 @@ void KernelDock::refreshCallbackEnumAsync()
                 {
                     guardThis->m_refreshCallbackEnumButton->setEnabled(true);
                 }
-                KernelDockVerdictAccess::markFailed(*guardThis, KernelVerdictPage::CallbackEnum,
-                    KernelDockVerdictAccess::scanFailureReason(deviceOpenFailed, errorText));
+                // 摘要行写失败原因（打不开驱动设备时为统一说明），并按结果显示“加载驱动”入口。
+                KernelDockVerdictAccess::markScanFailed(*guardThis, KernelVerdictPage::CallbackEnum,
+                    deviceOpenFailed, win32Error, errorText);
                 guardThis->m_callbackEnumDetailEditor->setDocument(ks::ui::FieldDocument{}.note(errorText));
                 return;
             }
