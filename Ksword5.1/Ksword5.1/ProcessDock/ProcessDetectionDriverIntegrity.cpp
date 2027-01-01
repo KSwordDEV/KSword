@@ -37,6 +37,15 @@ namespace ksword::detection
         constexpr std::uint32_t kGlobalsUnverifiableMask =
             KSWORD_ARK_DRIVER_INTEGRITY_RISK_UNAVAILABLE | KSWORD_ARK_DRIVER_INTEGRITY_RISK_DYNDATA_UNAVAILABLE;
 
+        // kGlobalsIncompleteStatusMask：全局变量地址解析到、但内容没检查全时 R0 写在行 statusFlags 上的位
+        // （部分、不支持、截断、需要 PDB）。这些行的风险位为 0，只看风险位会把“没读全”当成“检查完整”；
+        // 例如 PiDDBCacheTable 摘要目前不解析条目结构，R0 总会带 PARTIAL。
+        constexpr std::uint32_t kGlobalsIncompleteStatusMask =
+            KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_PARTIAL
+            | KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_UNSUPPORTED
+            | KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_TRUNCATED
+            | KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_PDB_REQUIRED;
+
         // rowDetailText 作用：一行完整性证据的通用字段原文（与 CPU 完整性方法的证据同一格式）。
         // 调用方式：生成证据详情时调用；入参 row：R0 证据行；返回：详情原文（不翻译）。
         QString rowDetailText(const ark::DriverIntegrityEvidenceEntry& row)
@@ -79,9 +88,10 @@ namespace ksword::detection
         struct GlobalsOutcome final
         {
             bool transportOk = false; // transportOk：查询传输成功且驱动支持。
-            bool complete = false;    // complete：两个全局变量都解析到，且响应没有截断。
+            bool complete = false;    // complete：两个全局变量都解析到、内容都检查完整（行状态位为 0），且响应没有截断。
             int rowCount = 0;         // rowCount：返回的全局变量行数（应为 2）。
             int resolvedCount = 0;    // resolvedCount：解析到地址、作为证据追加的全局变量行数。
+            int partialCount = 0;     // partialCount：解析到地址但内容没检查全（行状态位非 0）的全局变量行数。
             long lastStatus = 0;      // lastStatus：响应里的最后状态，写进状态原文。
         };
 
@@ -105,8 +115,8 @@ namespace ksword::detection
                 return outcome;
             }
 
-            // allResolved：每个全局变量行都解析到地址。
-            bool allResolved = true;
+            // allChecked：每个全局变量行都解析到地址，且内容检查完整。
+            bool allChecked = true;
             for (const ark::DriverIntegrityEvidenceEntry& row : globals.entries)
             {
                 // 同一次响应里还有以 0 为目标的模块视图行，它们不属于任何驱动，不作为证据。
@@ -118,8 +128,14 @@ namespace ksword::detection
                 if ((row.riskFlags & kGlobalsUnverifiableMask) != 0U)
                 {
                     // 没解析到这个全局变量：只影响完整性状态，不当作证据。
-                    allResolved = false;
+                    allChecked = false;
                     continue;
+                }
+                if ((row.statusFlags & kGlobalsIncompleteStatusMask) != 0U)
+                {
+                    // 地址解析到但内容没读全（缺结构偏移、读取失败、需要 PDB）：摘要仍作为证据保留，状态记为不完整。
+                    allChecked = false;
+                    ++outcome.partialCount;
                 }
 
                 // evidence：一个全局变量的摘要证据（与原先一样逐行追加）。
@@ -135,7 +151,7 @@ namespace ksword::detection
             }
             // truncated：R0 响应是否被行数预算截断。
             const bool truncated = (globals.flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED) != 0U;
-            outcome.complete = allResolved && outcome.rowCount > 0 && !truncated;
+            outcome.complete = allChecked && outcome.rowCount > 0 && !truncated;
             return outcome;
         }
 
@@ -191,10 +207,11 @@ namespace ksword::detection
         }
 
         // ---- 第三步：状态原文（小写英文键值，不翻译） ----
-        report.detail = QStringLiteral("%1 | optional_globals rows=%2 resolved=%3 transport=%4 | status=0x%5")
+        report.detail = QStringLiteral("%1 | optional_globals rows=%2 resolved=%3 partial=%4 transport=%5 | status=0x%6")
             .arg(QString::fromStdString(sweepIo.message))
             .arg(globals.rowCount)
             .arg(globals.resolvedCount)
+            .arg(globals.partialCount)
             .arg(globals.transportOk ? 1 : 0)
             .arg(static_cast<quint32>(globals.lastStatus), 8, 16, QLatin1Char('0'));
     }

@@ -14676,7 +14676,7 @@
     "%1 | kind=%2 | owner=%3 | permissions=0x%4 | flags=0x%5 | size=%6": "%1 | kind=%2 | owner=%3 | permissions=0x%4 | flags=0x%5 | size=%6",
     "%1 | target=0x%2 | class=%3 | risk=0x%4 | CPU=%5:%6 | vector=%7 | status=%8": "%1 | target=0x%2 | class=%3 | risk=0x%4 | CPU=%5:%6 | vector=%7 | status=%8",
     "driver=%1 | owner=%2 | verdict=%3 | %4": "driver=%1 | owner=%2 | verdict=%3 | %4",
-    "%1 | optional_globals rows=%2 resolved=%3 transport=%4 | status=0x%5": "%1 | optional_globals rows=%2 resolved=%3 transport=%4 | status=0x%5",
+    "%1 | optional_globals rows=%2 resolved=%3 partial=%4 transport=%5 | status=0x%6": "%1 | optional_globals rows=%2 resolved=%3 partial=%4 transport=%5 | status=0x%6",
     "[KernelPatchHookAudit] 驱动完整性逐个查询：模块 %1 个，已查询 %2 个，引用到驱动对象 %3 个，查询失败 %4 个，可疑及以上 %5 行，提示 %6 行，耗时 %7 毫秒": "[KernelPatchHookAudit] 驱动完整性逐个查询：模块 %1 个，已查询 %2 个，引用到驱动对象 %3 个，查询失败 %4 个，可疑及以上 %5 行，提示 %6 行，耗时 %7 毫秒",
     "CPU %1:%2，定时器 0x%3，例程 0x%4，标志 0x%5": "CPU %1:%2，定时器 0x%3，例程 0x%4，标志 0x%5",
     "CSwitch": "CSwitch",
