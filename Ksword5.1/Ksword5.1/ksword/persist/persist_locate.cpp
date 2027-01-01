@@ -2,7 +2,7 @@
 // ksword/persist/persist_locate.cpp
 // 命名空间：ks::persist
 // 作用：
-// - 求出持久化内容清单用到的各个根（主程序目录、已知文件夹、临时目录、Windows 目录、固定卷、Light 目录）；
+// - 求出持久化内容清单用到的各个根（主程序目录、已知文件夹、临时目录、Windows 目录、固定卷、Light 目录、桌面、用户缓存目录）；
 // - 把清单位置模板拆成“父位置 + 最后一段”，提供最后一段的通配匹配（* 与 {PID}）；
 // - 判断位置是否位于允许根之内、路径上是否有重解析点，并在删除后清理确认已空的上级。
 // 约束：
@@ -54,6 +54,8 @@ namespace ks::persist
             {L"%Startup%\\", Root::StartupFolder},
             {L"<volumes>\\", Root::FixedVolumes},
             {L"<light>\\", Root::LightDir},
+            {L"%Desktop%\\", Root::Desktop},
+            {L"<usercache>\\", Root::UserCache},
             {L"HKCU\\", Root::Hkcu},
             {L"HKLM\\", Root::Hklm},
         };
@@ -497,7 +499,8 @@ namespace ks::persist
         // 传入：context 为上下文。传出：非空根列表（不带末尾反斜杠）。
         std::vector<std::wstring> AllowedRoots(const LocateContext& context)
         {
-            // roots：结果；按“主程序目录、已知文件夹、临时目录、Windows 临时目录、Light 目录、注册表根”顺序。
+            // roots：结果；按“主程序目录、已知文件夹、临时目录、Windows 临时目录、Light 目录、桌面、用户缓存目录、注册表根”顺序。
+            // 桌面与用户缓存目录只为安装程序快捷方式与 KSword MCP 运行环境而列；两者本身是止点，从不被清理。
             std::vector<std::wstring> roots;
             const std::wstring candidates[] = {
                 context.exeDir,
@@ -508,6 +511,8 @@ namespace ks::persist
                 context.startupFolder,
                 context.systemRoot.empty() ? std::wstring() : context.systemRoot + L"\\Temp",
                 context.lightDir,
+                context.desktop,
+                context.userCache,
                 L"HKCU\\Software",
                 L"HKLM\\SOFTWARE",
                 L"HKLM\\SYSTEM\\CurrentControlSet\\Services\\KswordARK",
@@ -537,10 +542,13 @@ namespace ks::persist
             // 其它解析到的根与系统关键位置同样是止点。
             // 崩溃转储目录（含 TEMP 下的备用目录）也是止点：崩溃处理只在启动时建一次目录，
             // 删掉最后一个转储后若连目录一起清掉，本次运行再崩溃就写不出转储。
+            // 开始菜单“程序”文件夹是止点：删掉安装程序的开始菜单快捷方式后只清理 KswordARK 子文件夹，绝不向上删系统文件夹。
             const std::wstring extraStops[] = {
                 context.systemRoot,
                 context.localAppData.empty() ? std::wstring() : context.localAppData + L"\\KswordARK\\CrashDumps",
                 context.temp.empty() ? std::wstring() : context.temp + L"\\KswordARK-CrashDumps",
+                context.roamingAppData.empty() ? std::wstring()
+                    : context.roamingAppData + L"\\Microsoft\\Windows\\Start Menu\\Programs",
                 L"HKCU\\Software\\Classes",
                 L"HKCU\\Software\\Microsoft",
                 L"HKLM\\SOFTWARE\\Classes",
@@ -703,6 +711,8 @@ namespace ks::persist
                 context.programData,
                 context.startupFolder,
                 context.lightDir,
+                context.desktop,
+                context.userCache,
             };
             roots.insert(roots.end(), context.fixedVolumes.begin(), context.fixedVolumes.end());
             return roots;
@@ -822,6 +832,10 @@ namespace ks::persist
         context.systemRoot = WindowsDirectory();
         context.programData = KnownFolderPath(FOLDERID_ProgramData);
         context.startupFolder = KnownFolderPath(FOLDERID_Startup);
+        context.desktop = KnownFolderPath(FOLDERID_Desktop);
+        // userProfile：当前用户主目录；用户缓存目录固定为其下的 .cache（npm 版 KSword MCP 的默认缓存位置），不要求已存在。
+        const std::wstring userProfile = KnownFolderPath(FOLDERID_Profile);
+        context.userCache = userProfile.empty() ? std::wstring() : userProfile + L"\\.cache";
         context.fixedVolumes = EnumerateFixedVolumes();
         // Light 目录依赖 Windows 目录展开服务映像路径，放在最后求。
         context.lightDir = ResolveLightDirectory(context.exeDir, context.systemRoot);
@@ -849,6 +863,10 @@ namespace ks::persist
             return context.startupFolder;
         case Root::LightDir:
             return context.lightDir;
+        case Root::Desktop:
+            return context.desktop;
+        case Root::UserCache:
+            return context.userCache;
         case Root::Hkcu:
             return L"HKCU";
         case Root::Hklm:
@@ -944,6 +962,8 @@ namespace ks::persist
             case Root::ProgramData:
             case Root::StartupFolder:
             case Root::LightDir:
+            case Root::Desktop:
+            case Root::UserCache:
             {
                 // base：根目录；根不可用时跳过本模板。
                 const std::wstring base = RootPath(context, root);

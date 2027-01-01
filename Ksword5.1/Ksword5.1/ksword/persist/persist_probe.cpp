@@ -155,6 +155,8 @@ namespace ks::persist
             case Root::StartupFolder:
             case Root::FixedVolumes:
             case Root::LightDir:
+            case Root::Desktop:
+            case Root::UserCache:
                 return true;
             case Root::None:
             case Root::Hkcu:

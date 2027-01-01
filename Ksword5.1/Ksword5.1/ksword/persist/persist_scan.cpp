@@ -75,6 +75,8 @@ namespace ks::persist
             case Root::Temp:
             case Root::StartupFolder:
             case Root::LightDir:
+            case Root::Desktop:
+            case Root::UserCache:
             case Root::Hkcu:
             default:
                 return false;

@@ -322,6 +322,12 @@ namespace ks::ui::persistence_text
             return translated(QStringLiteral("KswordARKLight"));
         case ks::persist::Program::ApiMonitor:
             return translated(QStringLiteral("API 监控组件"));
+        case ks::persist::Program::Setup:
+            return translated(QStringLiteral("安装程序"));
+        case ks::persist::Program::BuildScript:
+            return translated(QStringLiteral("构建环境脚本"));
+        case ks::persist::Program::Mcp:
+            return translated(QStringLiteral("KSword MCP"));
         case ks::persist::Program::Count:
         default:
             return QString();
@@ -786,6 +792,27 @@ namespace ks::ui::persistence_text
         if (row.entry != nullptr && row.entry->program != ks::persist::Program::Main)
         {
             notes << translated(QStringLiteral("写入程序：%1")).arg(ProgramText(row.entry->program));
+        }
+        // 注册表值行：列出清单登记的值名，说明删除或交原页面处理都只涉及这些值，所在键与其它值不动
+        // （例如环境变量行只涉及 KSWORD_QT_DIR 与 KSWORD_QT_MSBUILD）。
+        if (row.unit == ks::persist::UnitKind::RegistryValue && row.entry != nullptr && row.entry->valueNames != nullptr)
+        {
+            // valueNames：清单里分号分隔的值名，去掉空段与首尾空白后逐个保留。
+            QStringList valueNames;
+            const QStringList rawNames = QString::fromWCharArray(row.entry->valueNames).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+            for (const QString& rawName : rawNames)
+            {
+                // trimmedName：单个值名去掉首尾空白后的结果；空白段跳过。
+                const QString trimmedName = rawName.trimmed();
+                if (!trimmedName.isEmpty())
+                {
+                    valueNames << trimmedName;
+                }
+            }
+            if (!valueNames.isEmpty())
+            {
+                notes << translated(QStringLiteral("只涉及这些值：%1")).arg(valueNames.join(QStringLiteral(" / ")));
+            }
         }
         if ((flags & ks::persist::flag::RebuiltOnStartup) != 0u)
         {

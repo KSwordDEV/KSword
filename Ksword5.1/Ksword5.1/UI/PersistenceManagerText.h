@@ -80,7 +80,7 @@ namespace ks::ui::persistence_text
     // RowTitle 作用：名称列文字：条目标题，有 instanceLabel 时加 " · 后缀"。
     QString RowTitle(const ks::persist::ScanRow& row);
 
-    // RowNoteText 作用：选中说明的“说明”内容（唯一副本、含敏感信息、写入程序、重新生成、首次使用、硬链接、最新一份），
+    // RowNoteText 作用：选中说明的“说明”内容（唯一副本、含敏感信息、写入程序、注册表值行涉及的值名、重新生成、首次使用、硬链接、最新一份），
     // 用“ · ”连接（中英文界面通用）；没有可说明的内容时返回空串（调用方隐藏该行）。
     QString RowNoteText(const ks::persist::ScanRow& row);
 

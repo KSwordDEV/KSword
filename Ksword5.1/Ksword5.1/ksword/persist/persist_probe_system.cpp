@@ -3,7 +3,7 @@
 // 命名空间：ks::persist
 // 作用：
 // - 进程快照与存活判断、按清单找占用者、dwm.exe 模块检查；
-// - 服务（复用 ks::service）、证书（只读打开 CurrentUser 存储）、ETW 会话（QueryAllTracesW）、
+// - 服务（复用 ks::service）、证书（只读打开 CurrentUser 存储，驱动测试证书另查 LocalMachine 存储）、ETW 会话（QueryAllTracesW）、
 //   计划任务（任务计划程序 COM，只读）、防火墙规则（复用 EnumerateFirewallRules）、系统值的检查。
 // 约束：
 // - 全部只读：证书存储 CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG；任务计划程序只读 GetFolder/GetTask；
@@ -245,25 +245,39 @@ namespace ks::persist
             return SameLocation(ParentDirectory(process.imagePath), context.locate.exeDir);
         }
 
-        // CertificateSpec：证书模板 "CurrentUser\<存储>\<字段>=<值>" 的解析结果。
+        // CertificateSpec：证书模板 "CurrentUser\<存储>\<字段>=<值>" 或 "LocalMachine\<存储>\<字段>=<值>" 的解析结果。
         struct CertificateSpec
         {
-            std::wstring storeName;     // storeName：存储名（My / Root），原样取自清单。
+            std::wstring storeName;     // storeName：存储名（My / Root / TrustedPublisher），原样取自清单。
             bool friendlyName = false;  // friendlyName：按友好名匹配为 true，按主题匹配为 false。
             std::wstring valuePattern;  // valuePattern：要匹配的值，可以 * 结尾。
+            bool machine = false;       // machine：是否为本机（LocalMachine）存储；本机存储只用于构建脚本导入的驱动测试证书。
         };
 
         // ParseCertificateSpec 作用：解析证书模板。
         // 传入：text 为模板；spec 为输出。传出：格式正确返回 true。
         bool ParseCertificateSpec(const std::wstring& text, CertificateSpec* spec)
         {
-            // 只接受当前用户存储。
-            const std::wstring_view prefix = L"CurrentUser\\";
-            if (!StartsWithNoCase(text, prefix))
+            // 接受当前用户存储与本机存储两种前缀；其余一律拒绝。
+            const std::wstring_view userPrefix = L"CurrentUser\\";
+            const std::wstring_view machinePrefix = L"LocalMachine\\";
+            // prefixLength：识别出的前缀长度，用于截出“存储\字段=值”部分。
+            std::size_t prefixLength = 0;
+            if (StartsWithNoCase(text, userPrefix))
+            {
+                prefixLength = userPrefix.size();
+                spec->machine = false;
+            }
+            else if (StartsWithNoCase(text, machinePrefix))
+            {
+                prefixLength = machinePrefix.size();
+                spec->machine = true;
+            }
+            else
             {
                 return false;
             }
-            const std::wstring rest = text.substr(prefix.size());
+            const std::wstring rest = text.substr(prefixLength);
             const std::size_t slash = rest.find(L'\\');
             if (slash == std::wstring::npos || slash == 0)
             {
@@ -718,14 +732,19 @@ namespace ks::persist
             {
                 continue;
             }
-            // storeLocation：规范位置的存储前缀 CurrentUser\<存储>。
-            const std::wstring storeLocation = L"CurrentUser\\" + spec.storeName;
-            // physicalName：当前用户自己的物理存储 "<存储>\.Default"。逻辑存储 Root 还会列出本机（LocalMachine）的
-            // 受信任根证书，那些不是 KSword 以当前用户写入的，不能出现在这里，更不能被按指纹删掉。
+            // storeLocation：规范位置的存储前缀 CurrentUser\<存储> 或 LocalMachine\<存储>。
+            const std::wstring storeLocation = (spec.machine ? L"LocalMachine\\" : L"CurrentUser\\") + spec.storeName;
+            // physicalName：物理存储 "<存储>\.Default"。当前用户的逻辑存储 Root 还会列出本机（LocalMachine）的
+            // 受信任根证书，那些不是 KSword 以当前用户写入的，不能出现在当前用户的行里，更不能被按指纹删掉；
+            // 本机存储由清单单独写成 LocalMachine 模板，检查的也只是本机自己的 .Default 物理存储。
             const std::wstring physicalName = spec.storeName + L"\\.Default";
-            // store：只读、只开已有的当前用户物理存储。
+            // storeLocationFlag：当前用户或本机系统存储位置标志。
+            const DWORD storeLocationFlag = spec.machine
+                ? static_cast<DWORD>(CERT_SYSTEM_STORE_LOCAL_MACHINE)
+                : static_cast<DWORD>(CERT_SYSTEM_STORE_CURRENT_USER);
+            // store：只读、只开已有的物理存储（本机存储只读打开不需要管理员）。
             const HCERTSTORE store = ::CertOpenStore(CERT_STORE_PROV_PHYSICAL_W, 0, 0,
-                CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG,
+                storeLocationFlag | static_cast<DWORD>(CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG),
                 physicalName.c_str());
             if (store == nullptr)
             {
