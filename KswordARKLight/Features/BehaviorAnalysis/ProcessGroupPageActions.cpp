@@ -1,10 +1,9 @@
-// 进程集合页的动作模块：高影响动作确认、成员表右键菜单与新项目文件夹选择。
-// 只组织确认文字与跳转请求，不直接提交原生动作。
+// 进程集合页的动作模块：成员表右键菜单与新项目文件夹选择。
+// 只组织菜单与跳转请求，不直接提交原生动作。
 
 #include "ProcessGroupPageState.h"
 
 #include "../../Ui/AddressInput.h"
-#include "../../Ui/ConfirmAction.h"
 #include "../../Ui/EntityNavigation.h"
 #include "../../Ui/ExportUtil.h"
 #include "../../Ui/MenuUtil.h"
@@ -16,16 +15,6 @@
 
 namespace Ksword::Features::BehaviorAnalysis::process_group_page {
 namespace {
-
-// 把成员身份逐个写成确认框的目标行。调用：TargetsOf(page, targets)；返回目标列表。
-std::vector<Ui::ConfirmTarget> TargetsOf(const Page& page, const std::vector<group_native::ProcessGroupTarget>& targets)
-{
-    std::vector<Ui::ConfirmTarget> rows; // 确认框目标行。
-    for (const auto& target : targets) {
-        rows.push_back({L"进程", MemberIdentityText(page, target)});
-    }
-    return rows;
-}
 
 // 右键所在行对应的身份；没有选中行时返回 false。
 // 调用：MenuTarget(page, target)；入参 target 接收身份。
@@ -71,61 +60,6 @@ std::wstring PickFolder(HWND owner, const wchar_t* title)
 }
 
 } // namespace
-
-bool ConfirmConfigure(Page& page)
-{
-    // 启动集合只核对身份、不暂停，风险为普通；仍列出全部成员供核对。
-    Ui::ConfirmActionRequest request; // 确认内容。
-    request.title = L"启动集合";
-    request.heading = L"启动包含 " + std::to_wstring(page.draft.size()) + L" 个进程的集合？";
-    request.targets = TargetsOf(page, page.draft);
-    const std::wstring folder = Ui::ReadControlText(page.projectDirectory); // 可选新项目文件夹。
-    if (!folder.empty()) {
-        request.targets.push_back({L"新项目文件夹", folder});
-    }
-    request.consequence = L"会核对这些进程的身份并建立集合，进程继续运行，不会被暂停。";
-    request.reversibility = L"可以随时用“结束集合”释放；结束前不能修改成员。";
-    request.confirmText = L"启动集合";
-    request.risk = Ui::ConfirmRisk::Normal;
-    request.defaultToCancel = false;
-    return Ui::ConfirmAction(page.hwnd, request);
-}
-
-bool ConfirmControl(Page& page, LightNativeControlAction action,
-    const std::vector<group_native::ProcessGroupTarget>& targets)
-{
-    // 按动作给出标题、后果与能否撤销；继续所选与恢复继续影响小，不再确认。
-    Ui::ConfirmActionRequest request; // 确认内容。
-    switch (action) {
-    case LightNativeControlAction::PauseAll:
-    case LightNativeControlAction::PauseSelected:
-        request.title = action == LightNativeControlAction::PauseAll ? L"暂停全部" : L"暂停所选";
-        request.heading = L"暂停 " + std::to_wstring(targets.size()) + L" 个进程？";
-        request.consequence = L"这些进程的线程会暂停，窗口和服务可能失去响应；各进程分别停下，不保证同一时刻。";
-        request.reversibility = L"可以用“继续全部”或“继续所选”恢复。";
-        request.confirmText = L"暂停进程";
-        break;
-    case LightNativeControlAction::ContinueAll:
-        request.title = L"继续全部";
-        request.heading = L"让 " + std::to_wstring(targets.size()) + L" 个进程继续运行？";
-        request.consequence = L"已停下的进程会继续运行，当前断点现场随之结束。";
-        request.reversibility = L"继续后可再次暂停，但现场无法回到这一刻。";
-        request.confirmText = L"继续运行";
-        request.risk = Ui::ConfirmRisk::Normal;
-        break;
-    case LightNativeControlAction::CloseGroup:
-        request.title = L"结束集合";
-        request.heading = L"结束包含 " + std::to_wstring(targets.size()) + L" 个进程的集合？";
-        request.consequence = L"会释放对这些进程的控制并结束集合；已停下的进程会继续运行。";
-        request.reversibility = L"结束后不能恢复，需要重新选择进程并启动新集合。";
-        request.confirmText = L"结束集合";
-        break;
-    default:
-        return true;
-    }
-    request.targets = TargetsOf(page, targets);
-    return Ui::ConfirmAction(page.hwnd, request);
-}
 
 void ShowMemberMenu(Page& page, POINT screenPoint)
 {

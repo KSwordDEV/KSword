@@ -380,10 +380,9 @@ void ScannerDock::buildUi()
 
     m_riskCheckBox = new QCheckBox(safetyForm);
     m_riskCheckBox->setChecked(false);
-    ks::ui::ParameterFieldRow* riskRow = safetyForm->addWideField(
+    safetyForm->addWideField(
         m_riskCheckBox,
         QStringLiteral("勾选后才能应用；确认后会直接改写原文件"));
-    riskRow->setRisky(true);
     safetyGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     parameterLayout->addWidget(safetyGroup);
     parameterLayout->addStretch();

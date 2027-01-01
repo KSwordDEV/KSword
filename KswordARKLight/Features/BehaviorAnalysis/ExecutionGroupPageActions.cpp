@@ -1,4 +1,4 @@
-// 执行组页的动作模块：进程名缓存、高影响动作确认、行右键菜单、模块选择与散列读取、
+// 执行组页的动作模块：进程名缓存、行右键菜单、模块选择与散列读取、
 // 当前项目与断点定义下拉、摘要字段视图与动作栏状态行。
 // 只组织界面与按值请求，不直接调用原生控制。
 
@@ -8,7 +8,6 @@
 #include "LightProcessGroupMemory.h"
 #include "ProjectReplay.h"
 #include "../../Ui/AddressInput.h"
-#include "../../Ui/ConfirmAction.h"
 #include "../../Ui/EntityNavigation.h"
 #include "../../Ui/ExportUtil.h"
 #include "../../Ui/FieldListView.h"
@@ -53,26 +52,6 @@ ProcessLabel QueryProcessLabel(std::uint32_t pid, std::uint64_t creation)
     }
     ::CloseHandle(process);
     return label;
-}
-
-// 目标列表：进程统一写法 + 站点。调用：SiteTargets(page, sites)；返回确认框目标行。
-std::vector<Ui::ConfirmTarget> SiteTargets(Page& page, const std::vector<execution_native::ExecutionGroupSite>& sites)
-{
-    std::vector<Ui::ConfirmTarget> rows; // 确认框目标行。
-    for (const auto& site : sites) {
-        rows.push_back({L"进程", ProcessIdentityText(page, site.pid, site.creationFileTime) + L" · " + SiteText(site)});
-    }
-    return rows;
-}
-
-// 成员列表：进程统一写法。调用：SessionTargets(page, sessions)；返回确认框目标行。
-std::vector<Ui::ConfirmTarget> SessionTargets(Page& page, const std::vector<execution_native::ExecutionGroupSessionEntry>& sessions)
-{
-    std::vector<Ui::ConfirmTarget> rows; // 确认框目标行。
-    for (const auto& entry : sessions) {
-        rows.push_back({L"进程", ProcessIdentityText(page, entry.control.pid, entry.control.processCreationTime)});
-    }
-    return rows;
 }
 
 // 项目清单路径所在文件夹。调用：ManifestFolder(path)；返回去掉文件名后的路径。
@@ -134,71 +113,6 @@ std::wstring ProcessIdentityText(Page& page, std::uint32_t pid, std::uint64_t cr
 {
     const auto& label = ResolveProcessLabel(page, pid, creation); // 名称缓存。
     return Ui::FormatProcessIdentity(label.name.empty() ? std::wstring(L"未知进程") : label.name, pid, creation);
-}
-
-bool ConfirmCommand(Page& page, int id, const LightExecutionGroupRequest& request)
-{
-    // 按动作给出标题、目标、后果与能否撤销；其余动作不确认。
-    Ui::ConfirmActionRequest confirm; // 确认内容。
-    switch (id) {
-    case kStart:
-        confirm.title = L"启动执行组";
-        confirm.heading = L"启动包含 " + std::to_wstring(request.sites.size()) + L" 个进程的执行组？";
-        confirm.targets = SiteTargets(page, request.sites);
-        confirm.consequence = L"会附加到这些进程并设置执行断点，命中时进程会停下。";
-        if (request.holdPeersOnHit) confirm.consequence += L"某个成员命中后，其他成员也会被暂停。";
-        confirm.reversibility = L"可以用“结束执行组”移除断点并释放这些进程。";
-        break;
-    case kAppendMembers:
-        confirm.title = L"追加成员";
-        confirm.heading = L"把进程追加到当前执行组？";
-        confirm.targets = SiteTargets(page, request.sites);
-        confirm.consequence = L"会附加到该进程并设置执行断点，结果保存到当前采样；已有成员不受影响。";
-        confirm.reversibility = L"追加后只能随整个执行组一起结束。";
-        break;
-    case kPauseAll:
-    case kPauseSelected:
-        confirm.title = id == kPauseAll ? L"暂停全部" : L"暂停所选";
-        confirm.heading = L"暂停 " + std::to_wstring(request.sessions.size()) + L" 个成员？";
-        confirm.targets = SessionTargets(page, request.sessions);
-        confirm.consequence = L"这些进程会停下，窗口和服务可能失去响应；各成员分别停下，不保证同一时刻。";
-        confirm.reversibility = L"可以用“继续全部”或“继续所选”恢复。";
-        confirm.confirmText = L"暂停进程";
-        break;
-    case kContinueAll:
-        confirm.title = L"继续全部";
-        confirm.heading = L"让 " + std::to_wstring(request.sessions.size()) + L" 个成员继续运行？";
-        confirm.targets = SessionTargets(page, request.sessions);
-        confirm.consequence = L"已停下的成员会继续运行，当前断点现场随之结束。";
-        confirm.reversibility = L"继续后可再次暂停，但现场无法回到这一刻。";
-        confirm.confirmText = L"继续运行";
-        confirm.risk = Ui::ConfirmRisk::Normal;
-        break;
-    case kClose: {
-        confirm.title = L"结束执行组";
-        confirm.heading = L"结束包含 " + std::to_wstring(page.shown.result.members.size()) + L" 个成员的执行组？";
-        for (const auto& member : page.shown.result.members) {
-            confirm.targets.push_back({L"进程", ProcessIdentityText(page, member.site.pid, member.site.creationFileTime)});
-        }
-        confirm.consequence = L"会移除断点、释放对这些进程的控制；已停下的成员会继续运行。";
-        confirm.reversibility = L"结束后不能恢复，需要重新启动执行组。";
-        break;
-    }
-    case kAddRange:
-        confirm.title = L"追加执行范围";
-        confirm.heading = L"给所选成员追加一段执行监视范围？";
-        if (!request.stops.empty()) {
-            confirm.targets.push_back({L"进程", ProcessIdentityText(page, request.stops.front().pid,
-                request.stops.front().processCreationTime)});
-        }
-        confirm.targets.push_back({L"范围", Ui::FormatAddress(request.address) + L" 起 " + Ui::FormatCount(request.bytes) + L" 字节"});
-        confirm.consequence = L"这段内存会被设为不可执行，进程执行到其中时会停下；进程保持当前状态。";
-        confirm.reversibility = L"范围随执行组结束一起移除。";
-        break;
-    default:
-        return true;
-    }
-    return Ui::ConfirmAction(page.hwnd, confirm);
 }
 
 void ShowRowMenu(Page& page, POINT screenPoint)

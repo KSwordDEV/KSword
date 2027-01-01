@@ -8,7 +8,6 @@
 #include "../UI/ParameterForm.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
@@ -1999,7 +1998,12 @@ void NetworkDock::flushArpCache()
         return;
     }
 
-    // interfaceIndexSet：列表中出现过的网络接口，确认框的数量与实际清空范围都取自它。
+    kLogEvent startEvent;
+    info << startEvent
+        << "[NetworkDock] 开始清空ARP缓存。"
+        << eol;
+
+    // interfaceIndexSet：列表中出现过的网络接口，实际清空范围取自它。
     std::unordered_set<DWORD> interfaceIndexSet;
     for (int row = 0; row < m_arpTable->rowCount(); ++row)
     {
@@ -2011,38 +2015,6 @@ void NetworkDock::flushArpCache()
             interfaceIndexSet.insert(interfaceIndex);
         }
     }
-
-    // 清空会影响列表里的每个接口且无法撤销，执行前列出条目数、接口数和后果。
-    // 列表为空时没有要清空的接口，直接走下面的刷新。
-    if (!interfaceIndexSet.empty())
-    {
-        // confirmRequest：确认框文字，全部先翻译再填入数量。
-        ks::ui::DestructiveConfirmRequest confirmRequest;
-        confirmRequest.actionTitle = ks::i18n::sourceText(QStringLiteral("清空 ARP 缓存"));
-        confirmRequest.targetDescription =
-            ks::i18n::sourceText(QStringLiteral("目标：列表中的 %1 条 ARP 缓存项，涉及 %2 个网络接口"))
-            .arg(m_arpTable->rowCount())
-            .arg(static_cast<qulonglong>(interfaceIndexSet.size()));
-        confirmRequest.riskDescription = ks::i18n::sourceText(QStringLiteral(
-            "动态项会在下次通信时重新获取；手动添加的静态项可能一并删除，需要重新添加。此操作无法撤销。"));
-
-        // guard：确认框打开期间页面可能被关闭，返回后先确认页面仍在。
-        const QPointer<NetworkDock> guard(this);
-        const bool confirmed = ks::ui::confirmDestructiveAction(this, confirmRequest);
-        if (guard.isNull())
-        {
-            return;
-        }
-        if (!confirmed)
-        {
-            return;
-        }
-    }
-
-    kLogEvent startEvent;
-    info << startEvent
-        << "[NetworkDock] 开始清空ARP缓存。"
-        << eol;
 
     // firstFailureResult：第一个清空失败的接口错误码，全部接口都尝试清空后再统一提示。
     DWORD firstFailureResult = NO_ERROR;

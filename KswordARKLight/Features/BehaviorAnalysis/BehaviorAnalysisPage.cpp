@@ -2571,7 +2571,7 @@ void UpdateLiveControls(Page& page) {
     if (page.targetSubmit) {
         enable(page.targetSubmit, canAdd && page.targetGeneration == page.live.Generation() &&
             page.targetSample == page.liveStatus.capture.sampleId);
-        const std::wstring latest = targets.empty() ? L"沿用本次监控的筛选设置；选择目标后点“添加目标”，会先确认。" : TargetStatusText(targets.back(), page.liveStatus.active);
+        const std::wstring latest = targets.empty() ? L"沿用本次监控的筛选设置；选择目标后点“添加目标”。" : TargetStatusText(targets.back(), page.liveStatus.active);
         const auto text = L"采样 " + WideAscii(page.targetSample) + L"\r\n" +
             (page.preparingTarget ? std::wstring(L"正在确认目标…") : !page.liveInputError.empty() ? page.liveInputError : latest);
         if (WindowText(page.targetStatus) != text) ::SetWindowTextW(page.targetStatus, text.c_str());
@@ -2964,55 +2964,6 @@ void StartPreparedApi(Page& page, NativeLiveRequest request, Ksword::BehaviorAna
     UpdateStatus(page);
 }
 
-// 起点确认（lg1-1）：附加已有进程、注入 shellcode、追踪已有线程，以及监控进行中添加任何目标，都在交给后台前确认。
-// 首次“启动程序/PowerShell 命令”是用户自己选的新程序，不再额外确认。
-// 调用：ConfirmStartTarget(page, target, adding)；入参 target：已解析出 PID + 启动时间的目标；adding：是否运行中添加。
-// 返回：用户确认（或无需确认）为 true。
-bool ConfirmStartTarget(Page& page, const Ksword::BehaviorAnalysis::ApiTargetRequest& target, bool adding)
-{
-    using Kind = Ksword::BehaviorAnalysis::ApiTargetKind;
-    const bool launching = target.kind == Kind::LaunchImage || target.kind == Kind::PowerShell; // 是否启动新程序。
-    if (launching && !adding) return true;
-    Ui::ConfirmActionRequest request; // 确认框内容。
-    // 目标行：进程、线程、程序或命令。
-    if (launching) {
-        request.targets.push_back({target.kind == Kind::PowerShell ? L"命令" : L"程序",
-            target.kind == Kind::PowerShell ? target.powerShellCommand : target.executable});
-    } else {
-        request.targets.push_back({L"进程", TargetIdentityText(target.target.pid, target.target.processCreation)});
-    }
-    if (target.kind == Kind::Thread) {
-        request.targets.push_back({L"线程", L"TID " + std::to_wstring(target.target.tid)});
-    }
-    // 动作、后果与能否撤销。
-    if (target.kind == Kind::Shellcode) {
-        request.title = L"注入 shellcode";
-        request.targets.push_back({L"字节数", std::to_wstring(target.shellcode.size())});
-        request.consequence = std::wstring(L"会把这段 shellcode 写入目标进程并创建线程执行，可能改变或破坏目标进程。") +
-            (target.wholeProcess ? L"之后监控整个进程。" : L"之后只监控注入的线程。");
-        request.reversibility = L"代码执行后不能撤销。";
-        request.verificationText = L"我确认要在该进程中执行这段代码";
-    } else if (target.kind == Kind::Thread) {
-        request.title = L"追踪线程";
-        request.consequence = L"会向该线程所在的进程装载监控组件，记录该线程的 API 调用。";
-        request.reversibility = L"可以用“停止监控”结束。";
-    } else if (launching) {
-        request.title = L"添加目标";
-        request.consequence = L"会启动该程序并加入正在进行的监控，程序会实际运行。";
-        request.reversibility = L"可以用“停止监控”结束；程序已经做的事不能撤销。";
-    } else {
-        request.title = L"附加进程";
-        request.consequence = L"会向该进程装载监控组件并记录它的 API 调用，进程可能变慢。";
-        request.reversibility = L"可以用“停止监控”结束。";
-    }
-    if (adding) {
-        request.heading = L"把该目标加入正在进行的监控？";
-        request.targets.push_back({L"采样", WideAscii(page.liveStatus.capture.sampleId)});
-    }
-    request.confirmText = request.title;
-    return Ui::ConfirmAction(page.targetPopup ? page.targetPopup : page.hwnd, request);
-}
-
 // 五种起点的唯一提交入口：UI先冻结草稿，原异步槽只做身份/字节解析，再回原worker执行。
 void SubmitStartDraft(Page& page)
 {
@@ -3173,28 +3124,14 @@ void SubmitStartDraft(Page& page)
         }
         request.pid = target->target.pid;
         request.api->creationFileTime = target->target.processCreation;
-        // 目标已确定（PID + 启动时间），交给后台之前确认附加、注入、追踪已有线程和运行中添加目标（lg1-1）。
-        const HWND owner = page.hwnd; // 确认框期间页面可能关闭，返回后核对。
-        const auto expected = reinterpret_cast<LONG_PTR>(&page);
-        page.apiConfirming = true;
-        UpdateLiveControls(page);
-        const bool confirmed = ConfirmStartTarget(page, *target, adding);
-        if (!::IsWindow(owner) || ::GetWindowLongPtrW(owner, GWLP_USERDATA) != expected) return;
-        page.apiConfirming = false;
-        if (!confirmed || page.retiring)
-        {
-            ReportResult(page, Ui::MessageLevel::Info, L"已取消，填写的参数保留。");
-            UpdateLiveControls(page);
-            UpdateStatus(page);
-            return;
-        }
+        // 目标已确定（PID + 启动时间），显式开始动作即为授权，直接交给后台。
         StartPreparedApi(page, std::move(request), std::move(*target), adding, generation, navigation);
     });
     if (!page.filterEdits->running()) page.preparingTarget = false; // 关闭协调器拒收时允许保留草稿后重试。
     UpdateLiveControls(page);
 }
 
-// “开始监控”入口：API 起点统一交给 SubmitStartDraft（附加、注入、追踪已有线程和运行中添加目标会先确认，lg1-1）；
+// “开始监控”入口：API 起点统一交给 SubmitStartDraft，点击即提交，不弹确认；
 // 这里只处理“只记录一个 ETW 提供程序”的监控。原先 API 分支（含旧的附加确认框）在 API 模式下已提前返回，永远执行不到，已删除。
 // 调用：StartLive(page)；无返回值，失败原因写入 liveInputError 并显示在消息条。
 void StartLive(Page& page) {
@@ -3532,9 +3469,9 @@ bool CreateControls(Page& page) {
     AddButtonTip(page.tooltip, page.hwnd, page.cancelChoice, L"取消采样预览，回到当前项目。");
     AddButtonTip(page.tooltip, page.hwnd, page.livePid, L"要监控的进程 PID（十进制）。");
     AddButtonTip(page.tooltip, page.hwnd, page.liveProvider, L"要记录的 ETW 提供程序 GUID。");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveStop, L"停止本次监控，恢复目标进程；会先确认。收尾失败时可以再点一次重试。");
-    AddButtonTip(page.tooltip, page.hwnd, page.livePauseAll, L"暂停本次监控自动跟踪的全部目标；会先确认。其它事件继续记录。");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveResumeTransfer, L"让本次监控暂停的全部目标继续运行；会先确认。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveStop, L"停止本次监控，恢复目标进程。收尾失败时可以再点一次重试。");
+    AddButtonTip(page.tooltip, page.hwnd, page.livePauseAll, L"暂停本次监控自动跟踪的全部目标；其它事件继续记录。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveResumeTransfer, L"让本次监控暂停的全部目标继续运行。");
     AddButtonTip(page.tooltip, page.hwnd, page.liveApi, L"选中时监控 API 调用；取消时只记录一个 ETW 提供程序。");
     AddButtonTip(page.tooltip, page.hwnd, page.apiSource, L"选择从哪里开始监控。");
     AddButtonTip(page.tooltip, page.hwnd, page.apiArguments, L"勾选后启动时带上命令行参数；取消勾选会保留已填的参数。");
@@ -3557,7 +3494,7 @@ bool CreateControls(Page& page) {
     AddButtonTip(page.tooltip, page.hwnd, page.apiDuration, L"从监控就绪开始计时，0 表示一直监控，最多 4294967 秒。");
     AddButtonTip(page.tooltip, page.hwnd, page.apiNetworkTraffic, L"同时记录目标进程的网络流量，保存在同一个采样里；不解密 HTTPS。");
     AddButtonTip(page.tooltip, page.hwnd, page.apiCaptureAgentEtw, L"同时记录 ETW 事件，保存在同一个采样里；使用“监控筛选”里的 ETW 设置。");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveStart, L"按所选起点开始监控，结果保存到当前项目；附加、注入和追踪会先确认。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveStart, L"按所选起点开始监控，结果保存到当前项目。");
     AddButtonTip(page.tooltip, page.hwnd, page.liveFollow, L"回到正在进行或最近一次监控的采样；只记录 ETW 时暂停或恢复刷新。");
     AddButtonTip(page.tooltip, page.hwnd, page.previousWindow, L"往前读取一页更早的事件；翻页期间暂停跟随最新数据，监控不受影响。");
     AddButtonTip(page.tooltip, page.hwnd, page.nextWindow, L"回到上一次查看的那一页。");
@@ -4096,82 +4033,6 @@ std::wstring TargetIdentityText(std::uint32_t pid, std::uint64_t creation)
     return L"PID " + std::to_wstring(pid) + L" · " + Ui::FormatStartedAt(creation);
 }
 
-// 关系图节点“暂停/恢复/取消追踪”前确认（lg1-2）。
-// 调用：ConfirmNodeAction(page, action, object)；入参 action：10 暂停、11 恢复、12 取消追踪；object：节点的进程/线程身份。
-// 返回：用户确认为 true。
-bool ConfirmNodeAction(Page& page, int action, const Ksword::BehaviorAnalysis::ApiTargetIdentity& object)
-{
-    const bool thread = object.tid != 0; // true：线程节点；false：进程节点。
-    Ui::ConfirmActionRequest request;    // 确认框内容。
-    request.targets.push_back({L"进程", TargetIdentityText(object.pid, object.processCreation)});
-    if (thread) request.targets.push_back({L"线程", L"TID " + std::to_wstring(object.tid) + L" · " + Ui::FormatStartedAt(object.threadCreation)});
-    if (action == 10)
-    {
-        request.title = thread ? L"暂停线程" : L"暂停进程";
-        request.consequence = thread ? L"该线程会停止执行，直到恢复；进程的其它线程不受影响。" :
-            L"该进程的所有线程会停止执行，窗口可能失去响应，直到恢复。";
-        request.reversibility = L"可以在同一菜单里选“恢复”。";
-    }
-    else if (action == 11)
-    {
-        request.title = thread ? L"恢复线程" : L"恢复进程";
-        request.consequence = L"本次监控暂停的执行会继续，目标会接着运行可能有害的代码。";
-        request.reversibility = L"可以再次暂停。";
-        request.risk = Ui::ConfirmRisk::Normal;
-    }
-    else
-    {
-        request.title = L"取消追踪";
-        request.consequence = thread ? L"之后不再记录该线程的新事件，已保存的事件保留。" :
-            L"之后不再记录该进程的新事件，已保存的事件保留。";
-        request.reversibility = L"可以在同一菜单里选“继续追踪”。";
-        request.risk = Ui::ConfirmRisk::Normal;
-    }
-    request.confirmText = request.title;
-    return Ui::ConfirmAction(page.hwnd, request);
-}
-
-// “暂停全部/继续全部”前确认（lg1-2）。
-// 调用：ConfirmPauseAll(page, pause)；入参 pause：true 暂停、false 继续。返回：用户确认为 true。
-bool ConfirmPauseAll(Page& page, bool pause)
-{
-    const auto targets = page.live.ReadApiTargets(); // 本次监控登记的目标。
-    Ui::ConfirmActionRequest request;                // 确认框内容。
-    request.title = pause ? L"暂停全部" : L"继续全部";
-    request.heading = pause ? L"暂停本次监控的全部目标？" : L"让本次监控暂停的全部目标继续运行？";
-    request.targets.push_back({L"采样", WideAscii(page.liveStatus.capture.sampleId)});
-    if (page.liveStatus.capture.pid)
-    {
-        request.targets.push_back({L"起始进程", TargetIdentityText(page.liveStatus.capture.pid, page.liveStatus.capture.creationFileTime)});
-    }
-    request.targets.push_back({L"目标数", std::to_wstring(targets.size())});
-    request.consequence = pause ? L"自动跟踪到的目标会停止执行，窗口可能失去响应；其它事件继续记录。" :
-        L"被暂停的目标（包括启动时先暂停的主线程）会继续执行。";
-    request.reversibility = pause ? L"可以点“继续全部”恢复。" : L"可以再点“暂停全部”。";
-    request.risk = pause ? Ui::ConfirmRisk::High : Ui::ConfirmRisk::Normal;
-    request.confirmText = request.title;
-    return Ui::ConfirmAction(page.hwnd, request);
-}
-
-// “停止监控”前确认（lg1-2）；只剩收尾重试时不再确认。
-// 调用：ConfirmStopMonitoring(page, status)；入参 status：点击时读到的监控状态。返回：可以继续停止为 true。
-bool ConfirmStopMonitoring(Page& page, const NativeLiveSnapshot& status)
-{
-    if (status.cleanupPending && !status.active) return true; // 重试收尾只做恢复，不需要确认。
-    Ui::ConfirmActionRequest request; // 确认框内容。
-    request.title = L"停止监控";
-    request.heading = L"停止本次监控？";
-    request.targets.push_back({L"采样", WideAscii(status.capture.sampleId)});
-    if (status.capture.pid)
-    {
-        request.targets.push_back({L"起始进程", TargetIdentityText(status.capture.pid, status.capture.creationFileTime)});
-    }
-    request.consequence = L"不再记录新事件，已记录的事件保留在采样里；本次监控暂停的目标会恢复运行。";
-    request.reversibility = L"停止后不能接着这次继续，需要重新开始监控。";
-    request.confirmText = L"停止监控";
-    return Ui::ConfirmAction(page.hwnd, request);
-}
-
 void ObjectContextMenu(Page& page, POINT point)
 {
     using Control = Ksword::BehaviorAnalysis::ApiTransferControl;
@@ -4221,9 +4082,9 @@ void ObjectContextMenu(Page& page, POINT point)
         object->tid ? L"没有记录线程启动时间" : L"该节点不是线程"));
     items.push_back(Ui::MakeMenuItem(4, L"导出内存…", canDump, L"该进程不在正在进行的监控中，或已退出"));
     items.push_back({0, L"", true});
-    items.push_back(Ui::MakeMenuItem(10, object->tid ? L"暂停线程…" : L"暂停进程…", canPause, controlReason));
-    items.push_back(Ui::MakeMenuItem(11, object->tid ? L"恢复线程…" : L"恢复进程…", canResume, controlReason));
-    items.push_back(Ui::MakeMenuItem(12, L"取消追踪…", canStopTracking,
+    items.push_back(Ui::MakeMenuItem(10, object->tid ? L"暂停线程" : L"暂停进程", canPause, controlReason));
+    items.push_back(Ui::MakeMenuItem(11, object->tid ? L"恢复线程" : L"恢复进程", canResume, controlReason));
+    items.push_back(Ui::MakeMenuItem(12, L"取消追踪", canStopTracking,
         object->tid && thread && !thread->trackingControlSupported ? L"线程暂不支持取消追踪" : controlReason));
     items.push_back(Ui::MakeMenuItem(13, L"继续追踪", canResumeTracking,
         object->tid && thread && !thread->trackingControlSupported ? L"线程暂不支持继续追踪" : controlReason));
@@ -4233,9 +4094,6 @@ void ObjectContextMenu(Page& page, POINT point)
     const auto action = Ui::ShowPopupMenuForCommand(hwnd, point, items);
     if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected || page.retiring) return;
     if (!action) return;
-    // 暂停、恢复、取消追踪会改变目标进程的运行，执行前确认（lg1-2）。
-    if (action >= 10 && action <= 12 && !ConfirmNodeAction(page, static_cast<int>(action), *object)) return;
-    if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected || page.retiring) return;
     const auto* current = DisplayedArchive(page); // 菜单泵消息后的当前来源必须仍是同份采样。
     if (!current || current->sample != sample)
     {
@@ -4799,8 +4657,6 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             case kLiveResumeTransfer:
                 if (DisplayedApiSession(*page) && page->liveStatus.api && !page->liveStopRequested)
                 {
-                    // 暂停/继续会作用于本次监控的全部目标进程，执行前确认（lg1-2）。
-                    if (!ConfirmPauseAll(*page, LOWORD(wp) == kLivePauseAll)) return 0;
                     page->live.SetApiTransferPaused(LOWORD(wp) == kLivePauseAll);
                     RefreshLive(*page); // 即时展示已发布意图，生效及Held仍等待原worker回执。
                 }
@@ -4810,8 +4666,6 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 {
                     const auto current = page->live.ReadStatus(); // 点击核对原请求生命周期，不以历史sample取得或阻止清退资格。
                     if ((!current.active && !current.cleanupPending) || (page->liveStopRequested && !current.cleanupPending)) return 0;
-                    // 停止会结束本次监控并恢复目标进程，执行前确认（lg1-2）。
-                    if (!ConfirmStopMonitoring(*page, current)) return 0;
                 }
                 page->liveStopRequested = true;
                 page->live.Stop();

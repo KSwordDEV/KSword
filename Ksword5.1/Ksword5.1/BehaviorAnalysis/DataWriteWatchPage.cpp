@@ -747,24 +747,7 @@ namespace
             }
             submit(m_closing ? Action::Close : Action::Query); // 首次ClosePending继续沿原owner清退，最终clean才释放页面责任。
         });
-        connect(m_start, &QPushButton::clicked, this, [this] {
-            if (!m_start->isEnabled())
-            {
-                return;
-            }
-            // 开始前确认：写明目标进程或程序，以及附加/启动的后果；确认期间页面可能被关闭。
-            const auto kind = m_siteKind->currentData().toInt(); // 点击时的监视方式。
-            PrivateAddressWatchTarget target; // 附加类方式的进程身份，只用于确认文字。
-            m_privateFields->Prepare(target, false, false);
-            const auto process = target.pid ? FormatProcessInstance(target.pid, target.creation, m_privateFields->ProcessName()) : QString();
-            const QPointer<DataWriteWatchPage> alive(this);
-            if (!ConfirmWatchStart(this, kind, m_image->text().trimmed(), process,
-                    target.pid ? m_privateFields->ProcessImagePath() : QString()) || !alive)
-            {
-                return;
-            }
-            submit(Action::Start); // submit 内部再次核对按钮资格并冻结全部参数。
-        });
+        connect(m_start, &QPushButton::clicked, this, [this] { submit(Action::Start); }); // submit 内部核对按钮资格并冻结全部参数。
         connect(m_continue, &QPushButton::clicked, this, [this] {
             if (m_captureBinding->OwnsTarget())
             {
@@ -773,14 +756,7 @@ namespace
             }
             submit(Action::Continue);
         });
-        connect(m_pause, &QPushButton::clicked, this, [this] {
-            const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
-            if (!m_pause->isEnabled() || !ConfirmWatchPause(this, targetText()) || !alive)
-            {
-                return;
-            }
-            submit(Action::Pause, m_result);
-        });
+        connect(m_pause, &QPushButton::clicked, this, [this] { submit(Action::Pause, m_result); });
         // 三个步进按钮直接对应三种方式；点击时冻结当前停点，与总览工具条走同一路径。
         connect(m_stepInto, &QPushButton::clicked, this, [this] { stepWith(native::NativeStepMode::Into); });
         connect(m_stepOver, &QPushButton::clicked, this, [this] { stepWith(native::NativeStepMode::OverCall); });
@@ -810,14 +786,7 @@ namespace
             }
             submit(Action::CancelStep);
         });
-        connect(m_close, &QPushButton::clicked, this, [this] {
-            const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
-            if (!m_close->isEnabled() || !ConfirmWatchClose(this, targetText()) || !alive)
-            {
-                return;
-            }
-            submit(Action::Close);
-        });
+        connect(m_close, &QPushButton::clicked, this, [this] { submit(Action::Close); });
         connect(m_followExecution, &QPushButton::clicked, this, [this] {
             const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
             if (!m_followExecution->isEnabled() || m_work->isBusy() || !ConfirmWatchRebind(this, targetText(), false) ||
@@ -962,13 +931,10 @@ namespace
                     page->m_captureBinding->Execute(action); // 原采集与独立会话入口在此分流，拒绝后不落入其它owner。
                     return;
                 }
-                // 各动作再次核对原按钮资格；工具条旧快照不会授予控制权。暂停与结束沿用页面上的确认框。
+                // 各动作再次核对原按钮资格；工具条旧快照不会授予控制权。
                 if (action == DataWatchToolbarAction::Pause && page->m_pause->isEnabled())
                 {
-                    if (ConfirmWatchPause(page, page->targetText()) && page && page->m_pause->isEnabled())
-                    {
-                        page->submit(Action::Pause, page->m_result);
-                    }
+                    page->submit(Action::Pause, page->m_result);
                 }
                 else if (action == DataWatchToolbarAction::Continue && page->m_continue->isEnabled())
                 {
@@ -980,10 +946,7 @@ namespace
                 }
                 else if (action == DataWatchToolbarAction::Close && page->m_close->isEnabled())
                 {
-                    if (ConfirmWatchClose(page, page->targetText()) && page && page->m_close->isEnabled())
-                    {
-                        page->submit(Action::Close);
-                    }
+                    page->submit(Action::Close);
                 }
                 else if (action == DataWatchToolbarAction::DumpMemory && page->m_toolbar && page->m_toolbar->state.canDump)
                 {

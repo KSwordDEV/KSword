@@ -121,12 +121,13 @@ namespace ks::behavior_analysis
         m_projectSection->setEnabled(editable); // 目录不能重定向已产生的结果。
         m_holdPeersOnHit->setEnabled(editable); // 策略只在开始时固定。
         m_autoSaveExecution->setEnabled(editable);
-        m_append->setEnabled(appendable);
+        m_authorized->setEnabled(editable || appendable); // 开始前和可追加成员时都可以勾选授权。
+        m_append->setEnabled(appendable && m_authorized->isChecked());
         m_add->setEnabled(editable);
         m_replace->setEnabled(editable && selected.size() == 1);
         m_load->setEnabled(editable && selected.size() == 1);
         m_remove->setEnabled(editable && !selected.empty());
-        m_start->setEnabled(m_registered && editable && !m_model->sites.empty() && archiveReady);
+        m_start->setEnabled(m_registered && editable && !m_model->sites.empty() && m_authorized->isChecked() && archiveReady);
         m_newDraft->setEnabled(m_session && m_shown.retired);
         m_pauseAll->setEnabled(ready && everyMember(allRows, canPause));
         m_pauseSelected->setEnabled(ready && everyMember(selected, canPause));
@@ -173,16 +174,16 @@ namespace ks::behavior_analysis
             return specific;
         };
         SetActionHint(m_pauseAll, sourceText(QStringLiteral("暂停集合")),
-            sourceText(QStringLiteral("暂停全部正在运行的成员，暂停前会确认。")),
+            sourceText(QStringLiteral("暂停全部正在运行的成员。")),
             reason(sourceText(QStringLiteral("有成员当前不能暂停，可能已退出或正在收尾。")), false));
         SetActionHint(m_pauseSelected, sourceText(QStringLiteral("暂停所选成员")),
-            sourceText(QStringLiteral("只暂停选中的成员，暂停前会确认。")),
+            sourceText(QStringLiteral("只暂停选中的成员。")),
             reason(selected.empty() ? pickSome : sourceText(QStringLiteral("所选成员中有不能暂停的。")), false));
         SetActionHint(m_continueAll, sourceText(QStringLiteral("继续集合")),
-            sourceText(QStringLiteral("让全部已停下的成员接着运行，继续前会确认。")),
+            sourceText(QStringLiteral("让全部已停下的成员接着运行。")),
             reason(sourceText(QStringLiteral("有成员不能继续（未附加，或停在无法推进的写入前）。")), false));
         SetActionHint(m_continueSelected, sourceText(QStringLiteral("继续所选成员")),
-            sourceText(QStringLiteral("让选中的已停下成员接着运行，继续前会确认。")),
+            sourceText(QStringLiteral("让选中的已停下成员接着运行。")),
             reason(selected.empty() ? pickSome : sourceText(QStringLiteral("所选成员中有不能继续的。")), false));
         const QString stepReason = sourceText(QStringLiteral("选中成员没有在断点处停下；手动暂停的不能单步。")); // 单步共用原因。
         SetActionHint(m_into, sourceText(QStringLiteral("步入")),
@@ -284,15 +285,18 @@ namespace ks::behavior_analysis
             sourceText(QStringLiteral("从待开始列表移除选中项。")),
             editable ? sourceText(QStringLiteral("先在列表中选中要移除的项。")) : started);
         SetActionHint(m_start, sourceText(QStringLiteral("开始监控")),
-            sourceText(QStringLiteral("附加列表中的全部进程并设置断点，开始前会确认。")),
+            sourceText(QStringLiteral("附加列表中的全部进程并设置断点。")),
             !m_registered ? sourceText(QStringLiteral("另一个执行组页正在运行，先关闭它。"))
             : !editable ? sourceText(QStringLiteral("集合已开始。"))
             : m_model->sites.empty() ? sourceText(QStringLiteral("先把至少一个断点位置加入列表。"))
+            : !m_authorized->isChecked() ? sourceText(QStringLiteral("先勾选授权选项。"))
             : sourceText(QStringLiteral("勾选了自动保存，需要先填写项目文件夹。")));
         SetActionHint(m_append, sourceText(QStringLiteral("追加到集合")),
-            sourceText(QStringLiteral("把表单中的新进程追加到正在运行的集合，追加前会确认。")),
+            sourceText(QStringLiteral("把表单中的新进程追加到正在运行的集合。")),
             !m_session ? sourceText(QStringLiteral("集合开始后才能追加。"))
             : m_shown.busy ? sourceText(QStringLiteral("上一个操作还在进行，请稍候。"))
+            : native::OwnedExecutionGroup::CanAppendMembers(m_shown.result) && !m_authorized->isChecked()
+                ? sourceText(QStringLiteral("先勾选授权选项。"))
             : sourceText(QStringLiteral("当前集合不再接受新成员。")));
         SetActionHint(m_newDraft, sourceText(QStringLiteral("返回编辑")),
             sourceText(QStringLiteral("回到待开始列表，修改后可重新开始。")),
@@ -306,7 +310,7 @@ namespace ks::behavior_analysis
             : m_shown.busy ? sourceText(QStringLiteral("上一个操作还在进行，请稍候。"))
             : sourceText(QStringLiteral("集合控制正在停止或已停止。")));
         SetActionHint(m_close, sourceText(QStringLiteral("停止集合控制")),
-            sourceText(QStringLiteral("移除断点，恢复运行并解除调试，停止前会确认。")),
+            sourceText(QStringLiteral("移除断点，恢复运行并解除调试。")),
             !m_session ? sourceText(QStringLiteral("先开始监控。")) : sourceText(QStringLiteral("集合控制已停止。")));
         Q_UNUSED(selected);
     }

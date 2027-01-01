@@ -7,7 +7,6 @@
 #include "OfflineSegmentObjects.h"
 #include "PassiveApiCapturePane.h"
 #include "../MainWindow.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../ProcessDock/ThreadDetailWindow.h"
 #include "../ProcessDock/ThreadStackWindow.h"
 #include "../Internationalization/LanguageManager.h"
@@ -307,7 +306,7 @@ namespace ks::behavior_analysis
     }
 
     // 输入原图节点和动作，点击时再次核对原会话；不将历史选择转成当前PID操作。
-    // 挂起与取消追踪只作用于“此进程/此线程”这一个目标，执行前确认；查看详情不需要监控会话授权。
+    // 挂起与取消追踪只作用于“此进程/此线程”这一个目标；查看详情不需要监控会话授权。
     void OfflineSegmentOverview::executePropagationAction(const PropagationObjectContext& context,
         PropagationObjectAction action, const QString& ownerSession)
     {
@@ -342,42 +341,13 @@ namespace ks::behavior_analysis
             }
             return;
         }
-        auto capability = propagationCapabilities(context); // 菜单事件循环后状态可能已经变化。
+        const auto capability = propagationCapabilities(context); // 菜单事件循环后状态可能已经变化。
         if (slot >= capability.actions.size() || capability.ownerSession != ownerSession ||
             !capability.actions[slot].available)
         {
             unavailable(slot < capability.actions.size() && capability.ownerSession == ownerSession
                 ? capability.actions[slot].reason : QString());
             return;
-        }
-        // 挂起与取消追踪会影响目标运行或记录：写明目标、后果与撤销方法后再执行。
-        if (action == PropagationObjectAction::Suspend || action == PropagationObjectAction::StopTracking)
-        {
-            const bool suspend = action == PropagationObjectAction::Suspend; // 区分两种确认文字。
-            const bool thread = context.node.tid != 0; // 目标是线程还是进程。
-            ks::ui::DestructiveConfirmRequest request; // 共享确认框文字。
-            request.actionTitle = suspend
-                ? (thread ? sourceText(QStringLiteral("挂起线程")) : sourceText(QStringLiteral("挂起进程")))
-                : sourceText(QStringLiteral("取消追踪"));
-            request.windowTitle = request.actionTitle;
-            request.headline = suspend
-                ? (thread ? sourceText(QStringLiteral("挂起这个线程？")) : sourceText(QStringLiteral("挂起这个进程？")))
-                : (thread ? sourceText(QStringLiteral("不再追踪这个线程？")) : sourceText(QStringLiteral("不再追踪这个进程？")));
-            request.targetDescription = NodeLabel(context.node) + QLatin1Char('\n') + PropagationNodeTimeText(context.node); // 名称、PID 与启动时间。
-            request.riskDescription = suspend
-                ? sourceText(QStringLiteral("目标会停止响应，直到用关系图右键菜单或调试工具条里的“恢复”让它继续运行。"))
-                : sourceText(QStringLiteral("之后不再记录它的 API 调用；可以点“继续追踪”恢复。"));
-            const QPointer<OfflineSegmentOverview> guarded(this); // 确认框期间页面可能被关闭。
-            if (!ks::ui::confirmDestructiveAction(this, request) || !guarded)
-            {
-                return;
-            }
-            capability = propagationCapabilities(context); // 确认框期间状态可能变化，执行前再核对一次。
-            if (capability.ownerSession != ownerSession || !capability.actions[slot].available)
-            {
-                unavailable(capability.ownerSession == ownerSession ? capability.actions[slot].reason : QString());
-                return;
-            }
         }
         if (action == PropagationObjectAction::DumpR0 || action == PropagationObjectAction::DumpR3)
         {

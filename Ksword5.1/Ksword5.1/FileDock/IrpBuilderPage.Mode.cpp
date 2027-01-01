@@ -44,6 +44,7 @@ namespace
         ks::file::irp::IrpField::ControlCode,
         ks::file::irp::IrpField::SecurityInformation,
         ks::file::irp::IrpField::ByteOffset,
+        ks::file::irp::IrpField::LockKey,
         ks::file::irp::IrpField::LockLength,
         ks::file::irp::IrpField::Pattern,
         ks::file::irp::IrpField::RestartScan,
@@ -300,7 +301,6 @@ namespace ks::file
         // 6) 打开类预设展开“打开方式”，其余折叠；最后统一刷新显隐与摘要。
         ks::ui::SetFoldParameterSectionExpanded(m_openGroup, irp::majorIsCreateLike(preset->major));
         refreshApplicability();
-        refreshAdvancedSummary();
     }
 
     void IrpBuilderPage::refreshApplicability()
@@ -421,16 +421,6 @@ namespace ks::file
             parts.append(ks::i18n::sourceText(QStringLiteral("只执行 CREATE")));
         }
         ks::ui::SetFoldParameterSectionSummary(m_openGroup, parts.join(QStringLiteral(" · ")));
-    }
-
-    void IrpBuilderPage::refreshAdvancedSummary()
-    {
-        if (!m_constructed || m_advancedGroup == nullptr || m_timeoutSpin == nullptr)
-        {
-            return;
-        }
-        ks::ui::SetFoldParameterSectionSummary(m_advancedGroup,
-            ks::i18n::sourceText(QStringLiteral("超时 %1 ms")).arg(m_timeoutSpin->value()));
     }
 
     void IrpBuilderPage::refreshControlCodeDecode()

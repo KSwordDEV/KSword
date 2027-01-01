@@ -6,7 +6,7 @@
 // 1) 进程集合、执行组、网络流量三页共用的界面文字与交互小工具；
 // 2) 把进程身份写成“进程名 (PID) · 启动于 本地时间”，FILETIME 原值只放技术信息；
 // 3) 把原生枚举、阶段码、项目错误翻译成“发生了什么 + 怎么办（原始码）”；
-// 4) 统一高危动作确认框、成员右键菜单和按钮悬停/灰显原因写法。
+// 4) 统一成员右键菜单和按钮悬停/灰显原因写法。
 // 调用方式：页面在 UI 线程直接调用；这里不访问后台会话，也不改变任何控制状态。
 // ============================================================
 
@@ -47,7 +47,7 @@ namespace ks::behavior_analysis
     QString ProcessLabelText(const QString& name, std::uint32_t pid);
 
     // ProcessIdentityText：
-    // - 作用：返回“进程名 (PID) · 启动于 本地时间”，用于确认框、表格提示和详情；
+    // - 作用：返回“进程名 (PID) · 启动于 本地时间”，用于表格提示和详情；
     // - 入参 name/pid/creationFileTime：进程身份三项；
     // - 返回：已翻译文字。
     QString ProcessIdentityText(const QString& name, std::uint32_t pid, std::uint64_t creationFileTime);
@@ -118,22 +118,6 @@ namespace ks::behavior_analysis
     // - 入参 document：规范字段文档；tech：本次收集的字段；为空时不插入；
     // - 返回：无。调用后继续 field() 仍写入同一个顶层分区，不改变后续字段归属。
     void AppendTechnicalGroup(ks::ui::FieldDocument& document, const TechnicalFields& tech);
-
-    // GroupConfirmText：高危动作确认框的全部文字（均为已翻译文字）。
-    struct GroupConfirmText
-    {
-        QString windowTitle;   // 窗口标题，如“暂停进程”。
-        QString headline;      // 第一行结论，如“暂停 3 个进程？”。
-        QString actionTitle;   // 确认按钮文字，写动作本身，如“暂停进程”。
-        QStringList targets;   // 目标清单，每行一个“进程名 (PID) · 启动于 …”。
-        QString risk;          // 会发生什么、能否撤销。
-    };
-
-    // ConfirmGroupAction：
-    // - 作用：显示统一样式的高危确认框；目标超过 8 个时正文只列前 8 个，完整清单放进详细信息；
-    // - 入参 parent：父窗口；text：确认框文字；
-    // - 返回：用户点了确认按钮返回 true；取消、Esc、关窗返回 false。
-    bool ConfirmGroupAction(QWidget* parent, const GroupConfirmText& text);
 
     // GroupMemberMenuTarget：右键菜单作用的成员身份，在弹菜单前冻结。
     struct GroupMemberMenuTarget

@@ -27,7 +27,6 @@
 #include "../../UI/VisibleTableWidget.h"
 
 #include <QAbstractProxyModel>
-#include <QCheckBox>
 #include <QCryptographicHash>
 #include <QFileDialog>
 #include <QGroupBox>
@@ -36,7 +35,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QVBoxLayout>
 
@@ -305,10 +303,6 @@ namespace ks::misc
 
     void DiskRangeToolsPanel::createActionBar()
     {
-        // 写盘确认勾选紧挨执行按钮，只在导入写盘时显示。
-        m_writeAcknowledgeCheck = new QCheckBox(QStringLiteral("确认覆盖磁盘数据"), this);
-        m_writeAcknowledgeCheck->setToolTip(QStringLiteral("勾选后才能写入；写入会覆盖原数据且不可撤销"));
-
         // 只读操作共用一个强调色执行按钮，文字随操作变化。
         m_executeButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_start.svg")),
             QStringLiteral("搜索"), this);
@@ -324,7 +318,6 @@ namespace ks::misc
         ks::ui::ApplyFlatButtonTheme(m_writeButton, ks::ui::FlatButtonTone::Danger,
             ks::ui::FlatButtonAppearance::Solid);
 
-        m_workspace->actions()->addWidget(m_writeAcknowledgeCheck);
         m_workspace->actions()->addWidget(m_executeButton);
         m_workspace->actions()->addWidget(m_writeButton);
         m_workspace->actions()->addStretch(1);
@@ -421,11 +414,7 @@ namespace ks::misc
             browseFile();
         });
 
-        // 写盘确认与两个执行按钮。
-        connect(m_writeAcknowledgeCheck, &QCheckBox::toggled, this, [this](bool)
-        {
-            refreshActionState();
-        });
+        // 两个执行按钮。
         connect(m_executeButton, &QPushButton::clicked, this, [this]()
         {
             executeCurrentOperation();
@@ -515,13 +504,7 @@ namespace ks::misc
             m_browseButton->setText(QStringLiteral("选择输入文件…"));
         }
 
-        // 动作栏：导入显示确认勾选与危险按钮；切走时清除确认，回来需重新勾选。
-        if (!isImport && m_writeAcknowledgeCheck->isChecked())
-        {
-            const QSignalBlocker blocker(m_writeAcknowledgeCheck);
-            m_writeAcknowledgeCheck->setChecked(false);
-        }
-        m_writeAcknowledgeCheck->setVisible(isImport);
+        // 动作栏：导入显示写盘按钮，其余操作显示执行按钮。
         m_writeButton->setVisible(isImport);
         m_executeButton->setVisible(!isImport);
 
@@ -563,14 +546,8 @@ namespace ks::misc
         m_browseButton->setEnabled(idle);
         m_executeButton->setEnabled(idle);
 
-        // 写盘：只读保护开启时清除并禁用确认；确认勾选后危险按钮才可用。
-        if (m_readOnly && m_writeAcknowledgeCheck->isChecked())
-        {
-            const QSignalBlocker blocker(m_writeAcknowledgeCheck);
-            m_writeAcknowledgeCheck->setChecked(false);
-        }
-        m_writeAcknowledgeCheck->setEnabled(idle && !m_readOnly);
-        m_writeButton->setEnabled(idle && !m_readOnly && m_writeAcknowledgeCheck->isChecked());
+        // 写盘：只读保护开启时禁用写盘按钮。
+        m_writeButton->setEnabled(idle && !m_readOnly);
         m_readOnlyNoteRow->setVisible(currentOperation() == DiskRangeOperation::Import && m_readOnly);
     }
 

@@ -570,13 +570,13 @@ namespace
                 QStringLiteral("从驱动重新读取配置和计数")),
             ks::ui::FlatButtonTone::Neutral);
 
-        // 3) 危险动作：清空全部规则并关闭保护，立即生效。
+        // 3) 清空：清空全部规则并关闭保护，立即生效；与刷新同为普通动作。
         widgets.clearButton = createPageButton(
             owner,
             kernelText("kernel.callback.intercept.process_protect.clear_apply", QStringLiteral("清空并应用")),
             kernelText("kernel.callback.intercept.process_protect.ux.clear_tip",
                 QStringLiteral("清空全部规则和信任项，关闭保护并立即下发")),
-            ks::ui::FlatButtonTone::Danger);
+            ks::ui::FlatButtonTone::Neutral);
 
         // 4) 动作栏横向排列，右侧留白。
         workspace->actions()->addWidget(widgets.applyButton);

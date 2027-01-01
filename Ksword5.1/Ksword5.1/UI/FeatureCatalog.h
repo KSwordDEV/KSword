@@ -23,7 +23,6 @@ namespace ks::ui
         Network,       // 网络
         FileSystem,    // 文件、注册表与系统
         Monitor,       // 监控与分析
-        Lab,           // 实验室
         Tools,         // 工具与设置（标题栏菜单项）
         Count
     };
@@ -31,8 +30,6 @@ namespace ks::ui
     // FeatureFlag 作用：条目标签位。
     enum FeatureFlag : unsigned
     {
-        FeatureHighRisk = 0x1,     // 高危：会修改系统或可能导致不稳定。
-        FeatureExperimental = 0x2, // 实验：功能仍在验证。
         FeatureNeedsDriver = 0x4   // 需驱动：依赖 KswordARK 驱动。
     };
 
@@ -82,7 +79,7 @@ namespace ks::ui
     // FeatureEntrySummary 作用：返回条目的一句话用途说明（当前语言），没有时为空。
     QString FeatureEntrySummary(const FeatureEntry& entry);
 
-    // FeatureEntryTagText 作用：返回条目的标签文字，如“高危 · 需驱动”，没有标签时为空。
+    // FeatureEntryTagText 作用：返回条目的标签文字，如“需驱动”，没有标签时为空。
     QString FeatureEntryTagText(const FeatureEntry& entry);
 
     // FeatureCatalogPageKey 作用：Dock 键 + 页 id 组成的查找键。

@@ -813,7 +813,7 @@ void ContextMenuCleanerTab::showAreaContextMenu(const MenuArea area, const QPoin
 }
 
 // deleteSelectedEntries / runDeleteTransaction 的实现在 ContextMenuCleanerTab.Delete.cpp：
-// 删除前自动整份备份；备份失败时先说明原因，用户确认后才不备份删除。
+// 删除前自动整份备份；备份失败时照常删除，完成提示里写明备份没有成功。
 
 void ContextMenuCleanerTab::copySelectedEntries(const MenuArea area) const
 {

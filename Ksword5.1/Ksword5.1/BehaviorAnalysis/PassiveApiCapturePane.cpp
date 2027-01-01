@@ -345,7 +345,7 @@ void PassiveApiCapturePane::start()
         }
         return;
     }
-    request.attachmentConfirmed = request.explicitAttachment; // 开始面板已就本次目标弹出注入确认。
+    request.attachmentConfirmed = request.explicitAttachment; // 开始面板的显式开始动作已经冻结并授权此目标。
     beginRequest(std::move(request)); // 新旧起点沿相同异步owner与失败恢复，不重复写租约。
 }
 

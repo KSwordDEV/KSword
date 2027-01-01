@@ -2,7 +2,7 @@
 // NetworkDock.ManualRequestPage.cpp
 // 作用：
 // 1) 构建网络 Dock 的“请求构造”页（原位于 NetworkDock.UiBuild.cpp，重排后拆到本文件）；
-// 2) 参数按用途分为五个分区：请求目标、请求载荷、响应读取、连接选项（折叠）、套接字参数（折叠）；
+// 2) 参数按用途分为五个分区：请求目标、请求载荷、响应读取、连接选项、套接字参数（后两个可折叠，默认展开）；
 // 3) 字段行统一使用 ParameterForm：普通文字标签 + 一行说明；Winsock 常量名只出现在悬停提示里；
 // 4) 地址族/套接字类型/协议使用命名取值下拉（仍接受原始数字），创建/发送/接收标志使用位标志编辑器；
 // 5) 实现 NetworkManualRequestForm 的模式显隐：只显示当前模式下真正生效的字段。
@@ -410,7 +410,7 @@ void NetworkDock::initializeManualRequestTab()
     form->payloadRow = payload.form->addWideField(m_manualPayloadEditor);
     contentLayout->addWidget(payload.group);
 
-    // 4) 响应读取：读取开关与只在读取时生效的上限、超时、标志，以及 TCP 半关闭。
+    // 4) 响应读取：读取开关与只在读取时生效的上限，以及 TCP 半关闭。
     const ManualSection response = createManualSection(
         QStringLiteral("响应读取"), QStringLiteral("发送后是否等待并读取对方的回应"), contentWidget);
     m_manualReceiveAfterSendCheck = new QCheckBox(QStringLiteral("发送后读取响应"), response.form);
@@ -424,17 +424,6 @@ void NetworkDock::initializeManualRequestTab()
     form->receiveMaxBytesRow = response.form->addField(QStringLiteral("读取上限"), m_manualReceiveMaxBytesSpin,
         QStringLiteral("超过上限的回应数据不会读取"));
 
-    m_manualRecvTimeoutSpin = createTimeoutSpin(response.form);
-    form->receiveTimeoutRow = response.form->addField(QStringLiteral("接收超时"), m_manualRecvTimeoutSpin,
-        QStringLiteral("0 表示一直等待；超时只记录，不算失败"));
-
-    auto* receiveFlags = new ks::ui::FlagMaskEditor(response.form);
-    fillReceiveFlags(receiveFlags);
-    form->receiveFlagsEditor = receiveFlags;
-    m_manualReceiveFlagsEdit = receiveFlags->rawEdit();
-    form->receiveFlagsRow = response.form->addField(QStringLiteral("接收标志"), receiveFlags,
-        QStringLiteral("传给 recv 的标志，通常保持为 0"));
-
     m_manualShutdownSendCheck = new QCheckBox(QStringLiteral("发送后半关闭"), response.form);
     m_manualShutdownSendCheck->setChecked(false);
     m_manualShutdownSendCheck->setToolTip(QStringLiteral("发送完成后调用 shutdown(SD_SEND)"));
@@ -442,9 +431,9 @@ void NetworkDock::initializeManualRequestTab()
         QStringLiteral("部分服务收到半关闭后才开始回应"));
     contentLayout->addWidget(response.group);
 
-    // 5) 连接选项（折叠）：本地绑定、发送超时、发送标志与套接字选项。
+    // 5) 连接选项（默认展开）：本地绑定、收发超时、收发标志与套接字选项，顺序与原“高级”分区一致。
     const ManualSection advanced = createManualSection(
-        QStringLiteral("连接选项"), QStringLiteral("本地绑定、发送超时与套接字选项，通常保持默认"), contentWidget);
+        QStringLiteral("连接选项"), QStringLiteral("本地绑定、收发超时与套接字选项，通常保持默认"), contentWidget);
     m_manualEnableBindCheck = new QCheckBox(QStringLiteral("绑定本地地址"), advanced.form);
     m_manualEnableBindCheck->setToolTip(QStringLiteral("执行前先 bind 到下方的本地地址和端口"));
     advanced.form->addWideField(m_manualEnableBindCheck);
@@ -460,12 +449,25 @@ void NetworkDock::initializeManualRequestTab()
     advanced.form->addField(QStringLiteral("发送超时"), m_manualSendTimeoutSpin,
         QStringLiteral("发送阻塞超过该时长即失败，0 表示不限"));
 
+    // 接收超时：只在“发送后读取响应”勾选时显示，显隐由 syncApplicability 统一处理。
+    m_manualRecvTimeoutSpin = createTimeoutSpin(advanced.form);
+    form->receiveTimeoutRow = advanced.form->addField(QStringLiteral("接收超时"), m_manualRecvTimeoutSpin,
+        QStringLiteral("0 表示一直等待；超时只记录，不算失败"));
+
     auto* sendFlags = new ks::ui::FlagMaskEditor(advanced.form);
     fillSendFlags(sendFlags);
     form->sendFlagsEditor = sendFlags;
     m_manualSendFlagsEdit = sendFlags->rawEdit();
     advanced.form->addField(QStringLiteral("发送标志"), sendFlags,
         QStringLiteral("传给 send 的标志，通常保持为 0"));
+
+    // 接收标志：位标志编辑器，原始十六进制仍可直接输入；只在读取响应时显示。
+    auto* receiveFlags = new ks::ui::FlagMaskEditor(advanced.form);
+    fillReceiveFlags(receiveFlags);
+    form->receiveFlagsEditor = receiveFlags;
+    m_manualReceiveFlagsEdit = receiveFlags->rawEdit();
+    form->receiveFlagsRow = advanced.form->addField(QStringLiteral("接收标志"), receiveFlags,
+        QStringLiteral("传给 recv 的标志，通常保持为 0"));
 
     m_manualReuseAddressCheck = new QCheckBox(QStringLiteral("允许地址复用"), advanced.form);
     m_manualReuseAddressCheck->setToolTip(QStringLiteral("设置 SO_REUSEADDR 套接字选项"));
@@ -474,10 +476,11 @@ void NetworkDock::initializeManualRequestTab()
     m_manualNoDelayCheck->setToolTip(QStringLiteral("设置 TCP_NODELAY 套接字选项"));
     form->noDelayRow = advanced.form->addWideField(m_manualNoDelayCheck, QStringLiteral("关闭小包合并，降低发送时延"));
     form->advancedGroup = advanced.group;
-    QWidget* advancedFold = ks::ui::FoldParameterSection(advanced.group, false);
+    // 分区默认展开，底层参数直接可见，用户仍可点标题收起。
+    QWidget* advancedFold = ks::ui::FoldParameterSection(advanced.group, true);
     contentLayout->addWidget(advancedFold);
 
-    // 6) 套接字参数（折叠）：默认按请求模式自动选择，勾选后才读取下方四个底层字段。
+    // 6) 套接字参数（默认展开）：默认按请求模式自动选择，勾选后才读取下方四个底层字段。
     const ManualSection socketSection = createManualSection(
         QStringLiteral("套接字参数"), QStringLiteral("创建套接字时使用的底层参数"), contentWidget);
     m_manualOverrideSocketParameterCheck = new QCheckBox(QStringLiteral("手动指定套接字参数"), socketSection.form);
@@ -520,7 +523,7 @@ void NetworkDock::initializeManualRequestTab()
     form->socketFlagsRow = socketSection.form->addField(QStringLiteral("创建标志"), socketFlags,
         QStringLiteral("传给 WSASocket 的标志"));
     form->socketGroup = socketSection.group;
-    QWidget* socketFold = ks::ui::FoldParameterSection(socketSection.group, false);
+    QWidget* socketFold = ks::ui::FoldParameterSection(socketSection.group, true);
     contentLayout->addWidget(socketFold);
 
     // 7) 宽屏两列：左侧目标与载荷，右侧响应与两个折叠分区；不足两列时回到上面的阅读顺序。

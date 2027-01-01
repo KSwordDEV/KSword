@@ -57,7 +57,6 @@
 #include "../UI/MemoryWorkbench/HexView.h"
 #include "../UI/MemoryWorkbench/SnapshotWorkbenchWidget.h"
 #include "../UI/ThemeStatusRole.h"
-#include "../UI/ThemeAccentIcon.h" // ks::ui::MakeThemeAccentIcon：右键“R0 删除”高风险项按共享 Danger 语义色绘制图标
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -20353,17 +20352,6 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     // 未单独设置释义的动作不会弹出提示。
     menu.setToolTipsVisible(true);
     QAction* openAction = menu.addAction(QIcon(":/Icon/process_start.svg"), QStringLiteral("打开/运行"));
-    // 属性是最常用的查看入口，紧跟“打开/运行”放在第二位。
-    QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性"));
-    // propertiesBinding：快捷键管理里 file.properties 的当前绑定；用户改键后菜单同步显示新键，
-    // 不在文字里写死键名。没有绑定时不显示快捷键。
-    const QKeySequence propertiesBinding =
-        ks::ui::ShortcutRegistry::instance().binding(QStringLiteral("file.properties"));
-    if (!propertiesBinding.isEmpty())
-    {
-        detailAction->setShortcut(propertiesBinding);
-        detailAction->setShortcutVisibleInContextMenu(true);
-    }
     QMenu* runAsMenu = menu.addMenu(QIcon(":/Icon/process_start.svg"),
         ks::i18n::displayText(QStringLiteral("以特殊权限运行")));
     QAction* runAsSystemAction = runAsMenu->addAction(QStringLiteral("System"));
@@ -20420,14 +20408,8 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
         QIcon(":/Icon/process_terminate.svg"), QStringLiteral("用驱动删除（POSIX）"));
     driverPosixDeleteAction->setToolTip(QStringLiteral(
         "由驱动按 POSIX 方式删除；系统或文件系统不支持时直接失败，不换其他方式。"));
-    // 高风险项单独用分隔线隔开，图标使用共享 Danger 语义色（ErrorColor）的警告图标，
-    // 与进程页“R0 高风险操作”入口同一写法，不手写颜色。
-    r0DeleteMenu->addSeparator();
     QAction* driverIgnoreShareDeleteAction = r0DeleteMenu->addAction(
-        ks::ui::MakeThemeAccentIcon(
-            QIcon(QStringLiteral(":/Icon/rxpf_keep_modified.svg")),
-            KswordTheme::ErrorColor()),
-        QStringLiteral("用驱动删除（POSIX·忽略共享检查，高风险）"));
+        QIcon(":/Icon/process_terminate.svg"), QStringLiteral("用驱动删除（POSIX·忽略共享检查，高风险）"));
     driverIgnoreShareDeleteAction->setToolTip(QStringLiteral(
         "仅限单个文件。跳过其他程序设置的共享限制强行删除，文件系统仍可能拒绝。"));
     QMenu* addOplockMenu = menu.addMenu(QIcon(":/Icon/plus.svg"), QStringLiteral("添加 Oplock（访问计数）"));
@@ -20514,6 +20496,18 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     unlockByDriverAction->setToolTip(QStringLiteral("在文件属性中扫描占用，并提供关闭句柄、R3/R0 结束进程操作"));
     menu.addSeparator();
     QMenu* pluginMenu = menu.addMenu(QIcon(":/Icon/process_start.svg"), QStringLiteral("插件"));
+    menu.addSeparator();
+    // “属性”保持在菜单最后一项。
+    QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性"));
+    // propertiesBinding：快捷键管理里 file.properties 的当前绑定；用户改键后菜单同步显示新键，
+    // 不在文字里写死键名。没有绑定时不显示快捷键。
+    const QKeySequence propertiesBinding =
+        ks::ui::ShortcutRegistry::instance().binding(QStringLiteral("file.properties"));
+    if (!propertiesBinding.isEmpty())
+    {
+        detailAction->setShortcut(propertiesBinding);
+        detailAction->setShortcutVisibleInContextMenu(true);
+    }
 
     // 结合选中集合动态启用菜单项，保证“多选”和“右键动作”行为一致。
     const bool singleFileOnly = isSingleSelection && hasAnyFile;

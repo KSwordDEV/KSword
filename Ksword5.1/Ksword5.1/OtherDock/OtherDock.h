@@ -182,27 +182,14 @@ private:
 
     // selectedDesktopReturnSeconds：
     // - 作用：读取“自动切回”下拉框当前选择的秒数；
-    // - 调用：切换桌面、新建并切换桌面的确认之前；
+    // - 调用：切换桌面、新建并切换桌面之前；
     // - 传入：无；
     // - 传出：秒数，0 表示不自动切回。
     int selectedDesktopReturnSeconds() const;
 
-    // confirmDesktopSwitch：
-    // - 作用：切换桌面前的确认框，写明目标、窗口会暂时看不到，以及本次怎样返回；
-    // - 调用：切换到所选桌面、新建并切换到桌面共用；
-    // - 传入 dialogParent：确认框父窗口；actionTitle：确认按钮文字；targetText：窗口站\桌面名；
-    //   effectText：切换后的影响说明；returnSeconds：自动切回秒数，0 表示不自动切回；
-    // - 传出：用户点了确认按钮返回 true。
-    static bool confirmDesktopSwitch(
-        QWidget* dialogParent,
-        const QString& actionTitle,
-        const QString& targetText,
-        const QString& effectText,
-        int returnSeconds);
-
     // prepareDesktopReturn：
     // - 作用：在切换之前打开当前输入桌面，备好自动切回所需的句柄和名称；
-    // - 调用：确认之后、SwitchDesktop 之前；
+    // - 调用：SwitchDesktop 之前；
     // - 传入 returnSeconds：自动切回秒数，0 时不打开句柄并直接返回 true；
     // - 传出 planOut：自动切回信息；errorTextOut：失败时给用户看的说明；返回是否可以继续切换。
     static bool prepareDesktopReturn(int returnSeconds, DesktopReturnPlan& planOut, QString& errorTextOut);

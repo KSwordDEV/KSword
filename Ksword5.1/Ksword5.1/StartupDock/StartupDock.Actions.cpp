@@ -349,7 +349,7 @@ namespace
     }
 
     // startupWindowsPropertiesToolTip：
-    // - 作用：生成“Windows 文件属性”菜单项的悬停说明，禁用时写明原因；
+    // - 作用：生成“转到文件属性”（Windows 自带属性窗口）菜单项的悬停说明，禁用时写明原因；
     // - 调用：两处右键菜单设置好该项可用状态之后调用；
     // - 传入 entry：右键命中的启动项；为 nullptr 表示命中的是分组节点或占位节点；
     // - 传入 enabled：该项最终是否可点；
@@ -652,25 +652,14 @@ void StartupDock::showEntryContextMenu(
         startupText("startup.menu.copy_row", QStringLiteral("复制整行")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyAction, ks::ui::TableContextActionRole::CopyRows);
-    // locateFilePathText：弹菜单前冻结的完整文件路径，点击“在文件页定位”时只用这个值。
-    const QString locateFilePathText = startupLocatableFilePath(entry);
-    // locateFileAction：首选入口，在 KSword 文件页继续查看属性、签名、哈希和占用。
-    QAction* locateFileAction = contextMenu.addAction(
-        createBlueIcon(":/Icon/window_picker_target.svg"),
-        startupText("startup.menu.locate_in_file_dock", QStringLiteral("在文件页定位")));
-    // openFileAction：保留原有的 Windows 资源管理器入口，文案与 KSword 文件页区分开。
+    // openFileAction：用 Windows 资源管理器打开文件所在位置（原有入口，保持原名称与原位置）。
     QAction* openFileAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_open_folder.svg"),
-        startupText("startup.menu.show_in_explorer", QStringLiteral("在资源管理器中显示")));
-    // kswordPropertiesAction：KSword 文件属性（签名、哈希、PE、占用），与服务菜单同名、同一个跳转入口；
-    // 点击时只用上面冻结的 locateFilePathText。
-    QAction* kswordPropertiesAction = contextMenu.addAction(
-        createBlueIcon(":/Icon/file_find.svg"),
-        ks::i18n::sourceText(QStringLiteral("KSword 文件属性")));
-    // filePropertiesAction：Windows 自带的文件属性窗口。
+        startupText("startup.menu.open_file", QStringLiteral("打开文件位置")));
+    // filePropertiesAction：Windows 自带的文件属性窗口（原有入口，保持原名称与原位置）。
     QAction* filePropertiesAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_details.svg"),
-        ks::i18n::sourceText(QStringLiteral("Windows 文件属性")));
+        startupText("startup.menu.file_properties", QStringLiteral("转到文件属性")));
     QAction* openRegistryAction = contextMenu.addAction(
         createBlueIcon(":/Icon/file_find.svg"),
         startupText("startup.menu.open_registry", QStringLiteral("打开注册表位置")));
@@ -695,6 +684,15 @@ void StartupDock::showEntryContextMenu(
                 .arg(entry.itemNameText);
             return uploadTarget;
         });
+    // locateFilePathText：弹菜单前冻结的完整文件路径，点击“在文件页定位”“KSword 文件属性”时只用这个值。
+    const QString locateFilePathText = startupLocatableFilePath(entry);
+    // locateFileAction / kswordPropertiesAction：新增入口，排在原有菜单项之后，不改变原有项的位置。
+    QAction* locateFileAction = contextMenu.addAction(
+        createBlueIcon(":/Icon/window_picker_target.svg"),
+        startupText("startup.menu.locate_in_file_dock", QStringLiteral("在文件页定位")));
+    QAction* kswordPropertiesAction = contextMenu.addAction(
+        createBlueIcon(":/Icon/file_find.svg"),
+        ks::i18n::sourceText(QStringLiteral("KSword 文件属性")));
     contextMenu.addSeparator();
     const bool targetEnabled = !entry.enabled;
     const bool canApplyTargetStateToSelection = std::all_of(
@@ -728,7 +726,7 @@ void StartupDock::showEntryContextMenu(
     openFileAction->setToolTip(startupText(
         "startup.menu.show_in_explorer.tip",
         QStringLiteral("用 Windows 资源管理器打开所在目录")));
-    // 两种文件属性：KSword 文件属性需要完整路径，Windows 文件属性沿用原来的判断；灰显时悬停写原因。
+    // 两种文件属性：KSword 文件属性需要完整路径，“转到文件属性”沿用原来的判断；灰显时悬停写原因。
     kswordPropertiesAction->setEnabled(!locateFilePathText.isEmpty());
     kswordPropertiesAction->setToolTip(startupKswordPropertiesToolTip(&entry, locateFilePathText));
     filePropertiesAction->setEnabled(entry.canOpenFileLocation);
@@ -840,23 +838,14 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
     QAction* copyAction = contextMenu.addAction(
         createBlueIcon(":/Icon/log_copy.svg"),
         startupText("startup.menu.copy", QStringLiteral("复制")));
-    // locateFileAction：首选入口，在 KSword 文件页继续查看属性、签名、哈希和占用。
-    QAction* locateFileAction = contextMenu.addAction(
-        createBlueIcon(":/Icon/window_picker_target.svg"),
-        startupText("startup.menu.locate_in_file_dock", QStringLiteral("在文件页定位")));
-    // openFileAction：保留原有的 Windows 资源管理器入口，文案与 KSword 文件页区分开。
+    // openFileAction：用 Windows 资源管理器打开文件所在位置（原有入口，保持原名称与原位置）。
     QAction* openFileAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_open_folder.svg"),
-        startupText("startup.menu.show_in_explorer", QStringLiteral("在资源管理器中显示")));
-    // kswordPropertiesAction：KSword 文件属性，与表格菜单、服务菜单同名同去向；
-    // 点击时只用下面冻结的 registryLocatePathText。
-    QAction* kswordPropertiesAction = contextMenu.addAction(
-        createBlueIcon(":/Icon/file_find.svg"),
-        ks::i18n::sourceText(QStringLiteral("KSword 文件属性")));
-    // filePropertiesAction：Windows 自带的文件属性窗口。
+        startupText("startup.menu.open_file", QStringLiteral("打开文件位置")));
+    // filePropertiesAction：Windows 自带的文件属性窗口（原有入口，保持原名称与原位置）。
     QAction* filePropertiesAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_details.svg"),
-        ks::i18n::sourceText(QStringLiteral("Windows 文件属性")));
+        startupText("startup.menu.file_properties", QStringLiteral("转到文件属性")));
     QAction* openRegistryAction = contextMenu.addAction(
         createBlueIcon(":/Icon/file_find.svg"),
         startupText("startup.menu.open_registry", QStringLiteral("打开注册表位置")));
@@ -896,6 +885,14 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
                 .arg(registryEntry.itemNameText);
             return uploadTarget;
         });
+    // locateFileAction / kswordPropertiesAction：新增入口，排在原有菜单项之后，不改变原有项的位置；
+    // 点击时只用上面冻结的 registryLocatePathText。
+    QAction* locateFileAction = contextMenu.addAction(
+        createBlueIcon(":/Icon/window_picker_target.svg"),
+        startupText("startup.menu.locate_in_file_dock", QStringLiteral("在文件页定位")));
+    QAction* kswordPropertiesAction = contextMenu.addAction(
+        createBlueIcon(":/Icon/file_find.svg"),
+        ks::i18n::sourceText(QStringLiteral("KSword 文件属性")));
     contextMenu.addSeparator();
     const bool targetEnabled = !hasRegistryEntry || !registryEntry.enabled;
     QAction* toggleAction = contextMenu.addAction(
@@ -960,7 +957,7 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
     openFileAction->setToolTip(startupText(
         "startup.menu.show_in_explorer.tip",
         QStringLiteral("用 Windows 资源管理器打开所在目录")));
-    // 两种文件属性：KSword 文件属性按冻结路径决定能不能点；Windows 文件属性沿用上面按节点类型设好的可用状态。
+    // 两种文件属性：KSword 文件属性按冻结路径决定能不能点；“转到文件属性”沿用上面按节点类型设好的可用状态。
     kswordPropertiesAction->setEnabled(!registryLocatePathText.isEmpty());
     kswordPropertiesAction->setToolTip(startupKswordPropertiesToolTip(
         locateNodeIsEntry ? &registryEntry : nullptr,

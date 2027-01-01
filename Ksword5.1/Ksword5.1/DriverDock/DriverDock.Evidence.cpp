@@ -92,9 +92,9 @@ namespace
         case KSWORD_ARK_KERNEL_HOOK_STATUS_FORCE_REQUIRED:
             return driverText("driver.evidence.hook.force_required", QStringLiteral("需要强制确认"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED:
-            return driverText("driver.evidence.hook.patched", QStringLiteral("已覆盖"));
+            return driverText("driver.evidence.hook.patched", QStringLiteral("已修复/摘除"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_PATCH_FAILED:
-            return driverText("driver.evidence.hook.patch_failed", QStringLiteral("覆盖失败"));
+            return driverText("driver.evidence.hook.patch_failed", QStringLiteral("修复失败"));
         default:
             return driverText("driver.evidence.hook.unknown", QStringLiteral("未知(%1)")).arg(statusValue);
         }

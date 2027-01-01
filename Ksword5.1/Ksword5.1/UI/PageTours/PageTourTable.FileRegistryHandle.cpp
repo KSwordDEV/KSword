@@ -36,10 +36,10 @@ namespace ks::ui::page_tours
             {"file", "file.tab.recovery", 1, "ks_file_recovery_scan", "扫描误删", "读取磁盘文件表，列出仍可恢复的已删除文件，分区越大越慢。"},
             {"file", "file.tab.recovery", 1, "ks_file_recovery_export", "恢复选中", "把选中文件导出到其它分区，避免覆盖还没恢复的数据。"},
             // IRP 构造
-            {"file", "file.tab.irpbuilder", 1, "", "IRP 构造", "手工构造请求直接发给驱动，用于调试"},
-            {"file", "file.tab.irpbuilder", 1, "ks_irp_preset", "常用预设", "选一个常用操作自动填好参数，不会立即发送。"},
-            {"file", "file.tab.irpbuilder", 1, "ks_irp_target_path", "目标路径", "填写要发请求的文件或目录，也可用右侧按钮选择。"},
-            {"file", "file.tab.irpbuilder", 1, "ks_irp_send", "构造并发送", "按当前参数交给驱动发送，写入或电源类请求可能损坏数据甚至蓝屏。"},
+            {"file", "file.tab.irpbuilder", 2, "", "IRP 构造", "手工构造请求直接发给驱动，用于调试"},
+            {"file", "file.tab.irpbuilder", 2, "ks_irp_preset", "常用预设", "选一个常用操作自动填好参数，不会立即发送。"},
+            {"file", "file.tab.irpbuilder", 2, "ks_irp_target_path", "目标路径", "填写要发请求的文件或目录，也可用右侧按钮选择。"},
+            {"file", "file.tab.irpbuilder", 2, "ks_irp_send", "构造并发送", "按当前参数交给驱动发送。"},
             // 资源管理器记录
             {"file", "file.tab.explorer_recall", 1, "", "资源管理器记录", "查看资源管理器留下的文件夹历史、任务栏程序和最近项目。"},
             {"file", "file.tab.explorer_recall", 1, "explorerRecallViews", "记录分类", "切换不同分类查看记录，双击一条记录可在文件管理页定位。"},

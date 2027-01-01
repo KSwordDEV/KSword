@@ -19,14 +19,14 @@ using namespace startup_dock_detail;
 void StartupDock::initializeSelectionActionButtons()
 {
     // createActionButton：创建一个与刷新 / 导出 / 复制同尺寸的图标按钮，语义色由调用方指定。
-    // 入参 iconPath：Qt 资源里的单色 SVG；tone：普通动作用中性色，删除用危险色。
+    // 入参 iconPath：Qt 资源里的单色 SVG；tone：按钮语义色，三个按钮都用中性色。
     // 返回：初始灰显、尚未接信号的按钮，所有者为工具行容器。
     const auto createActionButton = [this](const char* iconPath, const ks::ui::FlatButtonTone tone)
     {
         auto* const button = new QPushButton(m_toolbarWidget);
         button->setFixedSize(28, 28);
         ks::ui::ApplyFlatButtonTheme(button, tone, ks::ui::FlatButtonAppearance::Solid);
-        // 图标按按钮实际底色校准颜色，危险底色上的删除图标同样清楚可辨。
+        // 图标按按钮实际底色校准颜色，悬停、按下时同样清楚可辨。
         ks::ui::SetThemeButtonIcon(button, QIcon(QString::fromLatin1(iconPath)));
         button->setEnabled(false);
         return button;
@@ -35,7 +35,7 @@ void StartupDock::initializeSelectionActionButtons()
     // 三个按钮与右键菜单使用相同的图标：启用 = 播放，禁用 = 暂停，删除 = 垃圾桶。
     m_enableSelectedButton = createActionButton(":/Icon/process_start.svg", ks::ui::FlatButtonTone::Neutral);
     m_disableSelectedButton = createActionButton(":/Icon/process_pause.svg", ks::ui::FlatButtonTone::Neutral);
-    m_deleteSelectedButton = createActionButton(":/Icon/log_clear.svg", ks::ui::FlatButtonTone::Danger);
+    m_deleteSelectedButton = createActionButton(":/Icon/log_clear.svg", ks::ui::FlatButtonTone::Neutral);
     // 首次写入悬停说明：此时列表尚未加载，按钮灰显并说明原因。
     refreshSelectionActionButtons();
 }

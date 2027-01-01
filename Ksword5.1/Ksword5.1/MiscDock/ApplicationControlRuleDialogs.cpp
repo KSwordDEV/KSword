@@ -227,7 +227,7 @@ namespace ks::misc::application_control
             QStringLiteral("从 Microsoft 文档复制规则 GUID"));
         contentLayout->addWidget(ruleSection);
 
-        // 4) “处理方式”分区：命中规则时 Defender 的动作，阻止带风险标记。
+        // 4) “处理方式”分区：命中规则时 Defender 的动作。
         QGroupBox* actionSection = nullptr;
         ks::ui::ParameterForm* actionForm = createSection(
             QStringLiteral("处理方式"),
@@ -238,7 +238,7 @@ namespace ks::misc::application_control
         actionCombo->setRawInputAllowed(false);
         actionCombo->setValueDisplayRadix(10);
         actionCombo->addOption(0, QStringLiteral("禁用"), QStringLiteral("不检查，也不记录"));
-        actionCombo->addOption(1, QStringLiteral("阻止"), QStringLiteral("命中即阻止，可能影响正常软件"), true);
+        actionCombo->addOption(1, QStringLiteral("阻止"), QStringLiteral("命中即阻止，可能影响正常软件"));
         actionCombo->addOption(2, QStringLiteral("审核"), QStringLiteral("只写入事件日志，不阻止"));
         actionCombo->addOption(6, QStringLiteral("警告"), QStringLiteral("提示用户，用户可选择放行"));
         actionForm->addField(QStringLiteral("操作"), actionCombo);

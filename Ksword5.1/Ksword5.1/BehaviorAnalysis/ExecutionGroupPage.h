@@ -38,14 +38,14 @@ namespace ks::behavior_analysis
         void AddSite(bool replace); // 校验当前表单，加入或替换列表中选中的一项。
         void LoadSite(); // 把唯一选中项载回表单，不以列表选择覆盖未保存的表单。
         void RemoveSites(); // 仅从未开始的列表移除点击时选中的行。
-        void Start(); // 弹确认框，确认后在后台创建并开始唯一集合。
-        void AppendMember(); // 弹确认框，确认后把表单中的新进程追加到本轮集合。
+        void Start(); // 在后台创建并开始唯一集合。
+        void AppendMember(); // 把表单中的新进程追加到本轮集合。
         void AddRange(std::uint64_t address, std::uint64_t bytes); // 把范围追加给唯一选中且已停下的成员。
         void CaptureApi(); // 冻结唯一选中成员及另一来源，确认后由后台采集。
         void Memory(bool save); // 读取当前唯一成员的范围，或保存已读出的字节；不继续目标。
         void Submit(ExecutionGroupCommand command, bool all = false,
             execution_group_native::NativeStepMode mode = execution_group_native::NativeStepMode::Into); // 复制完整快照入队。
-        void CloseGroup(); // 弹确认框后请求关闭集合。
+        void CloseGroup(); // 请求关闭集合。
         void Poll(); // 只复制后台已公布值；不在 UI 线程查询。
         void Render(); // 状态、按钮资格与灰显原因来自同一份已显示结果。
         void RenderHints(const std::vector<int>& selected); // 写入各按钮的悬停说明与不可用原因。
@@ -54,7 +54,6 @@ namespace ks::behavior_analysis
         // 记入成员进程名与映像路径：优先用表单已知值，否则核对启动时间后读取一次；只在点击时调用。
         void RememberName(std::uint32_t pid, std::uint64_t creationFileTime, const QString& knownName = {},
             const QString& knownPath = {});
-        QStringList DescribeRows(const std::vector<int>& rows) const; // 确认框目标清单。
         std::vector<int> Selected(bool all = false) const; // 返回完整所选行，不借首行代表批次。
 
         ExecutionGroupSiteEditor* m_editor = nullptr; // 断点位置表单。
@@ -67,6 +66,7 @@ namespace ks::behavior_analysis
         ExecutionGroupMemberModel* m_model = nullptr; // 开始时固定的成员目录。
         ks::ui::TableActionTableView* m_members = nullptr; // 多选成员表，操作条 None。
         ks::ui::StructuredFieldView* m_fields = nullptr; // 所选成员与操作结果的唯一字段源。
+        QCheckBox* m_authorized = nullptr; // 对完整目录的显式控制授权；开始与追加成员都要求勾选。
         QGroupBox* m_projectSection = nullptr; // “保存位置”分区，开始前可编辑。
         QLineEdit* m_projectDirectory = nullptr; // 可选项目文件夹；空值不创建项目。
         QCheckBox* m_openProject = nullptr; // 打开已有项目并新建采样。

@@ -161,24 +161,6 @@ DWORD SelectedModuleThreadId(const std::vector<ProcessModuleInfo>& modules, cons
     return modules[index].representativeThreadId;
 }
 
-// ModuleDisplayName 返回确认框使用的模块名，没有模块名时取路径中的文件名。
-std::wstring ModuleDisplayName(const ProcessModuleInfo& module) {
-    const std::wstring name = module.moduleName.empty()
-        ? BaseNameFromPath(module.modulePath)
-        : module.moduleName;
-    return name.empty() ? std::wstring(L"未知模块") : name;
-}
-
-// TargetProcessText 返回确认框使用的“进程名（PID n）”，没有进程名时只写 PID。
-std::wstring TargetProcessText(const std::wstring& processName, const std::wstring& imagePath, const DWORD processId) {
-    const std::wstring name = processName.empty() ? BaseNameFromPath(imagePath) : processName;
-    const std::wstring pidText = L"PID " + std::to_wstring(processId);
-    if (name.empty()) {
-        return L"进程 " + pidText;
-    }
-    return name + L"（" + pidText + L"）";
-}
-
 
 
 bool WriteClipboardText(HWND owner, const std::wstring& text) {
@@ -916,7 +898,7 @@ bool ProcessDetailPage::HandleModuleContextMenu(POINT screenPoint) {
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kModuleMenuDetail, L"查看模块详情");
     ::AppendMenuW(menu, MF_STRING, kModuleMenuOpenFolder, L"打开文件夹");
-    ::AppendMenuW(menu, MF_STRING, kModuleMenuUnload, L"从进程卸载此模块…");
+    ::AppendMenuW(menu, MF_STRING, kModuleMenuUnload, L"从进程卸载此模块");
     // 线程操作只作用于从该模块启动的代表线程，菜单直接写出它的 TID。
     const DWORD threadId = SelectedModuleThreadId(ModuleEntries(), SelectedSnapshotIndex(list));
     const UINT threadItemFlags = MF_STRING | (threadId != 0 ? 0U : MF_GRAYED);
@@ -925,7 +907,7 @@ bool ProcessDetailPage::HandleModuleContextMenu(POINT screenPoint) {
         : std::wstring(L"线程（此模块无可用线程）");
     const std::wstring suspendText = L"挂起" + threadText;
     const std::wstring resumeText = L"恢复" + threadText;
-    const std::wstring terminateText = L"结束" + threadText + (threadId != 0 ? L"…" : L"");
+    const std::wstring terminateText = L"结束" + threadText;
     ::AppendMenuW(menu, threadItemFlags, kModuleMenuSuspendThread, suspendText.c_str());
     ::AppendMenuW(menu, threadItemFlags, kModuleMenuResumeThread, resumeText.c_str());
     ::AppendMenuW(menu, threadItemFlags, kModuleMenuTerminateThread, terminateText.c_str());
@@ -1045,21 +1027,6 @@ void ProcessDetailPage::UnloadSelectedModule() {
     const auto moduleSnapshot = moduleEntries_;
     const DWORD targetProcessId = processId_;
     const ULONGLONG expectedProcessCreationTime100ns = expectedCreationTime100ns_;
-    const std::wstring confirmationText =
-        L"将从 " + TargetProcessText(snapshot_.basic.processName, snapshot_.basic.imagePath, targetProcessId) +
-        L" 卸载模块“" + ModuleDisplayName(modules[index]) + L"”。\n\n模块路径：" + modules[index].modulePath +
-        L"\n模块基址：" + FormatHex(moduleBase) +
-        L"\n\n进程仍在使用此模块时可能立即崩溃，未保存的数据会丢失。此操作无法撤销。" +
-        L"\n\n模块还有其他引用时，本次只减少一次引用，模块会继续保留在进程中。\n\n是否卸载？";
-    const int answer = ::MessageBoxW(
-        hwnd_,
-        confirmationText.c_str(),
-        L"卸载模块",
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
-    if (answer != IDYES) {
-        SetPageStatus(TabIndex::Modules, ModuleStatus, L"● 已取消卸载模块。");
-        return;
-    }
     ExecuteBackgroundAction(
         TabIndex::Modules,
         ModuleStatus,
@@ -1129,20 +1096,6 @@ void ProcessDetailPage::TerminateSelectedModuleThread() {
         modules[index].representativeThreadCreationTime100ns;
     const DWORD targetProcessId = processId_;
     const ULONGLONG expectedProcessCreationTime100ns = expectedCreationTime100ns_;
-    const std::wstring confirmationText =
-        L"将强制结束 " + TargetProcessText(snapshot_.basic.processName, snapshot_.basic.imagePath, targetProcessId) +
-        L" 的线程 TID " + std::to_wstring(threadId) +
-        L"。\n\n此线程从模块“" + ModuleDisplayName(modules[index]) + L"”启动，该模块的其他线程不会被结束。" +
-        L"\n\n目标进程可能崩溃或失去响应，未保存的数据会丢失。此操作无法撤销。\n\n是否结束？";
-    const int answer = ::MessageBoxW(
-        hwnd_,
-        confirmationText.c_str(),
-        L"结束线程",
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
-    if (answer != IDYES) {
-        SetPageStatus(TabIndex::Modules, ModuleStatus, L"● 已取消结束线程。");
-        return;
-    }
     ExecuteBackgroundAction(
         TabIndex::Modules,
         ModuleStatus,

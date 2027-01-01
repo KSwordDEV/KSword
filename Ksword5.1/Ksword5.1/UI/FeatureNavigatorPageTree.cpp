@@ -740,7 +740,7 @@ namespace ks::ui
             return;
         }
         // 树状显示叶子名、按深度缩进；扁平（筛选）显示完整路径、与子项同一起点。提示始终是完整路径。
-        row->setEntryText(flat ? page.pathText : page.title, {}, QString());
+        row->setEntryText(flat ? page.pathText : page.title, QString());
         row->setTextX(flat ? navmetrics::kChildTextInset : navmetrics::NestedTextInset(page.depth));
         if (row->toolTip() != page.pathText)
         {

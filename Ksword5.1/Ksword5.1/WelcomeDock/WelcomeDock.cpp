@@ -297,13 +297,13 @@ WelcomeDock::WelcomeDock(QWidget* parent)
     systemLayout->addWidget(m_systemInfoPanel, 1);
     ks::ui::StylePrimaryGroup(systemGroup);
 
-    // 第三屏：系统信息默认折叠，点开才显示原系统信息网格；采样回填照常进行。
+    // 第三屏：系统信息默认展开，显示原系统信息网格，可点标题收起；采样回填照常进行。
     m_systemInfoSection = new QWidget(scrollContent);
     QVBoxLayout* systemSectionLayout = new QVBoxLayout(m_systemInfoSection);
     systemSectionLayout->setContentsMargins(0, 0, 0, 0);
     systemSectionLayout->setSpacing(8);
     systemSectionLayout->addWidget(systemGroup);
-    m_systemInfoToggle = createSectionToggle(m_systemInfoSection, false);
+    m_systemInfoToggle = createSectionToggle(m_systemInfoSection, true);
     ks::i18n::LanguageManager::instance().bindText(m_systemInfoToggle,
         QStringLiteral("welcome.system_info.group"), QStringLiteral("系统信息"));
     contentLayout->addWidget(m_systemInfoToggle);

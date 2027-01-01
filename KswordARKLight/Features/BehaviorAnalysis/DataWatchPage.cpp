@@ -1390,7 +1390,7 @@ void RefreshInner(Page& page) {
     const std::wstring stopReason = page.retiring ? L"正在关闭。" : !result.displayedStop ? L"目标没有停下。" :
         result.continuing ? L"上一个操作还没完成。" : !imageWriteAdvanceSupported ? L"这条指令不支持受控推进，请结束并恢复。" : L"";
     const std::wstring stepReason = manualPause ? std::wstring(L"手动暂停后不能单步。") : stopReason;
-    SetActionTip(page, kSlotStart, TipWithReason(L"按当前参数开始监视；开始前会请你确认目标。", idle,
+    SetActionTip(page, kSlotStart, TipWithReason(L"按当前参数开始监视。", idle,
         page.retiring ? L"正在关闭。" : L"监视正在运行，先点“结束并恢复”。"));
     SetActionTip(page, kSlotClose, TipWithReason(L"移除断点、恢复内存保护并脱离进程；停下的线程会恢复运行。", closeReady, L"监视没有运行。"));
     SetActionTip(page, kSlotPause, pauseHint);
@@ -1516,26 +1516,6 @@ void SubmitCapture(Page& page, CaptureControl::ExecutionAction action) {
             Reject(page, page.exportName, L"请输入导出函数名：区分大小写，只能包含英文字母、数字和符号。");
             return;
         }
-        Ui::ConfirmActionRequest confirm;
-        confirm.title = L"设置函数断点";
-        confirm.heading = L"在当前采样的成员上设置函数断点？";
-        confirm.targets = {{L"成员", DataWatchCaptureMemberText(*displayed)}, {L"模块", request.modulePath},
-            {L"位置", request.rva ? L"模块内偏移 " + Ui::FormatAddress(*request.rva) : L"导出函数 " +
-                std::wstring(request.exactExport.begin(), request.exactExport.end())}};
-        confirm.consequence = L"函数被执行时该进程的线程会停下。";
-        confirm.reversibility = L"设置后目标保持停下，需要手动继续；监控结束时断点一并移除。";
-        if (!Ui::ConfirmAction(page.hwnd, confirm)) {
-            SetMessage(page, Ui::ParameterStatusKind::Hint, L"已取消，没有设置断点。");
-            Refresh(page);
-            return;
-        }
-        Refresh(page); // 确认期间成员可能变化，再核对一次。
-        if (!page.captureSelected || !SameCaptureMember(*displayed, *page.captureSelected) || !CaptureReady(page, action) ||
-            !CaptureMatches(displayed->control, page.captureSelected->control, action)) {
-            SetMessage(page, Ui::ParameterStatusKind::Failure, L"确认期间所选成员已变化，没有设置断点；请核对后重试。");
-            Refresh(page);
-            return;
-        }
     }
     const auto resultSource = page.captureShown.resultSource; // 点击时的结果源，不能从下一个采样读取本次结果。
     if (resultSource && page.session.SubmitCaptureExecution(request)) {
@@ -1563,25 +1543,6 @@ void SubmitCapture(Page& page, CaptureControl::ExecutionAction action) {
         SetMessage(page, Ui::ParameterStatusKind::Failure, L"监控会话没有接受请求：成员已不能操作、正在结束，或已有请求正在处理。");
     }
     Refresh(page); // 只显示真实结果，不合成成功状态。
-}
-
-// ConfirmControl 显示控制动作的确认框；返回 true 表示用户确认。
-bool ConfirmControl(Page& page, LightNativeControlAction action) {
-    Ui::ConfirmActionRequest confirm;
-    confirm.targets = {{L"进程", DataWatchProcessText(page.shown.pid, page.shown.creation)}};
-    if (action == LightNativeControlAction::Pause) {
-        confirm.title = L"暂停目标";
-        confirm.heading = L"暂停已接入的目标进程？";
-        confirm.consequence = L"目标进程中已接入的线程会停下，界面可能失去响应。";
-        confirm.reversibility = L"可以用“继续”恢复运行；手动暂停后不能单步。";
-    } else {
-        confirm.title = L"结束并恢复";
-        confirm.heading = L"结束监视并恢复目标？";
-        confirm.consequence = L"移除断点、恢复内存保护并脱离进程，停下的线程会恢复运行。";
-        confirm.reversibility = L"结束后需要重新开始才能继续监视。";
-    }
-    confirm.confirmText = confirm.title;
-    return Ui::ConfirmAction(page.hwnd, confirm);
 }
 
 void SubmitControl(Page& page, LightNativeControlAction action) {
@@ -1630,8 +1591,7 @@ void SubmitControl(Page& page, LightNativeControlAction action) {
     switch (action) {
     case LightNativeControlAction::Pause:
         if (!::IsWindowEnabled(page.pause)) return;
-        if (!ConfirmControl(page, action)) return;
-        accepted = page.session.Pause(armed); // 使用确认前用户看到的会话副本，会话自行核对是否仍有效。
+        accepted = page.session.Pause(armed); // 使用刷新前用户看到的会话副本，会话自行核对是否仍有效。
         break;
     case LightNativeControlAction::DumpMemory:
         ReadStopMemory(page, true);
@@ -1657,7 +1617,6 @@ void SubmitControl(Page& page, LightNativeControlAction action) {
         break;
     case LightNativeControlAction::Detach:
         if (!::IsWindowEnabled(page.close)) return;
-        if (!ConfirmControl(page, action)) return;
         page.session.Close();
         break;
     default: return;
@@ -1668,53 +1627,6 @@ void SubmitControl(Page& page, LightNativeControlAction action) {
         SetMessage(page, Ui::ParameterStatusKind::Failure, L"会话、停下的位置或单步已更新，请查看当前状态后重试。");
     }
     Refresh(page);
-}
-
-// ConfirmStart 开始前确认目标、位置与后果；返回 true 表示用户确认。
-bool ConfirmStart(Page& page, const LightDataWatchRequest& request, LRESULT mode, const Ui::ProcessPickerSelection& process) {
-    Ui::ConfirmActionRequest confirm;
-    const std::wstring saveTarget = request.projectDirectory.empty() ? std::wstring(L"不保存（没有打开项目）") : request.projectDirectory;
-    if (mode == kSuspendedImageLaunch) {
-        confirm.title = L"启动并停在入口";
-        confirm.heading = L"启动 " + LeafName(request.executable) + L" 并停在入口？";
-        confirm.targets = {{L"程序", request.executable}, {L"位置", DataWatchImageSiteText(request)}, {L"保存到", saveTarget}};
-        confirm.consequence = L"程序以挂起方式启动，在入口处停下；入口之前运行的加载器代码不在监视范围内。";
-        confirm.reversibility = L"点“结束并恢复”会脱离程序，程序继续运行。";
-    } else if (CooperativeMode(mode)) {
-        confirm.title = L"启动并监视";
-        confirm.heading = L"启动配合程序 " + LeafName(request.executable) + L"？";
-        confirm.targets = {{L"程序", request.executable}, {L"数据导出", std::wstring(request.exportName.begin(), request.exportName.end())},
-            {L"保存到", saveTarget}};
-        confirm.consequence = L"程序启动后，指定数据被访问时会停下。";
-        confirm.reversibility = L"点“结束并恢复”会脱离程序。";
-    } else {
-        confirm.title = L"附加并监视";
-        const auto identity = Ui::FormatProcessIdentity(process.imageName.empty() ? std::wstring(L"进程") : process.imageName,
-            process.processId, process.creationTime100ns);
-        confirm.heading = L"附加到 " + identity + L"？";
-        confirm.targets = {{L"进程", identity}};
-        if (!process.imagePath.empty()) confirm.targets.push_back({L"路径", process.imagePath});
-        if (ImageMode(mode)) {
-            confirm.targets.push_back({L"模块", request.executable});
-            confirm.targets.push_back({L"位置", DataWatchImageSiteText(request)});
-            confirm.consequence = L"调试器附加到该进程，在函数入口设置硬件断点；函数被执行时线程会停下。";
-        } else {
-            confirm.targets.push_back({mode == kImageWritePages || mode == kPrivatePageExecution ? L"范围起点" : L"地址",
-                Ui::FormatAddress(request.privateAddress)});
-            if (request.privateRangeBytes) {
-                confirm.targets.push_back({L"范围", std::to_wstring(request.privateRangeBytes / 4096) + L" 页"});
-            }
-            confirm.consequence = mode == kPrivateWrite ? L"调试器附加到该进程，地址被写入时线程会停下。" :
-                mode == kPrivatePageExecution ? L"调试器附加到该进程并临时去掉范围的执行权限，范围内代码执行时线程会停下。" :
-                mode == kImageWritePages ? L"调试器附加到该进程并临时去掉映像页的写权限，写入之前线程会停下。" :
-                L"调试器附加到该进程，地址被执行时线程会停下。";
-        }
-        if (!request.condition.empty()) confirm.targets.push_back({L"停下条件", request.condition});
-        confirm.targets.push_back({L"保存到", saveTarget});
-        confirm.reversibility = L"点“结束并恢复”会移除断点、恢复内存保护并脱离进程。";
-    }
-    confirm.confirmText = confirm.title;
-    return Ui::ConfirmAction(page.hwnd, confirm);
 }
 
 void Start(Page& page) {
@@ -1838,17 +1750,6 @@ void Start(Page& page) {
         std::wstring reason = L"停下条件写法有误，请检查（" + std::wstring(diagnostic.begin(), diagnostic.end());
         if (const auto& at = prepared.location) reason += L"，第 " + std::to_wstring(at->offset) + L" 字节";
         Reject(page, page.condition, reason + L"）");
-        return;
-    }
-    if (!ConfirmStart(page, request, siteKind, process)) {
-        SetMessage(page, Ui::ParameterStatusKind::Hint, L"已取消，没有开始监视。");
-        Refresh(page);
-        return;
-    }
-    Refresh(page); // 确认期间可能开始关闭或被其它监控占用，再核对一次。
-    if (page.retiring || page.shown.active || CaptureRoute(page)) {
-        SetMessage(page, Ui::ParameterStatusKind::Failure, L"确认期间状态已变化，没有开始监视；请核对后重试。");
-        Refresh(page);
         return;
     }
     if (!::SetTimer(page.hwnd, kDisplayTimer, kDisplayIntervalMs, nullptr)) {
@@ -1977,16 +1878,7 @@ void AddExecutionRange(Page& page) {
         Reject(page, page.rangeBase, L"这份范围草稿属于之前的监视，请重新选择候选或手动修改后再纳入。");
         return;
     }
-    Ui::ConfirmActionRequest confirm;
-    confirm.title = L"纳入执行范围";
-    confirm.heading = L"把这段内存加入执行监视？";
-    confirm.targets = {{L"进程", DataWatchProcessText(page.shown.pid, page.shown.creation)},
-        {L"起点", Ui::FormatAddress(base)}, {L"范围", std::to_wstring(pages) + L" 页（" + Ui::FormatCount(pages * 4096) + L" 字节）"}};
-    confirm.consequence = L"临时去掉这段内存的执行权限，范围内的代码一执行就会停下；目标保持停下。";
-    confirm.reversibility = L"结束监视时恢复原来的内存保护；纳入失败会自动还原新加的页。";
-    if (!Ui::ConfirmAction(page.hwnd, confirm)) return;
-    Refresh(page);
-    if (page.shown.displayedStop != stop || !page.session.AddPrivateExecutionRange(stop, base, pages * 4096, page.rangeOrigin)) {
+    if (!page.session.AddPrivateExecutionRange(stop, base, pages * 4096, page.rangeOrigin)) {
         SetMessage(page, Ui::ParameterStatusKind::Failure, L"只有执行范围监视完整停下时才能纳入，或有操作正在进行；请核对后重试。");
     } else {
         SetMessage(page, Ui::ParameterStatusKind::Running, L"正在纳入执行范围。");
@@ -2319,7 +2211,7 @@ bool CreateControls(Page& page) {
     AddTip(page, page.followImageExecution, L"把映像页写入断点改为上面地址的执行断点；目标保持停下。");
     AddTip(page, page.rangeBase, L"新范围的起点，十六进制，须按 4 KiB 对齐。");
     AddTip(page, page.rangePages, L"新范围的页数，十进制，每页 4 KiB。");
-    AddTip(page, page.addRange, L"把新范围加入执行监视；开始前会请你确认，目标保持停下。");
+    AddTip(page, page.addRange, L"把新范围加入执行监视，目标保持停下。");
     AddTip(page, page.changeProject, L"到“项目”页新建或打开项目。");
     AddTip(page, page.memoryBase, L"读取起点，十六进制；停下后会自动填入命中地址。");
     AddTip(page, page.memoryBytes, L"读取长度，十进制字节数。");

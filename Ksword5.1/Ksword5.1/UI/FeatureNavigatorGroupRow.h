@@ -36,7 +36,7 @@ namespace ks::ui
         // Kind：行的种类。
         enum class Kind
         {
-            Section, // Section：一级分组行（8 个分组、术语、全部页面），有图标。
+            Section, // Section：一级分组行（7 个分组、术语、全部页面），有图标。
             DockNode // DockNode：“全部页面”树里的 Dock 节点行，无图标，位于子项列。
         };
 

@@ -14,7 +14,7 @@ namespace ks::ui
             {"driver", "KswordARK", "KSword 的内核驱动，深度检查和内核操作都依赖它。", "driver", "self_driver"},
             {"hvm", "HVM", "硬件虚拟化监控，启用后可在 R-1 观察内存和执行。", "hvm", ""},
             {"ddma", "DDMA", "借助磁盘 DMA 读写物理内存的后端。", "memory", "ddma"},
-            {"rxpf", "RXPF", "内核页执行保护的模拟实验，属于实验室功能。", "misc", "misc.rxpf"},
+            {"rxpf", "RXPF", "内核页执行保护的模拟，在杂项页。", "misc", "misc.rxpf"},
             {"cks", "CKS", "自定义内核签名者：让系统信任指定的内核签名证书。", "misc", "misc.cks"},
             {"dse", "DSE", "驱动签名强制。关闭后系统会加载未签名的驱动。", "misc", "misc.dse"},
             {"hvci", "VBS/HVCI", "基于虚拟化的安全与内存完整性，阻止内核运行未签名代码。", "kernel", "misc.vbs"},

@@ -142,6 +142,11 @@ namespace ks::behavior_analysis
         connect(m_projectDirectory, &QLineEdit::editingFinished, this, syncDefinitions); // 输入完成后读取，不逐字读取。
         connect(m_openProject, &QCheckBox::toggled, this, syncDefinitions);
 
+        // 授权勾选：开始与追加成员前都要勾选，授权在提交请求时冻结，不随之后的界面变化重配。
+        m_authorized = new QCheckBox(workspace);
+        language.bindText(m_authorized, {}, QStringLiteral("我明确授权控制列表及本次追加的进程实例"));
+        workspace->parameters()->addWidget(m_authorized);
+
         // 运行选项：开始时固定。
         m_holdPeersOnHit = new QCheckBox(workspace);
         language.bindText(m_holdPeersOnHit, {}, QStringLiteral("命中后暂停其他成员"));
@@ -259,6 +264,7 @@ namespace ks::behavior_analysis
             m_session.reset(); // 后台确认收尾后才发布 retired，旧会话的责任不迁移。
             m_shown = {};
             m_model->Apply({}); // 保留原列表供修改，不自动重新附加。
+            m_authorized->setChecked(false); // 新一轮需要重新勾选授权。
             m_inputError.clear();
             Render();
             Detail();
@@ -275,6 +281,7 @@ namespace ks::behavior_analysis
         connect(m_captureApi, &QPushButton::clicked, this, [this] { CaptureApi(); });
         connect(m_query, &QPushButton::clicked, this, [this] { Submit(ExecutionGroupCommand::Query); });
         connect(m_close, &QPushButton::clicked, this, [this] { CloseGroup(); });
+        connect(m_authorized, &QCheckBox::toggled, this, [this] { Render(); }); // 授权变化只更新按钮资格。
         connect(m_autoSaveExecution, &QCheckBox::toggled, this, [this] { Render(); });
         connect(m_projectDirectory, &QLineEdit::textChanged, this, [this] { Render(); });
         connect(m_members->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { Render(); Detail(); });

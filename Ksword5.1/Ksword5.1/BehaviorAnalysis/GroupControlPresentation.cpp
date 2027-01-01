@@ -1,6 +1,5 @@
 #include "../Framework.h"
 #include "GroupControlPresentation.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/MainWindowNavigation.h"
 #include "../theme.h"
@@ -438,26 +437,6 @@ namespace ks::behavior_analysis
         {
             document.nodes.append(group);
         }
-    }
-
-    bool ConfirmGroupAction(QWidget* parent, const GroupConfirmText& text)
-    {
-        constexpr int kListedTargets = 8; // 正文最多列出的目标数，其余放进详细信息。
-        ks::ui::DestructiveConfirmRequest request; // 共享确认框请求，默认按钮与 Esc 都落在取消。
-        request.windowTitle = text.windowTitle;
-        request.headline = text.headline;
-        request.actionTitle = text.actionTitle;
-        request.riskDescription = text.risk;
-
-        // 目标清单：前 8 个进正文，超出时写明总数，完整清单放进“显示详细信息”。
-        QStringList listed = text.targets.mid(0, kListedTargets); // 正文里列出的目标。
-        if (text.targets.size() > kListedTargets)
-        {
-            listed.append(sourceText(QStringLiteral("……共 %1 个")).arg(text.targets.size()));
-            request.detailedText = text.targets.join(QLatin1Char('\n'));
-        }
-        request.targetDescription = listed.join(QLatin1Char('\n'));
-        return ks::ui::confirmDestructiveAction(parent, request);
     }
 
     void ShowGroupMemberMenu(QWidget* owner, QAbstractItemView* view, const QPoint& position,

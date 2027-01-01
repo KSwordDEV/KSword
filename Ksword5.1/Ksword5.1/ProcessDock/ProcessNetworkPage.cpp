@@ -223,7 +223,7 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
     policyForm->addField(QStringLiteral("主机"), s.host, QStringLiteral("要屏蔽的远程主机，选中报文或连接时自动填入"));
     // globalHost：勾选后主机规则作用于所有程序，而非仅当前进程或映像。
     s.globalHost = translated(new QCheckBox(policyForm), "对所有程序屏蔽该主机");
-    policyForm->addWideField(s.globalHost, QStringLiteral("规则会影响本机所有程序，请谨慎勾选"));
+    policyForm->addWideField(s.globalHost, QStringLiteral("规则会影响本机所有程序"));
     // hostBlock / internetBlock：按当前参数执行屏蔽，均为危险动作。
     s.hostBlock = translated(new QPushButton(policyForm), "屏蔽主机");
     s.internetBlock = translated(new QPushButton(policyForm), "阻止当前程序联网");

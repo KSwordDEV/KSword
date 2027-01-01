@@ -119,22 +119,6 @@ namespace ks::behavior_analysis
         }
     }
 
-    // DescribeRows：确认框目标清单，每行“进程名 (PID) · 启动于 …”。
-    QStringList ExecutionGroupPage::DescribeRows(const std::vector<int>& rows) const
-    {
-        QStringList lines; // 目标清单。
-        for (const int row : rows)
-        {
-            if (row < 0 || row >= static_cast<int>(m_model->sites.size()))
-            {
-                continue;
-            }
-            const auto& site = m_model->sites.at(row);
-            lines.append(ProcessIdentityText(m_model->NameOf(site.pid, site.creationFileTime), site.pid, site.creationFileTime));
-        }
-        return lines;
-    }
-
     // 输入加入/替换方式，完整校验表单再修改列表；已开始的集合不可重新配置。
     void ExecutionGroupPage::AddSite(bool replace)
     {
@@ -213,7 +197,7 @@ namespace ks::behavior_analysis
         Detail();
     }
 
-    // 输入当前表单，确认后把新进程追加到本轮集合；已有成员、停下记录与旧结果不变。
+    // 输入当前表单，把新进程追加到本轮集合；已有成员、停下记录与旧结果不变。
     void ExecutionGroupPage::AppendMember()
     {
         if (!m_session || !m_append->isEnabled())
@@ -227,54 +211,27 @@ namespace ks::behavior_analysis
             return;
         }
         RememberName(site.pid, site.creationFileTime, m_editor->ProcessName(), m_editor->ProcessImagePath());
-
-        // 追加会附加新进程，确认框写明目标与后果；确认即视为授权。
-        GroupConfirmText confirm; // 确认框文字。
-        confirm.windowTitle = sourceText(QStringLiteral("追加到集合"));
-        confirm.headline = sourceText(QStringLiteral("把这个进程追加到正在运行的集合？"));
-        confirm.actionTitle = sourceText(QStringLiteral("附加并追加"));
-        confirm.targets = QStringList{ProcessIdentityText(m_model->NameOf(site.pid, site.creationFileTime), site.pid, site.creationFileTime)};
-        confirm.risk = sourceText(QStringLiteral("KSword 会以调试方式附加该进程并设置断点；命中时进程停下、界面无响应，直到继续。停止集合控制时恢复运行并解除调试。"));
-        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-        const bool confirmed = ConfirmGroupAction(this, confirm);
-        if (!guard || !confirmed || !m_session || !m_append->isEnabled())
-        {
-            return;
-        }
         ExecutionGroupRequest request; // 表单、授权和集合身份按值冻结，不借列表选择补目标。
         request.command = ExecutionGroupCommand::AppendMembers;
         request.sites.push_back(std::move(site));
-        request.authorized = true; // 用户已在确认框中允许控制。
+        request.authorized = m_authorized->isChecked(); // 点击时冻结授权勾选。
         request.collectionId = m_shown.result.collectionId;
         m_inputError = m_session->Submit(std::move(request)) ? QString() :
             sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
         Poll(); // 只显示已公布状态，不在界面线程附加。
     }
 
-    // 用户确认后开始：冻结列表、授权与共同采样；全部会话在同一后台线程创建。
+    // 用户点击开始：冻结列表、授权与共同采样；全部会话在同一后台线程创建。
     void ExecutionGroupPage::Start()
     {
         if (!m_start->isEnabled())
         {
             return;
         }
-        GroupConfirmText confirm; // 确认框文字。
-        const auto rows = Selected(true); // 全部成员。
-        confirm.windowTitle = sourceText(QStringLiteral("开始监控"));
-        confirm.headline = sourceText(QStringLiteral("附加这 %1 个进程并设置断点？")).arg(rows.size());
-        confirm.actionTitle = sourceText(QStringLiteral("附加并开始"));
-        confirm.targets = DescribeRows(rows);
-        confirm.risk = sourceText(QStringLiteral("KSword 会以调试方式附加这些进程并在指定位置设置断点；命中时进程停下、界面无响应，直到继续。停止集合控制时恢复运行并解除调试。"));
-        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-        const bool confirmed = ConfirmGroupAction(this, confirm);
-        if (!guard || !confirmed || m_session)
-        {
-            return;
-        }
         ExecutionGroupRequest request; // 不读取之后的参数框或选择变化。
         request.command = ExecutionGroupCommand::Start;
         request.sites = m_model->sites;
-        request.authorized = true; // 用户已在确认框中允许控制。
+        request.authorized = m_authorized->isChecked(); // 开始时冻结授权勾选。
         request.sampleId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         request.projectDirectory = m_projectDirectory->text().toStdWString(); // 开始时冻结，交后台持唯一写租约。
         request.openExistingProject = m_openProject->isChecked();
@@ -288,7 +245,7 @@ namespace ks::behavior_analysis
         Poll();
     }
 
-    // 输入已解析范围，确认后把唯一选中成员的当前停下记录交后台；失败保留范围与列表。
+    // 输入已解析范围，把唯一选中成员的当前停下记录交后台；失败保留范围与列表。
     void ExecutionGroupPage::AddRange(std::uint64_t address, std::uint64_t bytes)
     {
         if (!m_session || m_shown.busy || m_shown.closing || m_shown.retired)
@@ -300,28 +257,14 @@ namespace ks::behavior_analysis
         {
             return;
         }
-        const auto site = m_model->sites.at(selected.front()); // PID 和启动时间共同确定成员（值副本，确认期间不失效）。
-        GroupConfirmText confirm; // 确认框文字。
-        confirm.windowTitle = sourceText(QStringLiteral("追加执行范围"));
-        confirm.headline = sourceText(QStringLiteral("把 0x%1 起 %2 字节加入执行监控？")).arg(address, 0, 16).arg(bytes);
-        confirm.actionTitle = sourceText(QStringLiteral("加入范围"));
-        confirm.targets = DescribeRows(selected);
-        confirm.risk = sourceText(QStringLiteral("这些页会被临时设为不可执行，目标执行到这里时停下；停止集合控制时恢复。追加本身不会继续目标。"));
-        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-        const bool confirmed = ConfirmGroupAction(this, confirm);
-        if (!guard || !confirmed || !m_session || m_shown.busy || m_shown.closing || m_shown.retired)
-        {
-            return;
-        }
-        // 确认后按最新结果定位成员，复制当前停下记录。
+        const auto& site = m_model->sites.at(selected.front()); // PID 和启动时间共同确定成员。
+        // 按当前显示的结果定位成员，复制当前停下记录。
         const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item)
         {
             return SameInstance(item, site);
         });
         if (member == m_shown.result.members.end() || !native::OwnedExecutionGroup::CanAddRangeMember(*member))
         {
-            m_inputError = sourceText(QStringLiteral("确认期间成员不再处于可追加范围的停下状态，没有执行。"));
-            Render();
             return;
         }
         ExecutionGroupRequest request; // 独立的追加范围动作，不提交继续。
@@ -411,7 +354,7 @@ namespace ks::behavior_analysis
         Poll();
     }
 
-    // 输入动作和范围；暂停/继续先确认，确认后按最新结果复制完整控制快照，不重造停下记录。
+    // 输入动作和范围；按当前显示的结果复制完整控制快照，不重造停下记录。
     void ExecutionGroupPage::Submit(ExecutionGroupCommand command, bool all, native::NativeStepMode mode)
     {
         if (!m_session || m_shown.busy || m_shown.closing || m_shown.retired)
@@ -428,35 +371,6 @@ namespace ks::behavior_analysis
                 command == ExecutionGroupCommand::SaveExecution) && selected.size() != 1)))
         {
             return;
-        }
-
-        // 暂停与继续：确认框写明目标和后果；单步、取消单步、保存和刷新不弹确认。
-        const bool confirmable = command == ExecutionGroupCommand::Pause || command == ExecutionGroupCommand::Continue;
-        if (confirmable)
-        {
-            GroupConfirmText confirm; // 确认框文字。
-            const auto count = static_cast<qulonglong>(selected.size()); // 目标数量。
-            confirm.targets = DescribeRows(selected);
-            if (command == ExecutionGroupCommand::Pause)
-            {
-                confirm.windowTitle = sourceText(QStringLiteral("暂停进程"));
-                confirm.headline = sourceText(QStringLiteral("暂停 %1 个成员？")).arg(count);
-                confirm.actionTitle = sourceText(QStringLiteral("暂停进程"));
-                confirm.risk = sourceText(QStringLiteral("正在运行的成员会停下，界面无响应，直到继续；已停下的成员保持原状。"));
-            }
-            else
-            {
-                confirm.windowTitle = sourceText(QStringLiteral("继续运行"));
-                confirm.headline = sourceText(QStringLiteral("继续 %1 个成员？")).arg(count);
-                confirm.actionTitle = sourceText(QStringLiteral("继续运行"));
-                confirm.risk = sourceText(QStringLiteral("已停下的成员从停下的位置接着运行，停下时的现场会改变，不能撤销；仍在运行的成员跳过。"));
-            }
-            const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-            const bool confirmed = ConfirmGroupAction(this, confirm);
-            if (!guard || !confirmed || !m_session || m_shown.busy || m_shown.closing || m_shown.retired)
-            {
-                return;
-            }
         }
 
         // 逐成员核对资格并复制完整控制快照；任一不符时整批不提交。
@@ -495,11 +409,6 @@ namespace ks::behavior_analysis
             }
             if (!eligible)
             {
-                if (confirmable)
-                {
-                    m_inputError = sourceText(QStringLiteral("确认期间有成员状态变化，没有执行。刷新状态后重新操作。"));
-                    Render();
-                }
                 return; // 已复制的临时数组不产生副作用。
             }
             if (command == ExecutionGroupCommand::Pause || command == ExecutionGroupCommand::Continue ||
@@ -517,22 +426,10 @@ namespace ks::behavior_analysis
         Poll();
     }
 
-    // 关闭集合会恢复运行并解除调试，确认后请求后台收尾；操作进行中也允许请求关闭。
+    // 关闭集合会恢复运行并解除调试，请求后台收尾；操作进行中也允许请求关闭。
     void ExecutionGroupPage::CloseGroup()
     {
         if (!m_session || !m_close->isEnabled())
-        {
-            return;
-        }
-        GroupConfirmText confirm; // 确认框文字。
-        confirm.windowTitle = sourceText(QStringLiteral("停止集合控制"));
-        confirm.headline = sourceText(QStringLiteral("停止控制这个执行组？"));
-        confirm.actionTitle = sourceText(QStringLiteral("停止集合控制"));
-        confirm.targets = DescribeRows(Selected(true));
-        confirm.risk = sourceText(QStringLiteral("断点会被移除，停下的进程恢复运行并解除调试；进行中的 API 采集会被取消。停止后不能再操作这些进程。"));
-        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-        const bool confirmed = ConfirmGroupAction(this, confirm);
-        if (!guard || !confirmed || !m_session)
         {
             return;
         }

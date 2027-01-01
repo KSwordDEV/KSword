@@ -32,67 +32,6 @@ namespace ks::behavior_analysis
             }
             return QString();
         }
-
-        // TargetText：确认框里的目标清单，进程身份与路径各占一行。
-        QString TargetText(const QString& process, const QString& path)
-        {
-            QStringList lines; // 目标清单的各行。
-            if (!process.isEmpty())
-            {
-                lines.push_back(process);
-            }
-            if (!path.isEmpty())
-            {
-                lines.push_back(path);
-            }
-            return lines.join(QLatin1Char('\n'));
-        }
-    }
-
-    // 按监视方式选择动作名与后果说明；附加类方式写明命中时线程会暂停。
-    bool ConfirmWatchStart(QWidget* parent, int siteKind, const QString& program,
-        const QString& process, const QString& processPath)
-    {
-        if (siteKind == 8)
-        {
-            return ks::ui::confirmDestructiveAction(parent, QStringLiteral("behavior-analysis-start-at-entry"),
-                sourceText(QStringLiteral("启动并停在入口")), program,
-                sourceText(QStringLiteral("会以调试方式启动这个程序，并在入口处暂停，直到你继续运行或结束监控。程序启动后的操作无法撤销。")));
-        }
-        if (siteKind >= 0 && siteKind <= 2)
-        {
-            return ks::ui::confirmDestructiveAction(parent, QStringLiteral("behavior-analysis-start-cooperative"),
-                sourceText(QStringLiteral("启动测试程序")), program,
-                sourceText(QStringLiteral("会以调试方式启动这个测试程序，并在命中时暂停它的线程。程序启动后的操作无法撤销。")));
-        }
-        QString risk = sourceText(QStringLiteral("会以调试器身份附加到该进程；命中时进程的线程会暂停。结束监控后调试器脱离，进程继续运行。")); // 后果说明。
-        if (siteKind == 5)
-        {
-            risk += QLatin1Char('\n') + sourceText(QStringLiteral("还会临时撤销所选页的执行权限，结束监控时恢复；收尾失败时这些页可能保持不可执行。"));
-        }
-        else if (siteKind == 9)
-        {
-            risk += QLatin1Char('\n') + sourceText(QStringLiteral("还会临时修改所选映像页的写保护，结束监控时恢复。"));
-        }
-        const auto target = siteKind == 6 || siteKind == 7
-            ? TargetText(process, processPath) + QLatin1Char('\n') + sourceText(QStringLiteral("模块：%1")).arg(program)
-            : TargetText(process, processPath); // 目标清单。
-        return ks::ui::confirmDestructiveAction(parent, QStringLiteral("behavior-analysis-attach-debugger"),
-            sourceText(QStringLiteral("附加调试")), target, risk);
-    }
-
-    bool ConfirmWatchPause(QWidget* parent, const QString& process)
-    {
-        return ks::ui::confirmDestructiveAction(parent, QStringLiteral("behavior-analysis-pause-target"),
-            sourceText(QStringLiteral("暂停进程")), process,
-            sourceText(QStringLiteral("目标进程的全部线程会暂停，直到你继续运行或结束监控。")));
-    }
-
-    bool ConfirmWatchClose(QWidget* parent, const QString& process)
-    {
-        return ks::ui::confirmDestructiveAction(parent, QStringLiteral("behavior-analysis-detach-debugger"),
-            sourceText(QStringLiteral("结束并恢复")), process,
-            sourceText(QStringLiteral("会撤销断点、恢复改过的页保护并脱离调试，目标进程继续运行。已记录的结果保留在页面上。")));
     }
 
     bool ConfirmWatchRebind(QWidget* parent, const QString& process, bool image)

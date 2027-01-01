@@ -3,8 +3,8 @@
 // ============================================================
 // FeatureNavigatorEntryButton.cpp
 // 作用：功能目录二级行（精选条目、全部页面的页面行、术语行）的实现。
-// 绘制顺序：整行乘 paintOpacity → 共享详情导航主题画底面 → 名称（当前页 DemiBold）→ 右对齐标签
-//          （只画高危与允许的实验）→ 条目说明行或术语释义。颜色在绘制时按真实状态求值。
+// 绘制顺序：整行乘 paintOpacity → 共享详情导航主题画底面 → 名称（当前页 DemiBold）
+//          → 条目说明行或术语释义。颜色在绘制时按真实状态求值。
 // ============================================================
 
 #include "DetailNavigationGroups.h"
@@ -34,22 +34,6 @@ namespace ks::ui
         constexpr int kTermVerticalPadding = 5;
         // kOpacityStep：透明度变化小于 1/255 时肉眼不可见，不重绘。
         constexpr qreal kOpacityStep = 1.0 / 255.0;
-
-        // tagBaseColor 作用：标签语义对应的主题语义色（绘制时求值，跟随主题）。
-        // 入参 kind：标签语义；返回：高危为错误色，实验为警告色，其余为信息色（实际不绘制）。
-        QColor tagBaseColor(const FeatureNavigatorEntryButton::TagKind kind)
-        {
-            switch (kind)
-            {
-            case FeatureNavigatorEntryButton::TagKind::HighRisk:
-                return KswordTheme::ErrorColor();
-            case FeatureNavigatorEntryButton::TagKind::Experimental:
-                return KswordTheme::WarningColor();
-            case FeatureNavigatorEntryButton::TagKind::NeedsDriver:
-            default:
-                return KswordTheme::InfoColor();
-            }
-        }
 
         // wrapFlags 作用：术语释义的换行与对齐方式，测量与绘制共用。
         int wrapFlags()
@@ -99,22 +83,16 @@ namespace ks::ui
         return m_kind;
     }
 
-    void FeatureNavigatorEntryButton::setEntryText(const QString& title, const QVector<Tag>& tags, const QString& summary)
+    void FeatureNavigatorEntryButton::setEntryText(const QString& title, const QString& summary)
     {
         // ---- 内容没变时直接返回，避免语言刷新时整栏重绘 ----
-        bool tagsSame = tags.size() == m_tags.size();   // tagsSame：标签是否逐条相同。
-        for (int index = 0; tagsSame && index < tags.size(); ++index)
-        {
-            tagsSame = tags[index].text == m_tags[index].text && tags[index].kind == m_tags[index].kind;
-        }
-        if (title == m_title && summary == m_summary && tagsSame)
+        if (title == m_title && summary == m_summary)
         {
             return;
         }
 
         // ---- 记录新内容；名称作为无障碍名，说明作为无障碍描述 ----
         m_title = title;
-        m_tags = tags;
         m_summary = summary;
         setText(title);
         setAccessibleName(title);
@@ -169,22 +147,6 @@ namespace ks::ui
     bool FeatureNavigatorEntryButton::isSummaryLineVisible() const
     {
         return m_summaryLineVisible;
-    }
-
-    void FeatureNavigatorEntryButton::setExperimentalTagDrawn(const bool drawn)
-    {
-        // “实验室”分组内的条目不画“实验”，分组名本身已说明实验性质。
-        if (drawn == m_experimentalTagDrawn)
-        {
-            return;
-        }
-        m_experimentalTagDrawn = drawn;
-        update();
-    }
-
-    bool FeatureNavigatorEntryButton::isExperimentalTagDrawn() const
-    {
-        return m_experimentalTagDrawn;
     }
 
     int FeatureNavigatorEntryButton::rowHeight(const int width) const
@@ -323,60 +285,12 @@ namespace ks::ui
             : titleMetrics.height();                          // blockHeight：文字块总高。
         const int top = (height() - blockHeight) / 2;         // top：名称行顶。
 
-        // ---- 标签宽度：只算需要绘制的标签（高危、允许的实验），用“ · ”连接 ----
-        const QVector<Tag> tags = drawnTags();
-        const QString separator = QStringLiteral(" · ");                        // separator：标签分隔符。
-        const int gap = bodyMetrics.horizontalAdvance(QStringLiteral("  "));     // gap：名称与标签之间的间隔。
-        int tagsWidth = 0;                                                      // tagsWidth：标签总宽。
-        for (int index = 0; index < tags.size(); ++index)
-        {
-            tagsWidth += bodyMetrics.horizontalAdvance(tags[index].text);
-            if (index > 0)
-            {
-                tagsWidth += bodyMetrics.horizontalAdvance(separator);
-            }
-        }
-
-        // ---- 名称：至少保留一半宽度，其余让给右侧标签 ----
-        const int reserved = tagsWidth > 0 ? tagsWidth + gap : 0;
-        const int titleAvailable = std::max(0, std::max(textWidth / 2, textWidth - reserved));
-        const QString elidedTitle = titleMetrics.elidedText(m_title, Qt::ElideRight, titleAvailable);
+        // ---- 名称：占满文字区，放不下时省略 ----
+        const QString elidedTitle = titleMetrics.elidedText(m_title, Qt::ElideRight, textWidth);   // elidedTitle：省略后的名称。
         painter.setFont(titleFont);
         painter.setPen(titleColor);
-        painter.drawText(QRect(textLeft, top, titleAvailable, titleMetrics.height()),
+        painter.drawText(QRect(textLeft, top, textWidth, titleMetrics.height()),
             Qt::AlignLeft | Qt::AlignVCenter, elidedTitle);
-
-        // ---- 标签：右缘距行右缘 10，放不下时紧跟名称并被裁剪 ----
-        if (!tags.isEmpty())
-        {
-            const int titleEnd = textLeft + std::min(titleMetrics.horizontalAdvance(elidedTitle), titleAvailable) + gap;
-            int x = std::max(titleEnd, width() - navmetrics::kTagRightInset - tagsWidth);   // x：下一枚标签的起点。
-            painter.save();
-            painter.setFont(font());
-            painter.setClipRect(QRect(textLeft, top, std::max(0, width() - navmetrics::kTagRightInset - textLeft),
-                titleMetrics.height()));
-            for (int index = 0; index < tags.size(); ++index)
-            {
-                if (index > 0)
-                {
-                    // 分隔点用次级文字色，标签本身用语义色。
-                    const int separatorWidth = bodyMetrics.horizontalAdvance(separator);
-                    painter.setPen(secondaryColor);
-                    painter.drawText(QRect(x, top, separatorWidth, titleMetrics.height()),
-                        Qt::AlignLeft | Qt::AlignVCenter, separator);
-                    x += separatorWidth;
-                }
-                const QColor tagColor = disabled
-                    ? colors.foreground
-                    : KswordTheme::EnsureTextContrast(tagBaseColor(tags[index].kind), colors.background, 4.5);
-                const int tagWidth = bodyMetrics.horizontalAdvance(tags[index].text);
-                painter.setPen(tagColor);
-                painter.drawText(QRect(x, top, tagWidth, titleMetrics.height()),
-                    Qt::AlignLeft | Qt::AlignVCenter, tags[index].text);
-                x += tagWidth;
-            }
-            painter.restore();
-        }
 
         // ---- 筛选时的说明行：一行省略，次级色，说明为什么命中 ----
         if (summaryLine)
@@ -422,25 +336,7 @@ namespace ks::ui
 
     int FeatureNavigatorEntryButton::textRightInset() const
     {
-        // 术语释义换行右缘距行右缘 8；条目与页面行文字区右缘距行右缘 10（与标签右缘一致）。
+        // 术语释义换行右缘距行右缘 8；条目与页面行文字区右缘距行右缘 10。
         return m_kind == Kind::Term ? navmetrics::kTermTextRightInset : navmetrics::kTagRightInset;
-    }
-
-    QVector<FeatureNavigatorEntryButton::Tag> FeatureNavigatorEntryButton::drawnTags() const
-    {
-        // 只画高危与允许的实验；“需驱动”只进悬停提示与筛选文本，逐行显示是噪音。
-        QVector<Tag> drawn;
-        if (m_kind != Kind::Entry)
-        {
-            return drawn;
-        }
-        for (const Tag& tag : m_tags)
-        {
-            if (tag.kind == TagKind::HighRisk || (tag.kind == TagKind::Experimental && m_experimentalTagDrawn))
-            {
-                drawn.append(tag);
-            }
-        }
-        return drawn;
     }
 }

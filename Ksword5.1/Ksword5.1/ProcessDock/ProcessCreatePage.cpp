@@ -81,11 +81,12 @@ ProcessCreatePage::ProcessCreatePage(QWidget* const parent)
     m_tokenSourceSection = tokenSourceSection;
     QGroupBox* windowSection = buildWindowSection();
 
-    // 3) 低频分区默认折叠：令牌特权、高级启动信息、安全属性与输出结构初值。
+    // 3) 低频分区默认折叠：令牌特权、安全属性与输出结构初值；
+    //    高级启动信息（STARTUPINFOW 结构大小、保留字段与标准句柄）保留折叠入口但默认展开，字段常显。
     m_tokenPrivilegeGroup = buildTokenPrivilegeSection();
     m_tokenPrivilegeSection = ks::ui::FoldParameterSection(m_tokenPrivilegeGroup);
     QGroupBox* advancedStartupGroup = buildAdvancedStartupSection();
-    m_advancedStartupSection = ks::ui::FoldParameterSection(advancedStartupGroup);
+    m_advancedStartupSection = ks::ui::FoldParameterSection(advancedStartupGroup, true);
     ks::ui::SetFoldParameterSectionSummary(advancedStartupGroup, QStringLiteral("通常保持默认"));
     m_securityGroup = buildSecuritySection();
     QWidget* securitySection = ks::ui::FoldParameterSection(m_securityGroup);

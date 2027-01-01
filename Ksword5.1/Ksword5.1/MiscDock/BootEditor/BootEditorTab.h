@@ -132,10 +132,6 @@ private:
     // ===================== 工具函数 =====================
     int currentEntryIndex() const;
     const BcdEntry* currentEntry() const;
-    // entryDisplayText：
-    // - 作用：生成确认框里的条目名称，格式为“描述 (标识符)”，没有描述时只给标识符；
-    // - 入参 entry：要显示的引导条目；返回：显示文字。
-    QString entryDisplayText(const BcdEntry& entry) const;
     bool entryMatchesFilter(const BcdEntry& entry) const;
     QString readElementValue(const BcdEntry& entry, const QStringList& candidateKeyList) const;
     bool readElementBool(

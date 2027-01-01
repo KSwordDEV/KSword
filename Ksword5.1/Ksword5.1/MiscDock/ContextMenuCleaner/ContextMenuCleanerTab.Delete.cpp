@@ -3,7 +3,6 @@
 #include "ContextMenuCleanerTab.Internal.h"
 #include "../../Framework/PrivilegeElevationPrompt.h"
 #include "../../Internationalization/LanguageManager.h"
-#include "../../UI/FlatButtonTheme.h"
 
 #include <QAbstractButton>
 #include <QDir>
@@ -20,7 +19,7 @@
 // 1) 承载七类 Shell 关联共用的“删除选中”流程；
 // 2) 删除前先整份导出备份文件（与测量耗时前的自动备份调用同一个导出函数），
 //    并把本次要删的目标作为额外范围写进同一份备份；
-// 3) 备份文件导出失败时先说明原因，再由用户选择“不备份仍然删除”或取消（默认取消）；
+// 3) 备份文件导出失败时照常删除，完成提示里写明备份没有成功及原因；
 // 4) URL 绑定页在此基础上始终保留“恢复上次删除”所需的注册表内备份，这份备份失败仍不删除；
 // 5) 确认框与完成提示写明备份文件位置和还原方法。
 // ============================================================
@@ -36,7 +35,7 @@ namespace
     // - 作用：把条目记录的真实注册表根键换成备份文件使用的根键名；
     // - 调用：deleteSelectedEntries 收集删除目标时逐条调用；
     // - 传入 rootKey：条目的 HKEY 根键；
-    // - 返回：HKCU / HKLM；其它根键返回空串，导出时会被当作不支持的备份范围拒绝，随后询问用户是否不备份仍然删除。
+    // - 返回：HKCU / HKLM；其它根键返回空串，导出时会被当作不支持的备份范围拒绝，随后不备份照常删除。
     QString backupRootName(const HKEY rootKey)
     {
         if (rootKey == HKEY_CURRENT_USER)
@@ -77,26 +76,9 @@ namespace
         return receiptText;
     }
 
-    // withoutBackupReceiptText：
-    // - 作用：用户选择“不备份仍然删除”后，在完成提示里说明这次没有备份文件；
-    // - 调用：删除事务以“跳过备份文件”方式收尾时调用；
-    // - 传入 includeUrlRestoreHint：URL 绑定页为 true，补充“恢复上次删除”仍然可用；
-    // - 返回：一到两行说明文本。
-    QString withoutBackupReceiptText(const bool includeUrlRestoreHint)
-    {
-        // receiptText：返回值，先写没有备份文件，URL 绑定页再写仍可用的还原入口。
-        QString receiptText = ks::i18n::sourceText(QStringLiteral("这次删除没有备份文件，无法用“恢复备份”还原。"));
-        if (includeUrlRestoreHint)
-        {
-            receiptText += QLatin1Char('\n');
-            receiptText += ks::i18n::sourceText(QStringLiteral("URL 绑定仍可用“恢复上次删除”还原。"));
-        }
-        return receiptText;
-    }
-
     // backupFailureReasonText：
     // - 作用：把导出函数返回的失败文本整理成界面说明，错误码放在末尾括号里；
-    // - 调用：备份失败询问框生成“原因”一行时调用；
+    // - 调用：备份没有成功时，完成提示生成“原因”一行时调用；
     // - 传入 backupError：导出函数写回的失败文本，常见形如
     //   “Registry snapshot read failed: HKLM\Software\Classes\xxx (5)”（阶段 + 根键\路径 + Win32 错误码）；
     // - 返回：识别出的注册表读取失败改写为中文说明；其它失败（如备份文件写不进去）原样返回。
@@ -136,50 +118,25 @@ namespace
         return ks::i18n::sourceText(QStringLiteral("注册表项 %1 无法备份（错误 %2）")).arg(locationText, codeText);
     }
 
-    // confirmDeleteWithoutBackup：
-    // - 作用：备份文件导出失败后弹出共享确认框，先写原因，再让用户选“不备份仍然删除”或“取消”；
-    // - 调用：删除事务收尾时发现备份文件没导出、且调用方已预留页面操作位后调用；
-    // - 传入 parent：确认框父窗口（页面）；urlBinding：是否 URL 绑定页（该页仍有“恢复上次删除”）；
-    //   backupError：导出函数写回的失败文本；
-    // - 返回：用户点了“不备份仍然删除”返回 true；取消、关闭、按 Esc 或父窗口在模态期间销毁都返回 false。
-    bool confirmDeleteWithoutBackup(QWidget* parent, const bool urlBinding, const QString& backupError)
+    // withoutBackupReceiptText：
+    // - 作用：备份文件没有导出、照常删除后，在完成提示里写明备份没有成功及原因；
+    // - 调用：删除事务以“跳过备份文件”方式收尾时调用；
+    // - 传入 backupError：第一次导出时写回的失败文本；
+    //   includeUrlRestoreHint：URL 绑定页为 true，补充“恢复上次删除”仍然可用；
+    // - 返回：两到三行说明文本。
+    QString withoutBackupReceiptText(const QString& backupError, const bool includeUrlRestoreHint)
     {
-        // promptLines：正文三段——发生了什么、原因（错误码在末尾）、两个选择各自的后果。
-        QStringList promptLines;
-        promptLines.push_back(ks::i18n::sourceText(QStringLiteral("删除前的自动备份没有完成，注册表还没有改动。")));
-        promptLines.push_back(ks::i18n::sourceText(QStringLiteral("原因：%1")).arg(backupFailureReasonText(backupError)));
-        promptLines.push_back(urlBinding
-            ? ks::i18n::sourceText(QStringLiteral("可以不备份文件仍然删除，之后无法用“恢复备份”还原，URL 绑定仍会先建“恢复上次删除”的备份；也可以取消，处理好原因后重试。"))
-            : ks::i18n::sourceText(QStringLiteral("可以不备份仍然删除，但删除后无法恢复；也可以取消，处理好原因后重试。")));
-
-        // promptBox：询问框；堆上创建并用 QPointer 观察，父窗口在模态期间销毁时不会悬空。
-        QPointer<QMessageBox> promptBox = new QMessageBox(parent);
-        promptBox->setIcon(QMessageBox::Warning);
-        promptBox->setWindowTitle(ks::i18n::sourceText(QStringLiteral("删除前备份失败")));
-        promptBox->setText(promptLines.join(QStringLiteral("\n\n")));
-        // deleteAnywayButton：唯一会继续删除的按钮，危险语义，释义写明删除后的还原能力。
-        QPushButton* deleteAnywayButton = promptBox->addButton(
-            ks::i18n::sourceText(QStringLiteral("不备份仍然删除")),
-            QMessageBox::DestructiveRole);
-        deleteAnywayButton->setToolTip(urlBinding
-            ? ks::i18n::sourceText(QStringLiteral("不备份文件直接删除选中项，之后只能用“恢复上次删除”还原"))
-            : ks::i18n::sourceText(QStringLiteral("不做备份直接删除选中项，删除后无法恢复")));
-        ks::ui::ApplyFlatButtonTheme(deleteAnywayButton, ks::ui::FlatButtonTone::Danger, ks::ui::FlatButtonAppearance::Solid);
-        // cancelButton：默认按钮兼 Esc 按钮，误按回车不会删除。
-        QPushButton* cancelButton = promptBox->addButton(QMessageBox::Cancel);
-        cancelButton->setToolTip(ks::i18n::sourceText(QStringLiteral("取消删除，注册表保持不变")));
-        promptBox->setDefaultButton(cancelButton);
-        promptBox->setEscapeButton(cancelButton);
-        promptBox->exec();
-        if (promptBox.isNull())
+        // receiptText：返回值，依次为备份没有成功、失败原因（错误码在末尾）、URL 绑定页仍可用的还原入口。
+        QString receiptText = ks::i18n::sourceText(QStringLiteral(
+            "删除前的自动备份没有成功，这次删除没有备份文件，无法用“恢复备份”还原。"));
+        receiptText += QLatin1Char('\n');
+        receiptText += ks::i18n::sourceText(QStringLiteral("原因：%1")).arg(backupFailureReasonText(backupError));
+        if (includeUrlRestoreHint)
         {
-            return false;
+            receiptText += QLatin1Char('\n');
+            receiptText += ks::i18n::sourceText(QStringLiteral("URL 绑定仍可用“恢复上次删除”还原。"));
         }
-
-        // deleteAnyway：用户是否明确选择了不备份仍然删除。
-        const bool deleteAnyway = promptBox->clickedButton() == deleteAnywayButton;
-        promptBox->deleteLater();
-        return deleteAnyway;
+        return receiptText;
     }
 }
 
@@ -212,7 +169,7 @@ void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
     QVector<ContextMenuEntry> targets;
     // backupScopes：本次目标在备份文件里的范围，作为额外范围交给整份导出，保证目标一定写进备份。
     QVector<shell_transaction::Key> backupScopes;
-    // machineScopeTargetCount：目标里位于 HKLM 的数量，大于 0 时确认框追加影响所有用户的警告。
+    // machineScopeTargetCount：目标里位于 HKLM 的数量；URL 绑定页大于 0 时确认框追加影响所有用户的提醒。
     int machineScopeTargetCount = 0;
     for (const int entryIndex : selectedIndexes)
     {
@@ -250,7 +207,7 @@ void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
         return;
     }
 
-    // 确认框正文：按“删什么 → 先备份 → 怎么还原 → 何时生效 → HKLM 风险 → 目标清单”排列。
+    // 确认框正文：按“删什么 → 先备份 → 怎么还原 → 何时生效 →（URL 绑定页）HKLM 提醒 → 目标清单”排列。
     // 每段单独取译文再拼接，拼好的整段不再经过整体翻译。
     // confirmationLines：正文前四段，各占一行。
     QStringList confirmationLines;
@@ -258,15 +215,15 @@ void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
         ? ks::i18n::sourceText(QStringLiteral("将删除 %1 个 URL 绑定注册表子树。")).arg(targetPaths.size())
         : ks::i18n::sourceText(QStringLiteral("将删除 %1 个注册表子树或值。")).arg(targetPaths.size()));
     confirmationLines.push_back(ks::i18n::sourceText(QStringLiteral(
-        "删除前会先把七类 Shell 关联整份备份成文件，存放在程序所在目录的 ContextMenuBackups 文件夹（该目录不能写入时改存到本机应用数据目录）；备份没有完成时会先询问，不会直接删除。")));
+        "删除前会先把七类 Shell 关联整份备份成文件，存放在程序所在目录的 ContextMenuBackups 文件夹（该目录不能写入时改存到本机应用数据目录）；备份没有完成时照常删除，并在结果里说明。")));
     confirmationLines.push_back(area == MenuArea::UrlBinding
         ? ks::i18n::sourceText(QStringLiteral("删除后可点页面上方的“恢复备份”选择这份文件还原，URL 绑定也可以用“恢复上次删除”直接还原。"))
         : ks::i18n::sourceText(QStringLiteral("删除后可点页面上方的“恢复备份”选择这份文件还原。")));
     confirmationLines.push_back(ks::i18n::sourceText(QStringLiteral("更改通常要重启 Explorer 或相关程序才会完全生效。")));
 
-    // confirmationText：完整正文；HKLM 警告自带开头的空行，目标清单最多列 8 条。
+    // confirmationText：完整正文；URL 绑定页的 HKLM 提醒沿用原有文字，自带开头的空行；目标清单最多列 8 条。
     QString confirmationText = confirmationLines.join(QLatin1Char('\n'));
-    if (machineScopeTargetCount > 0)
+    if (area == MenuArea::UrlBinding && machineScopeTargetCount > 0)
     {
         confirmationText += ks::i18n::sourceText(QStringLiteral("\n\n高风险警告：其中 %1 项位于 HKLM，修改会影响所有用户，错误删除可能使协议、应用入口或系统功能失效。KSword 不限制此操作，但只应在确认目标属于第三方软件时继续；恢复 HKLM 备份需要管理员权限。"))
             .arg(machineScopeTargetCount);
@@ -318,17 +275,18 @@ void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
         return;
     }
 
-    // 第一次提交：先导出备份文件再删除；导出失败时由收尾回调询问是否不备份仍然删除。
-    runDeleteTransaction(area, targets, backupScopes, false);
+    // 第一次提交：先导出备份文件再删除；导出失败时由收尾回调不备份照常删除。
+    runDeleteTransaction(area, targets, backupScopes, false, QString());
 }
 
 void ContextMenuCleanerTab::runDeleteTransaction(
     const MenuArea area,
     const QVector<ContextMenuEntry>& targets,
     const QVector<shell_transaction::Key>& backupScopes,
-    const bool skipFileBackup)
+    const bool skipFileBackup,
+    const QString& fileBackupError)
 {
-    // 后台事务：先导出备份文件（用户已选择不备份时跳过），URL 绑定页再建“恢复上次删除”备份，最后逐条删除。
+    // 后台事务：先导出备份文件（第一次导出失败后的重新提交跳过这一步），URL 绑定页再建“恢复上次删除”备份，最后逐条删除。
     // stageText：页面进度行的阶段文字，跳过备份文件时只写“删除”。
     const QString stageText = skipFileBackup
         ? QStringLiteral("正在删除注册表项目")
@@ -350,7 +308,7 @@ void ContextMenuCleanerTab::runDeleteTransaction(
             return result;
         }
 
-        // 第三步：备份已完成（或用户已选择不备份文件），逐条删除并记录每条的结果。
+        // 第三步：备份已完成（或备份文件没有导出、本次跳过），逐条删除并记录每条的结果。
         result.stage = ShellTransactionStage::Completed;
         for (const ContextMenuEntry& entry : targets)
         {
@@ -393,33 +351,23 @@ void ContextMenuCleanerTab::runDeleteTransaction(
         }
         result.ok = result.failures.isEmpty();
         return result;
-    }, [this, area, targets, backupScopes, skipFileBackup](const ShellTransactionResult& result) {
-        // pageAlive：询问框和提权提示都是模态的，期间页面可能被关闭，之后的访问先检查它。
+    }, [this, area, targets, backupScopes, skipFileBackup, fileBackupError](const ShellTransactionResult& result) {
+        // pageAlive：提权提示是模态的，期间页面可能被关闭，之后的访问先检查它。
         const QPointer<ContextMenuCleanerTab> pageAlive(this);
         // includeUrlRestoreHint：URL 绑定页额外有“恢复上次删除”，提示里一并说明。
         const bool includeUrlRestoreHint = area == MenuArea::UrlBinding;
         if (result.stage == ShellTransactionStage::BackupFailed)
         {
-            // 备份文件没有导出（只会发生在第一次提交）：说明原因，让用户选择不备份仍然删除或取消。
+            // 备份文件没有导出（只会发生在第一次提交）：跳过备份文件照常删除，
+            // 完成提示里写明备份没有成功及原因。
             if (!skipFileBackup && result.path.isEmpty())
             {
                 if (!beginShellAction())
                 {
                     return;
                 }
-                // deleteAnyway：用户是否选择了“不备份仍然删除”。
-                const bool deleteAnyway = confirmDeleteWithoutBackup(this, includeUrlRestoreHint, result.error);
-                if (!pageAlive)
-                {
-                    return;
-                }
-                if (!deleteAnyway)
-                {
-                    endShellAction();
-                    return;
-                }
                 // 第二次提交：跳过备份文件，按原来的方式删除；URL 绑定页的“恢复上次删除”备份照常建立。
-                runDeleteTransaction(area, targets, backupScopes, true);
+                runDeleteTransaction(area, targets, backupScopes, true, result.error);
                 return;
             }
 
@@ -431,9 +379,9 @@ void ContextMenuCleanerTab::runDeleteTransaction(
         }
         refreshArea(area);
 
-        // receiptText：备份位置与还原方法；用户选择不备份时改为说明没有备份文件。
+        // receiptText：备份位置与还原方法；备份文件没有导出时改为说明备份没有成功及原因。
         const QString receiptText = skipFileBackup
-            ? withoutBackupReceiptText(includeUrlRestoreHint)
+            ? withoutBackupReceiptText(fileBackupError, includeUrlRestoreHint)
             : deleteBackupReceiptText(result.path, includeUrlRestoreHint);
         if (result.stage != ShellTransactionStage::Completed)
         {

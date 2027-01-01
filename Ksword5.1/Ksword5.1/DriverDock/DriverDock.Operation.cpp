@@ -10,7 +10,6 @@
 #include "../UI/DriverLoadFailureDialog.h"
 #include "../MemoryDock/MemoryAccessBackend.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
@@ -1759,7 +1758,7 @@ namespace
 
     // isDriverServiceControlBusy：
     // - 入参：发起挂载/卸载/注册/删除的 DriverDock 实例；
-    // - 处理：只读取“SCM 操作进行中”标记，不置位；弹确认框前先用它判断，忙时不让用户白确认一次；
+    // - 处理：只读取“SCM 操作进行中”标记，不置位；服务列表右键用它决定“标准启动 / 标准卸载”是否灰显；
     // - 返回：true 表示已有服务控制操作在进行。
     bool isDriverServiceControlBusy(const QObject* controlOwnerObject)
     {
@@ -2176,8 +2175,8 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
     const QModelIndex clickedIndex = m_serviceTable->indexAt(localPosition);
     if (clickedIndex.isValid())
     {
-        // 右键只选中行，不再回填驱动操作页；需要带入时用菜单里的“填入驱动操作页”。
         m_serviceTable->selectRow(clickedIndex.row());
+        syncOperateFormBySelectedService();
     }
 
     const QModelIndexList selectedRows =
@@ -2237,7 +2236,7 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
         "driver.menu.search_bing.tooltip",
         QStringLiteral("仅在默认浏览器中打开与所选驱动有关的 Bing 搜索，不读取或处理搜索结果。")));
     contextMenu.addSeparator();
-    // fillOperateFormAction：把右键行的服务配置带入驱动操作页（单击、右键本身不再回填）。
+    // fillOperateFormAction：把右键行的服务配置带入驱动操作页，并切到驱动操作页。
     QAction* fillOperateFormAction = contextMenu.addAction(
         QIcon(":/Icon/process_main.svg"),
         ks::i18n::sourceText(QStringLiteral("填入驱动操作页")));
@@ -2407,20 +2406,18 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
     }
     if (selectedAction == startServiceAction)
     {
-        // 与驱动操作页的“挂载”同一确认框；确认后调用同一个启动实现，进度行显示在服务页。
-        if (!confirmDriverServiceControl(
-            DriverServiceControlKind::Load,
-            selectedCleanupServiceName,
-            QString()))
-        {
-            return;
-        }
-        // startRecord：确认结束后重新查一次缓存，只取已登记的驱动文件，供签名错误提示显示。
+        // 调用驱动操作页“挂载”的同一个启动实现，进度行显示在服务页。
+        // startRecord：按右键前固定的服务名查缓存，只取已登记的驱动文件，供签名错误提示显示。
         const DriverServiceRecord* const startRecord = findCachedDriverService(selectedCleanupServiceName);
         startDriverService(
             selectedCleanupServiceName,
             startRecord != nullptr ? trimQuotedText(startRecord->binaryPath) : QString(),
             DriverServiceActionOrigin::ServiceList);
+        return;
+    }
+    if (selectedAction == stopServiceAction)
+    {
+        stopDriverServiceFromServiceRow(selectedRows.front().row());
         return;
     }
     if (selectedAction == scCleanupAction)
@@ -2467,43 +2464,8 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
         }
         return rowMatched;
     };
-    if (selectedAction == stopServiceAction)
-    {
-        // 标准卸载与驱动操作页的“卸载”同一确认框；停止流程按行号读服务名，确认后先核对该行未变。
-        if (!confirmDriverServiceControl(
-            DriverServiceControlKind::Unload,
-            selectedCleanupServiceName,
-            QString()))
-        {
-            return;
-        }
-        if (!serviceRowStillMatches())
-        {
-            return;
-        }
-        stopDriverServiceFromServiceRow(selectedRows.front().row());
-        return;
-    }
     if (selectedAction == forceUnloadAction)
     {
-        // 直接调用第三方 DriverUnload 会绕过 SCM/PnP 生命周期，执行前必须确认目标。
-        if (!ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("driver-direct-unload-call"),
-            ks::i18n::sourceText(QStringLiteral("直接调用 DriverUnload")),
-            ks::i18n::sourceText(QStringLiteral("服务 %1（DriverObject：%2）"))
-                .arg(selectedSearchServiceName, selectedDriverObjectTargetText),
-            ks::i18n::sourceText(QStringLiteral(
-                "将跳过 SCM/ZwUnloadDriver，在内核中直接调用该驱动的 DriverUnload。"
-                "目标驱动若仍有 IRP 在处理、线程在运行或回调未注销，可能立即或延迟蓝屏。"
-                "此操作不可撤销，请确认目标无误后再继续。"))))
-        {
-            return;
-        }
-        if (!serviceRowStillMatches())
-        {
-            return;
-        }
         forceUnloadDriverFromServiceRow(selectedRows.front().row(), false);
         return;
     }
@@ -3479,23 +3441,7 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
     };
     if (selectedAction == forceCleanupByBaseAction)
     {
-        // 按基址反查后直接调用第三方 DriverUnload，同样绕过 SCM/PnP 生命周期，执行前确认目标。
-        if (!ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("driver-direct-unload-call-by-base"),
-            ks::i18n::sourceText(QStringLiteral("按模块基址直接调用 DriverUnload")),
-            selectedModuleTargetText,
-            ks::i18n::sourceText(QStringLiteral(
-                "将按模块基址反查 DriverObject，跳过系统卸载路径，在内核中直接调用该驱动的 DriverUnload。"
-                "目标驱动若仍有 IRP 在处理、线程在运行或回调未注销，可能立即或延迟蓝屏。"
-                "此操作不可撤销，请确认目标无误后再继续。"))))
-        {
-            return;
-        }
-        if (!moduleRowStillMatches())
-        {
-            return;
-        }
+        // 普通模块基址清理不需要二次确认，直接复用当前选中行。
         forceUnloadDriverFromModuleRow(selectedRows.front().row(), false, false);
         return;
     }
@@ -4993,8 +4939,8 @@ void DriverDock::refreshSelectedServiceStateToForm()
 void DriverDock::registerOrUpdateDriverService(const bool loadAfterRegister)
 {
     // 注册 / 更新驱动服务：
-    // - 入参 loadAfterRegister：true 表示来自“注册并挂载”，用户已确认，跳过注册确认并在成功后挂载；
-    // - 处理：校验表单 → 确认（按钮入口）→ 事务式提交注册 → 结果写日志并刷新服务列表；
+    // - 入参 loadAfterRegister：true 表示来自“注册并挂载”，注册成功后接着挂载同一个服务；
+    // - 处理：校验表单 → 事务式提交注册 → 结果写日志并刷新服务列表；
     // - 返回：无。
     if (m_serviceNameEdit == nullptr || m_binaryPathEdit == nullptr ||
         m_startTypeCombo == nullptr || m_errorControlCombo == nullptr ||
@@ -5019,19 +4965,6 @@ void DriverDock::registerOrUpdateDriverService(const bool loadAfterRegister)
         appendOperateLogLine(driverText("driver.operation.register.empty_path", QStringLiteral("注册/更新失败：驱动路径不能为空。")));
         warn << operationEvent << driverText("driver.log.register.empty_path", QStringLiteral("[DriverDock] 注册/更新失败：路径为空。")) << eol;
         return;
-    }
-    // 按钮入口：先看是否已有服务操作在进行，忙时不弹确认；再写清服务、文件与启动方式请用户确认。
-    if (!loadAfterRegister)
-    {
-        if (m_serviceRegistrationOperation->isInFlight() || isDriverServiceControlBusy(this))
-        {
-            appendOperateLogLine(driverText("driver.operation.service.busy", QStringLiteral("服务操作正在进行，本次请求未提交。")));
-            return;
-        }
-        if (!confirmDriverServiceControl(DriverServiceControlKind::Register, serviceNameText, binaryPathText))
-        {
-            return;
-        }
     }
     if (m_serviceRegistrationOperation->isInFlight() ||
         !tryBeginDriverServiceControlOperation(this))
@@ -5147,7 +5080,7 @@ void DriverDock::registerOrUpdateDriverService(const bool loadAfterRegister)
             refreshDriverServiceRecords();
             if (loadAfterRegister)
             {
-                // “注册并挂载”：用户已在确认框同意，注册成功后直接挂载刚注册的服务，不再重复确认。
+                // “注册并挂载”：注册成功后直接挂载刚注册的服务。
                 startDriverService(
                     name,
                     QString::fromStdWString(receipt.request.config.binaryPath),
@@ -5186,7 +5119,7 @@ void DriverDock::loadSelectedDriverService()
 {
     // 挂载驱动服务（操作页按钮）：
     // - 入参：无；服务名与镜像路径取自操作页输入框，下发前完成快照；
-    // - 处理：校验服务名 → 已有服务操作时直接提示 → 弹确认框写清服务与驱动文件 → 交给 startDriverService；
+    // - 处理：校验服务名 → 交给 startDriverService；
     // - 返回：无返回值；结果通过操作日志、权限提示与随后的服务/模块刷新体现。
     if (m_serviceNameEdit == nullptr)
     {
@@ -5205,20 +5138,9 @@ void DriverDock::loadSelectedDriverService()
         return;
     }
 
-    // 忙时不弹确认框，直接说明本次没有提交。
-    if (isDriverServiceControlBusy(this))
-    {
-        appendOperateLogLine(driverText("driver.operation.service.busy", QStringLiteral("服务操作正在进行，本次请求未提交。")));
-        return;
-    }
-
-    // binaryPathText：操作页填写的驱动文件，确认框用它提示与已登记文件不一致，签名错误提示也显示它。
+    // binaryPathText：操作页填写的驱动文件，签名错误提示显示它。
     const QString binaryPathText =
         (m_binaryPathEdit == nullptr) ? QString() : m_binaryPathEdit->text().trimmed();
-    if (!confirmDriverServiceControl(DriverServiceControlKind::Load, serviceNameText, binaryPathText))
-    {
-        return;
-    }
     startDriverService(serviceNameText, binaryPathText, DriverServiceActionOrigin::OperatePage);
 }
 
@@ -5228,7 +5150,7 @@ void DriverDock::startDriverService(
     const DriverServiceActionOrigin origin)
 {
     // 启动（挂载）驱动服务的现成实现：
-    // - 入参：服务名、用于提示的驱动文件、请求入口（操作页 / 服务列表右键）；确认已由调用方完成；
+    // - 入参：服务名、用于提示的驱动文件、请求入口（操作页 / 服务列表右键）；
     // - 处理：StartServiceW 会同步等待 DriverEntry 返回，并在内部轮询最长 6 秒，
     //   因此整段 SCM 调用放到线程池，UI 线程只保留按钮禁用与结果落地；
     // - 返回：无返回值；结果通过操作日志、权限提示与随后的服务/模块刷新体现。
@@ -5417,18 +5339,6 @@ void DriverDock::unloadSelectedDriverService()
         return;
     }
 
-    // 忙时不弹确认框，直接说明本次没有提交。
-    if (isDriverServiceControlBusy(this))
-    {
-        appendOperateLogLine(driverText("driver.operation.service.busy", QStringLiteral("服务操作正在进行，本次请求未提交。")));
-        return;
-    }
-    // 卸载前写清服务与驱动文件并请用户确认；在置忙和派发后台任务之前确认，取消时无需回滚。
-    if (!confirmDriverServiceControl(DriverServiceControlKind::Unload, serviceNameText, QString()))
-    {
-        return;
-    }
-
     // 忙标记 + 按钮禁用：挂载/卸载/删除针对同一服务，后台执行期间不允许重复下发。
     if (!tryBeginDriverServiceControlOperation(this))
     {
@@ -5558,20 +5468,6 @@ void DriverDock::deleteSelectedDriverService()
         warn << operationEvent
             << driverText("driver.log.delete.empty_name", QStringLiteral("[DriverDock] 删除失败：服务名为空。"))
             << eol;
-        return;
-    }
-
-    // 删除服务注册不可撤销：在置忙标记、禁用按钮和派发后台任务之前确认，取消时无需任何回滚。
-    if (!ks::ui::confirmDestructiveAction(
-        this,
-        QStringLiteral("driver-service-delete"),
-        ks::i18n::sourceText(QStringLiteral("删除驱动服务注册")),
-        ks::i18n::sourceText(QStringLiteral("驱动服务 %1")).arg(serviceNameText),
-        ks::i18n::sourceText(QStringLiteral(
-            "将先向该服务发送停止请求（最长等待 4 秒），随后删除它在服务控制管理器中的注册，"
-            "注册表中的对应服务项会被删除。此操作不可撤销，之后需要重新注册才能再次加载该驱动；"
-            "驱动 .sys 文件不会被删除。若驱动未能停止，服务会被标记为待删除，可能需要重启后才会真正移除。"))))
-    {
         return;
     }
 

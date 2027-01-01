@@ -94,13 +94,11 @@ namespace ksword::memory_dock
         m_unknownSharingCheck->setToolTip(QStringLiteral("只在“无法确认”时起作用。已经确认被其它进程共享的页没有任何开关能解锁——往一张共享的映像页写字节会打到每一个映射它的进程。"));
         confirmForm->addWideField(m_forceCheck,
             QStringLiteral("DDMA 写入必须勾选，否则被拒绝"));
-        // 风险行用危险语气，写明后果。
-        auto* acknowledgeRow = confirmForm->addWideField(m_acknowledgeCheck,
+        // 两个确认行的说明写明后果。
+        confirmForm->addWideField(m_acknowledgeCheck,
             QStringLiteral("改的是真实内存页，还原要手动点下方按钮"));
-        acknowledgeRow->setRisky(true);
-        auto* unknownSharingRow = confirmForm->addWideField(m_unknownSharingCheck,
+        confirmForm->addWideField(m_unknownSharingCheck,
             QStringLiteral("只在共享性无法确认时起作用；已确认共享的页无法解锁"));
-        unknownSharingRow->setRisky(true);
         workspace->parameters()->addWidget(confirmSection);
 
         // 6) 三个长动作纵向排列，避免在窄参数栏中挤掉“还原”入口。

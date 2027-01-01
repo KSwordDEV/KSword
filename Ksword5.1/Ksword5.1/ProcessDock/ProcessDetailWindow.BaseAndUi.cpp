@@ -2,7 +2,6 @@
 #include "ProcessEprocessPage.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
-#include "../UI/ThemeAccentIcon.h"     // 线程菜单“整机：立即重启”入口图标：按共享 Danger 语义色绘制。
 #include "../UI/ThemeBinding.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
@@ -4870,8 +4869,11 @@ void ProcessDetailWindow::initializeThreadTab()
             ks::i18n::contextText(
                 QStringLiteral("process.thread.menu.driver_terminate.special_apc"),
                 QStringLiteral("KeInsertQueueApc → Special Kernel APC → Normal Kernel APC → PsTerminateSystemThread（实验性）")));
-        // 整机重启不属于“结束线程”，从这个子菜单移出，改放到菜单最下方单独一组（见“整机动作”段），
-        // 与进程页线程表右键菜单保持一致。
+        terminateDriverThreadMenu->addSeparator();
+        QAction* firmwareRebootAction = terminateDriverThreadMenu->addAction(
+            ks::i18n::contextText(
+                QStringLiteral("process.thread.menu.hal_return_to_firmware"),
+                QStringLiteral("HalReturnToFirmware(HalRebootRoutine)（实验性/整机动作）")));
         QAction* r0TerminateThreadAction = menu.addAction(
             QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
             ks::i18n::contextText(
@@ -5021,21 +5023,6 @@ void ProcessDetailWindow::initializeThreadTab()
             ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
         // 没有起始地址的行置灰，避免点了没反应。
         disassembleStartAction->setEnabled(disassembleStartAddress != 0ULL);
-
-        // ======== 整机动作（单独一组，排在最下方）========
-        // 与进程页线程表右键菜单一致：从“结束驱动线程”子菜单移出，标题直接写后果；
-        // 只在 System 进程里可识别的驱动线程上显示（与原子菜单的显示条件相同），
-        // 点击后仍走 executeExperimentalFirmwareRebootAction，两次确认框保持不变。
-        QAction* const firmwareRebootSeparator = menu.addSeparator(); // firmwareRebootSeparator：整机动作组前的分隔线，随动作一起显隐。
-        QAction* firmwareRebootAction = menu.addAction(
-            ks::ui::MakeThemeAccentIcon(
-                QIcon(QStringLiteral(":/Icon/rxpf_keep_modified.svg")),
-                KswordTheme::ErrorColor()),
-            ks::i18n::sourceText(QStringLiteral("整机：立即重启（实验性）"))); // firmwareRebootAction：整机重启入口。
-        firmwareRebootAction->setToolTip(ks::i18n::sourceText(
-            QStringLiteral("整台电脑立即重启，未保存的数据全部丢失。执行前会再确认两次。")));
-        firmwareRebootSeparator->setVisible(hasDriverThreadTarget);
-        firmwareRebootAction->setVisible(hasDriverThreadTarget);
 
         QAction* selectedAction = menu.exec(m_threadInspectTable->viewport()->mapToGlobal(localPosition));
         if (selectedAction == uploadVirusTotalAction)
@@ -5538,42 +5525,25 @@ void ProcessDetailWindow::initializeActionTab()
     gotoLayout->setColumnStretch(4, 1);
     m_actionLayout->addWidget(gotoGroup);
 
-    // 常用操作组：
-    // - 原“右键菜单同步能力”一组拆成两组，这里只放不改内核数据的常用项（打开目录、刷新 PPL、效率模式）；
-    // - 与进程列表右键菜单对齐：常用项在前，R0 高风险项单独成组放在页面最下方；
-    // - 按钮对象、文字、悬停说明和 clicked 处理都不变，只调整所在分组与排列。
-    QGroupBox* commonActionGroup = new QGroupBox(QStringLiteral("常用操作"), actionContent); // commonActionGroup：常用操作分组。
-    QGridLayout* commonActionLayout = new QGridLayout(commonActionGroup); // commonActionLayout：常用操作单行网格。
-    commonActionLayout->setHorizontalSpacing(8);
-    commonActionLayout->setVerticalSpacing(8);
+    // 补充操作组：
+    // - 与进程列表右键菜单对齐，把详情页原先遗漏的效率模式、PPL 刷新和 R0 能力放进来；
+    // - R0 按钮使用明确文字和对应业务图标，菜单弹出项在点击时动态生成。
+    QGroupBox* extendedActionGroup = new QGroupBox(QStringLiteral("右键菜单同步能力"), actionContent);
+    QGridLayout* extendedActionLayout = new QGridLayout(extendedActionGroup);
+    extendedActionLayout->setHorizontalSpacing(8);
+    extendedActionLayout->setVerticalSpacing(8);
 
     m_openProcessFolderButton = buildTextActionButton(
         QStringLiteral("打开目录"),
         QStringLiteral("打开当前进程所在目录"),
-        commonActionGroup);
+        extendedActionGroup);
     m_refreshPplProtectionButton = buildTextActionButton(
         QStringLiteral("刷新PPL"),
         QStringLiteral("手动刷新当前进程 PPL 保护级别"),
-        commonActionGroup);
-    m_efficiencyModeCheck = new QCheckBox(QStringLiteral("效率模式"), commonActionGroup);
+        extendedActionGroup);
+    m_efficiencyModeCheck = new QCheckBox(QStringLiteral("效率模式"), extendedActionGroup);
     m_efficiencyModeCheck->setToolTip(
         QStringLiteral("勾上开启当前进程效率模式（绿叶），取消勾选关闭。本机或该进程不支持时勾选无效，详情页的效率模式一行会显示不可用。"));
-
-    // 常用项排成一行，与“转到”分组同样只放控件、不加行标题；末列伸缩吃掉剩余宽度。
-    commonActionLayout->addWidget(m_openProcessFolderButton, 0, 0);
-    commonActionLayout->addWidget(m_refreshPplProtectionButton, 0, 1);
-    commonActionLayout->addWidget(m_efficiencyModeCheck, 0, 2);
-    commonActionLayout->setColumnStretch(3, 1);
-    m_actionLayout->addWidget(commonActionGroup);
-
-    // R0 高风险操作组：
-    // - 通过驱动改写内核进程数据的五个按钮集中到这里，放在操作页最下方；
-    // - 分组顶部用共享分区说明写明后果，说明文字用共享 Danger 语气；
-    // - 按钮配色在本函数末尾改用共享 Danger 语义角色，不手写颜色。
-    QGroupBox* r0HighRiskActionGroup = new QGroupBox(QStringLiteral("R0 高风险操作"), actionContent); // r0HighRiskActionGroup：R0 高风险按钮分组。
-    QGridLayout* r0HighRiskActionLayout = new QGridLayout(r0HighRiskActionGroup); // r0HighRiskActionLayout：R0 高风险按钮单行网格。
-    r0HighRiskActionLayout->setHorizontalSpacing(8);
-    r0HighRiskActionLayout->setVerticalSpacing(8);
 
     // buildR0MenuButton 作用：
     // - 为 R0 功能创建“明确文字 + 业务图标”的按钮；
@@ -5597,44 +5567,41 @@ void ProcessDetailWindow::initializeActionTab()
         QStringLiteral("R0结束"),
         QStringLiteral(":/Icon/process_terminate.svg"),
         QStringLiteral("通过 R0 驱动结束当前进程"),
-        r0HighRiskActionGroup);
+        extendedActionGroup);
     m_r0SuspendProcessButton = buildR0MenuButton(
         QStringLiteral("R0挂起"),
         QStringLiteral(":/Icon/process_suspend.svg"),
         QStringLiteral("通过 R0 驱动挂起当前进程"),
-        r0HighRiskActionGroup);
+        extendedActionGroup);
     m_r0SetPplButton = buildR0MenuButton(
         QStringLiteral("R0 保护"),
         QStringLiteral(":/Icon/process_critical.svg"),
         QStringLiteral("通过 R0 驱动设置当前进程 PPL/PP 保护层级"),
-        r0HighRiskActionGroup);
+        extendedActionGroup);
     m_r0VisibilityButton = buildR0MenuButton(
         QStringLiteral("R0隐藏"),
         QStringLiteral(":/Icon/process_details.svg"),
         QStringLiteral("通过 R0 驱动隐藏/恢复当前进程"),
-        r0HighRiskActionGroup);
+        extendedActionGroup);
     m_r0DangerFlagsButton = buildR0MenuButton(
         QStringLiteral("R0危险"),
         QStringLiteral(":/Icon/process_uncritical.svg"),
         QStringLiteral("R0 BreakOnTermination / APC / DKOM 高风险操作"),
-        r0HighRiskActionGroup);
+        extendedActionGroup);
 
-    // 五个 R0 按钮排成一行，末列伸缩吃掉剩余宽度。
-    r0HighRiskActionLayout->addWidget(m_r0TerminateProcessButton, 0, 0);
-    r0HighRiskActionLayout->addWidget(m_r0SuspendProcessButton, 0, 1);
-    r0HighRiskActionLayout->addWidget(m_r0SetPplButton, 0, 2);
-    r0HighRiskActionLayout->addWidget(m_r0VisibilityButton, 0, 3);
-    r0HighRiskActionLayout->addWidget(m_r0DangerFlagsButton, 0, 4);
-    r0HighRiskActionLayout->setColumnStretch(5, 1);
-    // 分组说明插到按钮行上方并跨满整行；说明标签改用共享 Danger 语气提示后果。
-    QLabel* const r0HighRiskDescriptionLabel = ks::ui::SetParameterSectionDescription(
-        r0HighRiskActionGroup,
-        QStringLiteral("通过驱动直接改写内核中的进程数据，误用可能导致蓝屏，部分操作无法撤销。")); // r0HighRiskDescriptionLabel：R0 高风险分组的后果说明。
-    if (r0HighRiskDescriptionLabel != nullptr)
-    {
-        ks::ui::SetParameterSecondaryTextTone(r0HighRiskDescriptionLabel, ks::ui::ParameterTextTone::Danger);
-    }
-    // R0 高风险分组在“注入与载入”之后再加入页面，见下方。
+    extendedActionLayout->addWidget(new QLabel(QStringLiteral("辅助"), extendedActionGroup), 0, 0);
+    extendedActionLayout->addWidget(m_openProcessFolderButton, 0, 1);
+    extendedActionLayout->addWidget(m_refreshPplProtectionButton, 0, 2);
+    extendedActionLayout->addWidget(new QLabel(QStringLiteral("效率模式"), extendedActionGroup), 1, 0);
+    extendedActionLayout->addWidget(m_efficiencyModeCheck, 1, 1, 1, 2);
+    extendedActionLayout->addWidget(new QLabel(QStringLiteral("R0"), extendedActionGroup), 2, 0);
+    extendedActionLayout->addWidget(m_r0TerminateProcessButton, 2, 1);
+    extendedActionLayout->addWidget(m_r0SuspendProcessButton, 2, 2);
+    extendedActionLayout->addWidget(m_r0SetPplButton, 2, 3);
+    extendedActionLayout->addWidget(m_r0VisibilityButton, 2, 4);
+    extendedActionLayout->addWidget(m_r0DangerFlagsButton, 2, 5);
+    extendedActionLayout->setColumnStretch(6, 1);
+    m_actionLayout->addWidget(extendedActionGroup);
 
     // 注入与载入组：
     // - 把 DLL / Shellcode 两套操作收成统一两行；
@@ -5688,9 +5655,6 @@ void ProcessDetailWindow::initializeActionTab()
     injectLayout->addWidget(m_injectShellcodeButton, 2, 3);
     m_actionLayout->addWidget(injectGroup);
 
-    // R0 高风险操作组放在操作页最下方，和常用操作拉开距离（与右键菜单的排列一致）。
-    m_actionLayout->addWidget(r0HighRiskActionGroup);
-
     m_actionLayout->addStretch(1);
 
     // 统一按钮主题样式：
@@ -5714,6 +5678,11 @@ void ProcessDetailWindow::initializeActionTab()
         m_applyActionPrivilegeR0Button,
         m_openProcessFolderButton,
         m_refreshPplProtectionButton,
+        m_r0TerminateProcessButton,
+        m_r0SuspendProcessButton,
+        m_r0SetPplButton,
+        m_r0VisibilityButton,
+        m_r0DangerFlagsButton,
         m_browseDllButton,
         m_injectDllButton,
         m_browseShellcodeButton,
@@ -5725,27 +5694,6 @@ void ProcessDetailWindow::initializeActionTab()
         {
             buttonItem->setStyleSheet(buttonStyle);
             ks::ui::NormalizeToolbarControl(buttonItem);
-        }
-    }
-
-    // R0 高风险组按钮：
-    // - 先套与同页按钮相同的统一几何（圆角、内边距、字重），保证同页按钮外形一致；
-    // - 再声明共享 Danger 语义角色，由共享按钮主题接管配色并随主题热刷新，不手写颜色；
-    // - 只改外观，按钮对象、文字、悬停说明与 clicked 处理均不变。
-    const std::vector<QPushButton*> r0HighRiskButtons{
-        m_r0TerminateProcessButton,
-        m_r0SuspendProcessButton,
-        m_r0SetPplButton,
-        m_r0VisibilityButton,
-        m_r0DangerFlagsButton
-    }; // r0HighRiskButtons：R0 高风险分组中需要套 Danger 语义的按钮。
-    for (QPushButton* dangerButton : r0HighRiskButtons)
-    {
-        if (dangerButton != nullptr)
-        {
-            dangerButton->setStyleSheet(buttonStyle);
-            ks::ui::NormalizeToolbarControl(dangerButton);
-            ks::ui::ApplyFlatButtonTheme(dangerButton, ks::ui::FlatButtonTone::Danger);
         }
     }
     // 明确操作页的网格参数复用共享字段主题，不让组合框或路径输入继承透明底。
@@ -6514,7 +6462,7 @@ void ProcessDetailWindow::initializePebTab()
     ks::ui::ApplyFlatButtonTheme(m_applyPebEditButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
 
-    // 参数按风险分成三个分区：启动参数（普通字符串）、进程属性（系统接口）、高风险字段（默认折叠）。
+    // 参数分成两个分区：PEB 字段（启动参数、环境变量、映像基址）与进程属性（系统接口）。
     // 所有输入仍是原成员对象，写入逻辑（AdvancedInfo）按原样读取文字与下拉框数据。
     // createPebSection 作用：创建“标题 + 用途说明 + 字段表单”分区；传出分区，表单经 formOut 返回。
     const auto createPebSection = [workspace](const QString& title, const QString& description,
@@ -6560,6 +6508,14 @@ void ProcessDetailWindow::initializePebTab()
     stringForm->addField(QStringLiteral("环境变量值"), m_pebEnvironmentValueEdit,
         QStringLiteral("留空会写成“名称=”，不会删除该变量"));
 
+    // 1.2) 映像基址：与其它 PEB 字段同在这张表单里常驻显示，位置沿用环境变量之后；
+    // imageBaseEdit 为数值输入框（默认十进制，0x 开头按十六进制），留空表示不修改。
+    auto* imageBaseEdit = new ks::ui::NumericValueEdit(stringForm, 10);
+    imageBaseEdit->setAllowEmpty(true, 0);
+    m_pebImageBaseEdit = imageBaseEdit;
+    stringForm->addField(QStringLiteral("映像基址"), m_pebImageBaseEdit,
+        QStringLiteral("只改记录的基址，不移动模块；填错会误导进程和工具"))->setToolTip(QStringLiteral("PEB.ImageBaseAddress"));
+
     // 2) 进程属性：通过系统接口修改，与 PEB 内存无关；留空/“不修改”时不写入。
     ks::ui::ParameterForm* attributeForm = nullptr;
     QGroupBox* attributeGroup = createPebSection(
@@ -6582,29 +6538,10 @@ void ProcessDetailWindow::initializePebTab()
     attributeForm->addField(QStringLiteral("优先级"), m_pebPriorityClassCombo,
         QStringLiteral("REALTIME 可能让系统失去响应"))->setToolTip(QStringLiteral("SetPriorityClass"));
 
-    // 3) 高风险字段：映像基址单独成区并默认折叠，标签使用风险色。
-    ks::ui::ParameterForm* riskyForm = nullptr;
-    QGroupBox* riskyGroup = createPebSection(
-        QStringLiteral("高风险字段"),
-        QStringLiteral("改写后目标进程可能异常，仅在明确需要时修改"),
-        &riskyForm);
-    auto* imageBaseEdit = new ks::ui::NumericValueEdit(riskyForm, 10);
-    imageBaseEdit->setAllowEmpty(true, 0);
-    m_pebImageBaseEdit = imageBaseEdit;
-    ks::ui::ParameterFieldRow* imageBaseRow = riskyForm->addField(
-        QStringLiteral("映像基址"),
-        m_pebImageBaseEdit,
-        QStringLiteral("只改记录的基址，不移动模块；填错会误导进程和工具"));
-    imageBaseRow->setToolTip(QStringLiteral("PEB.ImageBaseAddress"));
-    imageBaseRow->setRisky(true);
-    QWidget* riskySection = ks::ui::FoldParameterSection(riskyGroup);
-    ks::ui::SetFoldParameterSectionSummary(riskyGroup, QStringLiteral("映像基址，默认不改动"));
-
-    // 4) 宽屏两列：启动参数一列，属性与高风险字段一列；窄屏按原顺序回到单列。
+    // 3) 宽屏两列：启动参数一列，进程属性一列；窄屏按原顺序回到单列。
     workspace->parameters()->addWidget(stringGroup);
     workspace->parameters()->addWidget(attributeGroup);
-    workspace->parameters()->addWidget(riskySection);
-    ks::ui::ArrangeParameterColumns(workspace->parameters(), { stringGroup }, { attributeGroup, riskySection }, 300);
+    ks::ui::ArrangeParameterColumns(workspace->parameters(), { stringGroup }, { attributeGroup }, 300);
 
     // 显式投影复用规范字段文档、搜索、复制和导出，摘要独立滚动并占据结果区剩余空间。
     m_pebDetailOutput = new ks::ui::StructuredFieldView(workspace);

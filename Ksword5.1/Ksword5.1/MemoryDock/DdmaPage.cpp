@@ -444,9 +444,8 @@ QGroupBox* DdmaPage::buildChannelGroup()
     m_scratchLbaEdit->setMaximumWidth(460);
     formLayout->addWidget(m_scratchLbaEdit);
     auto* probeActions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
-    // 按实际操作顺序排：先“探测可用磁盘”，再“准备暂存扇区”（后者要先选中一块磁盘才可用）。
-    probeActions->addWidget(m_probeButton);
     probeActions->addWidget(m_detectScratchButton);
+    probeActions->addWidget(m_probeButton);
     ks::ui::NormalizeToolbarLayout(probeActions);
     formLayout->addLayout(probeActions);
     // 风险提示紧跟按钮行：“准备暂存扇区”会写磁盘，点击之前就要让用户看到会留下什么文件。

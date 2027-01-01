@@ -200,6 +200,8 @@ void NetworkDock::executeManualRequest()
     {
         if (!readManualFlagValue(form->receiveFlagsEditor, parsedFlagValue))
         {
+            // 接收标志位于“连接选项”分区，用户收起分区时先展开再提示。
+            revealFoldedSection(form->advancedGroup);
             reportInputError(QStringLiteral("接收标志的原始值无效。"));
             return;
         }

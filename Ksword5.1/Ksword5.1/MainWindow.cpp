@@ -9385,7 +9385,7 @@ void MainWindow::initPrivilegeStatusButtons()
 
     // System 按钮：
     // - 已是 SYSTEM：仅提示当前状态；
-    // - 未以 SYSTEM 运行：确认后复制系统进程令牌启动新实例，并关闭当前窗口。
+    // - 未以 SYSTEM 运行：点击后复制系统进程令牌启动新实例，并关闭当前窗口。
     connect(m_systemStatusButton, &QPushButton::clicked, this, [this]() {
         if (hasSystemPrivilege())
         {
@@ -9460,23 +9460,6 @@ void MainWindow::initPrivilegeStatusButtons()
                 return 1;
             }
             CloseHandle(hToken);  // 特权已启用，关闭临时句柄
-
-            // 重启前确认：缺少 SeDebugPrivilege 时上面已返回，走到这里才会真正切换身份。
-            // 取消时不复制令牌、不启动新实例，当前窗口保持打开。
-            ks::ui::DestructiveConfirmRequest restartRequest;
-            restartRequest.windowTitle = ks::i18n::sourceText(QStringLiteral("以 SYSTEM 身份重启"));
-            restartRequest.headline = ks::i18n::sourceText(QStringLiteral("即将以 SYSTEM 身份重启 KSword。"));
-            restartRequest.actionTitle = ks::i18n::sourceText(QStringLiteral("以 SYSTEM 重启"));
-            restartRequest.targetDescription = ks::i18n::sourceText(QStringLiteral("目标：当前运行的 KSword（PID %1）"))
-                .arg(::GetCurrentProcessId());
-            restartRequest.riskDescription = ks::i18n::sourceText(QStringLiteral("会复制 lsass 或 winlogon 的令牌来启动新实例，安全软件可能报警。\n当前窗口随后关闭，运行中的任务和 R0 驱动会停止。\n要恢复原来的身份，请退出后重新打开 KSword。"));
-            // restartOwner：确认框运行期间主窗口可能被销毁，返回后先检查。
-            const QPointer<MainWindow> restartOwner(this);
-            const bool restartConfirmed = ks::ui::confirmDestructiveAction(this, restartRequest);
-            if (restartOwner.isNull() || !restartConfirmed)
-            {
-                return 0;
-            }
 
             // ========== 第二步：枚举进程，获取 lsass.exe 和 winlogon.exe 的 PID ==========
             DWORD idL = 0;                     // 存放 lsass.exe 的进程ID
@@ -11498,22 +11481,6 @@ void MainWindow::handleR0StatusButtonClicked()
     const bool runningChanged = m_r0DriverServiceRunning != runningNow;
     m_r0DriverServiceRunning = runningNow;
     if (runningChanged) { invalidateMemoryHvmAvailability(); }
-
-    // 停止方向会停止并删除 KswordARK 驱动服务，且 stopR0DriverService 一进来就收敛 R0 消费者，
-    // 所以确认必须放在派发之前；取消时与派发失败走同一条按钮状态刷新路径。
-    if (runningNow &&
-        !ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("r0-driver-service-stop"),
-            ks::i18n::sourceText(QStringLiteral("停止 R0 驱动")),
-            ks::i18n::sourceText(QStringLiteral("KswordARK 驱动服务")),
-            ks::i18n::sourceText(QStringLiteral(
-                "将停止并删除 KswordARK 驱动服务。停止前会关闭 R0 日志接收、取消所有等待决策的回调拦截提示，"
-                "并停止且清空文件监控记录。停止后内核相关页面和其他 R0 功能将不可用，直到再次点击此按钮启动。"))))
-    {
-        refreshPrivilegeStatusButtons();
-        return;
-    }
 
     const bool dispatchOk = runningNow
         ? stopR0DriverService()

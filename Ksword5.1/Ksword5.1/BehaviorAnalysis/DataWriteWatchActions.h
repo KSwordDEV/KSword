@@ -3,7 +3,7 @@
 // ============================================================
 // DataWriteWatchActions.h
 // 作用：断点页实时调试区的辅助函数，避免 DataWriteWatchPage.cpp 继续变长：
-// 1) 高危动作确认框（启动并停在入口、附加调试、暂停、结束并恢复、改为监视执行）；
+// 1) 改为监视执行、切换执行入口前的确认框；
 // 2) 监视对象说明、条件写法说明与示例；
 // 3) 原生控制状态翻译；
 // 4) 调试快捷键登记（F5 继续、F10 步过、F11 步入、Shift+F11 跳出）。
@@ -33,17 +33,6 @@ namespace ks::behavior_analysis
         StepOut   // 跳出（默认 Shift+F11）。
     };
 
-    // ConfirmWatchStart：
-    // - 作用：开始监控前的确认框；按监视方式写明目标与后果；
-    // - 入参 parent：父窗口；siteKind：监视方式（0–9）；program：要启动或绑定的程序/模块路径；
-    //   process：目标进程身份文本（附加类方式）；processPath：目标进程映像路径（可为空）；
-    // - 返回：用户点了动作按钮返回 true；取消或勾选过“不再弹出”后直接返回 true。
-    bool ConfirmWatchStart(QWidget* parent, int siteKind, const QString& program,
-        const QString& process, const QString& processPath);
-    // ConfirmWatchPause：暂停目标前确认；process 为进程身份文本；返回是否继续。
-    bool ConfirmWatchPause(QWidget* parent, const QString& process);
-    // ConfirmWatchClose：结束监控（脱离调试）前确认，说明目标会继续运行；返回是否继续。
-    bool ConfirmWatchClose(QWidget* parent, const QString& process);
     // ConfirmWatchRebind：改为监视执行或切换执行入口前确认；image 为 true 表示切换映像执行入口。
     bool ConfirmWatchRebind(QWidget* parent, const QString& process, bool image);
 

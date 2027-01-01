@@ -55,7 +55,7 @@ namespace ks::ui
         QVector<FeatureNavigatorTrackLeaf> nested; // nested：Dock 节点下的页面行（只在 nestedKey ≥ 0 时有意义）。
     };
 
-    // FeatureNavigatorTrackSection：一个分区（8 个分组、术语、全部页面）。
+    // FeatureNavigatorTrackSection：一个分区（7 个分组、术语、全部页面）。
     struct FeatureNavigatorTrackSection
     {
         int key = 0;                                   // key：分区编号（0..7、100、101），也是分组通道键。
@@ -91,7 +91,7 @@ namespace ks::ui
         // setSections 作用：整体替换分区数据。行集合（行指针序列）变化时重新排 z 序：先 raise 全部子项与页面行，
         //      再 raise 分组行，使子项从分组行下方滑出，并隐藏不再出现在新数据里的旧行（例如退出筛选后的扁平页面行）；
         //      行集合未变时只更新数据，不 raise。不立即重排，需随后调 relayout。
-        // 入参 sections：按显示顺序的分区（8 组在前，参考分区在后）。
+        // 入参 sections：按显示顺序的分区（7 组在前，参考分区在后）。
         void setSections(QVector<FeatureNavigatorTrackSection> sections);
 
         // setFocusChainHead 作用：登记焦点链起点（本体的筛选框）。行集合变化时，全部行（分组行 → 子项 → 页面行，
@@ -108,7 +108,7 @@ namespace ks::ui
         const QVector<FeatureNavigatorTrackSection>& sections() const;
 
         // setEmptyLabel 作用：登记空结果提示（QLabel，父控件为本轨道）及其是否显示。
-        // 位置：8 个分组之后、参考区分隔线之前，x = 48，宽 Wc − 48 − 10，高按 heightForWidth。不立即重排。
+        // 位置：7 个分组之后、参考区分隔线之前，x = 48，宽 Wc − 48 − 10，高按 heightForWidth。不立即重排。
         void setEmptyLabel(QWidget* label, bool visible);
 
         // relayout 作用：按 frame 计算并应用全部几何：分组行 geometry、setLabelOpacity(a)、setOpenness(o)、checked；
