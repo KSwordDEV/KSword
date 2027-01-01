@@ -3463,6 +3463,7 @@
     <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\OfflineRowVisitorScope.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportModel.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportPolicy.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportRowFacts.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportIoc.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportFileFacts.h"><Filter>Header Files</Filter></ClInclude>

@@ -63,8 +63,8 @@ namespace ks::behavior_analysis::report
         // firstEventUtc / lastEventUtc：已提交记录里 FILETIME 时钟的最早与最晚时间，0 表示没有。
         quint64 firstEventUtc() const;
         quint64 lastEventUtc() const;
-        // commandLineFor：新进程的命令行；先按 PID+创建时间精确匹配，再按 PID 匹配；找不到返回空串。
-        QString commandLineFor(quint32 pid, quint64 creation) const;
+        // commandLineFor：新进程的命令行；进程实例优先，只有 PID 唯一时才采用未记录创建时间的命令行。
+        QString commandLineFor(quint32 pid, quint64 creation, bool uniquePid) const;
         // eventsFor：进程实例的事件数；creation 精确匹配，另加同 PID 未知创建时间的记录（allowUnknown 为真时）。
         quint64 eventsFor(quint32 pid, quint64 creation, bool allowUnknown) const;
 

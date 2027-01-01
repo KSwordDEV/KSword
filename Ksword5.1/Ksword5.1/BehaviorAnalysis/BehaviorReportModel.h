@@ -50,6 +50,7 @@ namespace ks::behavior_analysis::report
         CommandLine, // 命令行。
         Service,     // 服务名。
         Module,      // 加载的模块。
+        RequestPath, // 只有请求对象的记录，不能跨调用合成网址。
         Count        // 种类数量，不是真实种类。
     };
 
@@ -71,8 +72,11 @@ namespace ks::behavior_analysis::report
         SegmentRowAnchor anchor{};       // 原记录坐标（通道、段、序号）。
         quint64 sourceSequence = 0;      // API 来源序号；其它来源为 0。
         quint16 category = 65008;        // SegmentEventCategory 的显示类别编号。
+        quint32 contextPid = 0;          // ETW 报头或网络快照 PID，不用于补齐进程身份。
+        QString attribution;             // 关联依据。仅有上下文或监控文件路径时不计入进程活动。
+        std::optional<bool> apiSucceeded; // 已解码的 API 返回结果，不指示远端处理状态。
         QString sourceKind;              // 来源种类键：api / etw / network / callback / other。
-        quint32 pid = 0;                 // 发起事件的进程 PID，0 表示未知。
+        quint32 pid = 0;                 // 已确认的调用方或事件主体 PID，0 表示未知。
         quint64 creation = 0;            // 与 pid 成对的进程创建时间，0 表示未知。
         QString processName;             // 记录自带的进程名，可能为空。
         QString event;                   // 事件名（API 导出名、ETW 事件名、TCP/UDP 等），语言无关。
@@ -135,6 +139,11 @@ namespace ks::behavior_analysis::report
         quint64 earlierHitPagesRead = 0;                 // 为补齐命中额外读取的页数。
         bool earlierHitPagesFailed = false;              // 补读命中时有一页没有读完。
         std::optional<quint64> qtArchiveDropped;         // Qt 自写档丢弃的记录数。
+        QStringList captureLimitations;                  // 采集限制的稳定键，与归档核验终态分开。
+        bool legacyRules = false;                        // 命中已知旧出厂规则摘要，按修复版去重。
+        quint64 selectedFileReferences = 0;              // 用户指定的分析对象，独立于写入等事件。
+        quint64 contextRows = 0;                         // 仅有 ETW 上下文或端口表推测的记录。
+        quint64 monitorFileRows = 0;                     // 与 PID 对应的监控文件路径记录。
         QString captureIntegrityJson;                    // 终段的采集完整性原文。
         QString fileArtifactError;                       // 落地文件通道的读取失败。
         quint64 fileArtifacts = 0;                       // 已核验的落地文件数。
@@ -210,6 +219,8 @@ namespace ks::behavior_analysis::report
     // ReportCrossProcess：一条跨进程请求（注入类操作）。
     struct ReportCrossProcess
     {
+        quint64 actorCreation = 0;  // 发起进程创建时间。
+        quint64 targetCreation = 0; // 目标进程创建时间。
         quint32 actorPid = 0;  // 发起进程 PID。
         QString actorName;     // 发起进程名。
         quint32 targetPid = 0; // 目标进程 PID。
@@ -300,6 +311,8 @@ namespace ks::behavior_analysis::report
         std::vector<ReportProcessNode> processes;      // 进程树节点（按创建时间排序）。
         bool processesTruncated = false;               // 进程过多，只列出一部分。
         std::vector<ReportCrossProcess> crossProcess;  // 跨进程请求（最多 kReportCrossProcessLimit 条）。
+        quint64 sameProcessTotal = 0;                  // 身份一致的本进程请求。
+        quint64 unknownProcessTotal = 0;               // 缺少或冲突的身份，不计为跨进程。
         quint64 crossProcessTotal = 0;                 // 跨进程请求总数。
         std::vector<ReportTimelineItem> timeline;      // 时间线。
         quint64 timelineCandidates = 0;                // 关键行为去重后的总数。

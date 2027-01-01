@@ -75,6 +75,7 @@ namespace
         switch (kind)
         {
         case ReportIocKind::Url:
+        case ReportIocKind::RequestPath:
             return limited;
         case ReportIocKind::File:
         case ReportIocKind::Process:
@@ -88,8 +89,8 @@ namespace
     // CategoryOrder：行为汇总的类别顺序。
     int CategoryOrder(const QString& category)
     {
-        static const std::array<const char*, 8> order{"file", "registry", "network", "process", "service",
-            "memory", "thread", "other"}; // 固定顺序。
+        static const std::array<const char*, 10> order{"file", "registry", "network", "process", "service",
+            "memory", "thread", "other", "monitor-file", "etw-context"}; // 固定顺序。
         for (std::size_t index = 0; index < order.size(); ++index)
         {
             if (category == QLatin1String(order[index]))
@@ -136,11 +137,12 @@ struct ReportIocCollector::Impl
     quint64 timelineDropped = 0; // 压缩时移出的候选数。
     std::map<SegmentProcessInstance, quint64> processEvents; // 进程实例 → 事件数。
     std::map<SegmentProcessInstance, QString> commandLines;  // 新进程实例 → 命令行。
-    std::map<quint32, QString> commandByPid;                 // 新进程 PID → 命令行（创建时间未知时用）。
     std::map<Lane, quint64> laneRows; // 各通道已提交记录数。
     quint64 rows = 0;       // 已提交记录数。
     quint64 discarded = 0;  // 丢弃的暂存记录数。
     quint64 undecoded = 0;  // 无法解码的 ETW 记录数。
+    quint64 contextRows = 0;   // 只有报头或端口表推测的记录。
+    quint64 monitorFileRows = 0; // 监控路径的查询，单列且保留原 IOC。
     quint64 flows = 0;      // 网络流记录数。
     quint64 firstUtc = 0;   // 最早 FILETIME。
     quint64 lastUtc = 0;    // 最晚 FILETIME。
@@ -273,7 +275,16 @@ struct ReportIocCollector::Impl
             lastUtc = (std::max)(lastUtc, wall);
         }
         // 2) 进程事件数、行为汇总、IOC。
-        if (facts.event.pid != 0)
+        if (facts.event.attribution == QLatin1String("monitor-path"))
+        {
+            ++monitorFileRows;
+        }
+        else if (facts.event.attribution == QLatin1String("etw-header")
+            || facts.event.attribution == QLatin1String("network-inferred"))
+        {
+            ++contextRows;
+        }
+        else if (facts.event.pid != 0)
         {
             ++processEvents[{facts.event.pid, facts.event.creation}];
         }
@@ -291,10 +302,6 @@ struct ReportIocCollector::Impl
             if (commandLines.size() < kCommandLineLimit)
             {
                 commandLines.try_emplace(SegmentProcessInstance{facts.commandPid, facts.commandCreation}, facts.commandLine);
-            }
-            if (commandByPid.size() < kCommandLineLimit)
-            {
-                commandByPid.try_emplace(facts.commandPid, facts.commandLine);
             }
         }
         // 4) 时间线候选。
@@ -449,20 +456,15 @@ quint64 ReportIocCollector::lastEventUtc() const
     return m_impl->lastUtc;
 }
 
-// 命令行：精确实例优先，其次同 PID。
-QString ReportIocCollector::commandLineFor(quint32 pid, quint64 creation) const
+// 创建时间冲突的命令行不能借给同 PID 的另一代进程。仅 PID 唯一时允许补入未记时间的命令行。
+QString ReportIocCollector::commandLineFor(quint32 pid, quint64 creation, bool uniquePid) const
 {
-    if (pid == 0)
-    {
-        return {};
-    }
+    if (pid == 0 || (!creation && !uniquePid)) return {};
     const auto exact = m_impl->commandLines.find({pid, creation}); // 精确匹配。
-    if (exact != m_impl->commandLines.end())
-    {
-        return exact->second;
-    }
-    const auto byPid = m_impl->commandByPid.find(pid); // 按 PID 匹配。
-    return byPid == m_impl->commandByPid.end() ? QString() : byPid->second;
+    if (exact != m_impl->commandLines.end()) return exact->second;
+    if (!uniquePid) return {};
+    const auto unknown = m_impl->commandLines.find({pid, 0}); // 已知代次冲突时不作回退。
+    return unknown == m_impl->commandLines.end() ? QString() : unknown->second;
 }
 
 // 进程事件数：精确实例，外加（可选）同 PID、创建时间未知的记录。
@@ -489,6 +491,8 @@ quint64 ReportIocCollector::eventsFor(quint32 pid, quint64 creation, bool allowU
 void ReportIocCollector::finish(ReportData& data)
 {
     auto& impl = *m_impl; // 聚合状态。
+    data.coverage.contextRows = impl.contextRows;
+    data.coverage.monitorFileRows = impl.monitorFileRows;
     // 1) IOC：按首次时间（未知在后）、再按原文排序。
     for (std::size_t kind = 0; kind < kReportIocKindCount; ++kind)
     {

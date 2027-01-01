@@ -205,11 +205,16 @@ namespace
     void AppendCrossProcess(Writer& writer, const ReportData& data)
     {
         writer.raw(QStringLiteral("<h3>") + writer.label(QStringLiteral("跨进程操作")) + QStringLiteral("</h3>\n"));
-        writer.note(writer.text(writer.tr(QStringLiteral("数据来源：最近窗口内的记录和保留的候选，共 %1 条，列出 %2 条。"))
+        writer.note(writer.text(writer.tr(QStringLiteral("最近窗口和保留的候选中，已确认跨进程的请求共 %1 条，列出 %2 条。"))
             .arg(data.crossProcessTotal).arg(data.crossProcess.size())));
+        if (data.sameProcessTotal || data.unknownProcessTotal)
+        {
+            writer.note(writer.text(writer.tr(QStringLiteral("另有本进程操作 %1 条，进程身份无法确认的操作 %2 条。"))
+                .arg(data.sameProcessTotal).arg(data.unknownProcessTotal)));
+        }
         if (data.crossProcess.empty())
         {
-            writer.note(writer.label(QStringLiteral("没有跨进程操作。")));
+            writer.note(writer.label(QStringLiteral("未发现身份明确的跨进程操作。")));
             return;
         }
         TableHead(writer, {writer.label(QStringLiteral("发起进程")), writer.label(QStringLiteral("目标")), writer.text(QStringLiteral("API"))});
@@ -225,6 +230,34 @@ namespace
                 + MonoCell(writer.value(item.api, 256)) + QStringLiteral("</tr>\n"));
         }
         writer.raw(QStringLiteral("</tbody></table>\n"));
+    }
+
+    // 事件归属与原始报头分开显示，命中详情和时间线采用同一种写法。
+    QString EventProcess(const Writer& writer, const ReportEventRef& event)
+    {
+        if (event.attribution == QLatin1String("monitor-path"))
+        {
+            return writer.label(QStringLiteral("监控文件访问")) + QStringLiteral(" · PID ") + QString::number(event.contextPid);
+        }
+        if (event.pid == 0 && event.contextPid)
+        {
+            const auto format = event.attribution == QLatin1String("network-inferred")
+                ? QStringLiteral("推测 PID %1") : QStringLiteral("仅报头 PID %1"); // 仅是上下文线索。
+            return writer.text(writer.tr(format).arg(event.contextPid));
+        }
+        return writer.processLabel(event.pid, event.processName);
+    }
+
+    // 只展示解码器明确给出的调用结果，不能从 API 返回推断服务器已接收请求。
+    QString EventName(const Writer& writer, const ReportEventRef& event)
+    {
+        auto label = writer.eventLabel(event); // 事件名已完成转义。
+        if (event.apiSucceeded)
+        {
+            label += QStringLiteral("<br>") + writer.label(*event.apiSucceeded
+                ? QStringLiteral("API 返回成功") : QStringLiteral("API 返回失败"));
+        }
+        return label;
     }
 
     // AppendTimeline：关键行为时间线。
@@ -270,9 +303,9 @@ namespace
                 rules = writer.severityBadge(item.severity) + QStringLiteral("<br>") + writer.value(names.join(QStringLiteral("；")), 1024);
             }
             writer.raw(QStringLiteral("<tr>") + Cell(writer.clock(event.clock))
-                + Cell(writer.processLabel(event.pid, event.processName))
+                + Cell(EventProcess(writer, event))
                 + Cell(writer.categoryLabel(ReportCategoryKey(event.category)))
-                + MonoCell(writer.eventLabel(event))
+                + MonoCell(EventName(writer, event))
                 + MonoCell(writer.value(event.target, 1024))
                 + NumCell(item.repeats)
                 + Cell(rules) + QStringLiteral("</tr>\n"));
@@ -287,7 +320,10 @@ namespace
         writer.raw(QStringLiteral("<h3>") + writer.label(QStringLiteral("数据来源与覆盖范围")) + QStringLiteral("</h3>\n"));
         const auto unknown = writer.tr(QStringLiteral("未知")); // 缺失值的写法。
         const auto orUnknown = [&unknown](const QString& text) { return text.isEmpty() ? unknown : text; };
-        writer.note(writer.label(QStringLiteral("规则按当前规则文件回放，结果可能与采集时不同。")));
+        if (coverage.behaviorState == SegmentBehaviorState::Ready)
+        {
+            writer.note(writer.label(QStringLiteral("规则按当前规则文件回放，结果可能与采集时不同。")));
+        }
         writer.note(writer.text(writer.tr(QStringLiteral("回放规则集：%1（摘要 %2）"))
             .arg(orUnknown(coverage.replayPresetSet), orUnknown(coverage.replaySourceSha256))));
         if (coverage.recordedPresetSet.isEmpty() && coverage.recordedSourceSha256.isEmpty())
@@ -303,6 +339,10 @@ namespace
             {
                 writer.note(writer.label(QStringLiteral("回放用的规则与采集时不同。")), true);
             }
+        }
+        if (coverage.behaviorState != SegmentBehaviorState::Ready)
+        {
+            return; // 未运行时仅列出配置来源和诊断。
         }
         // 命中记录的覆盖：全采样命中数、列出数、上限与补读失败。
         quint64 eligible = 0; // 全采样命中记录数。
@@ -331,8 +371,8 @@ namespace
             + writer.value(RuleTitle(writer, behavior), 512) + QStringLiteral("</h4>\n<table class=\"kv\"><tbody>\n"));
         // 1) 命中的事件。
         writer.row(writer.label(QStringLiteral("时间")), writer.clock(hit.event.clock));
-        writer.row(writer.label(QStringLiteral("进程")), writer.processLabel(hit.event.pid, hit.event.processName));
-        writer.row(writer.label(QStringLiteral("事件")), writer.eventLabel(hit.event), true);
+        writer.row(writer.label(QStringLiteral("进程")), EventProcess(writer, hit.event));
+        writer.row(writer.label(QStringLiteral("事件")), EventName(writer, hit.event), true);
         writer.row(writer.label(QStringLiteral("对象")), writer.value(hit.event.target), true);
         // 2) 规则身份与来源署名。
         const auto summary = QString::fromStdString(writer.chinese() && !behavior.summaryZh.empty()
@@ -404,6 +444,12 @@ void AppendProcessSection(Writer& writer, const ReportData& data)
     writer.raw(QStringLiteral("<h3>") + writer.label(QStringLiteral("进程树")) + QStringLiteral("</h3>\n"));
     writer.note(writer.label(QStringLiteral(
         "数据来源：采样中带 PID 与创建时间的进程创建记录（全采样）。只有 ETW 的采样没有父子关系，进程平铺显示。")));
+    // 两类记录仍进入全量统计和 IOC，未作为目标进程主动操作计数。
+    if (data.coverage.contextRows || data.coverage.monitorFileRows)
+    {
+        writer.note(writer.text(writer.tr(QStringLiteral("仅有上下文的记录 %1 条，监控文件访问 %2 条。两类记录均未计入进程事件数。"))
+            .arg(data.coverage.contextRows).arg(data.coverage.monitorFileRows)));
+    }
     AppendProcessTree(writer, data);
     AppendCrossProcess(writer, data);
     AppendTimeline(writer, data);
@@ -503,7 +549,19 @@ void AppendIocSection(Writer& writer, const ReportData& data)
     // 3) IOC 清单。
     writer.raw(QStringLiteral("<h3>") + writer.label(QStringLiteral("IOC 清单")) + QStringLiteral("</h3>\n"));
     writer.note(writer.label(QStringLiteral("哈希包括采集时记录的落地文件哈希，以及导出时现算的目标映像哈希。")));
+    if (coverage.selectedFileReferences)
+    {
+        writer.note(writer.label(QStringLiteral("选定文件的哈希也计入清单，选定文件引用单独统计。")));
+    }
     writer.note(writer.label(QStringLiteral("IP 的进程归属来自端口表时标为推测。")));
+    if (coverage.contextRows || coverage.monitorFileRows)
+    {
+        writer.note(writer.label(QStringLiteral("仅有 ETW 报头的 PID 标为推测。监控文件按路径和 PID 识别。")));
+    }
+    if (!data.iocs[static_cast<std::size_t>(ReportIocKind::RequestPath)].entries.empty())
+    {
+        writer.note(writer.label(QStringLiteral("请求路径单独列出。API 返回结果只说明本次调用的状态。")));
+    }
     writer.note(writer.text(writer.tr(QStringLiteral("网页里每类最多显示 %1 项，完整清单见同名 JSON 文件。")).arg(kIocRowsShown)));
     bool any = false; // 是否有任何 IOC。
     for (std::size_t kind = 0; kind < kReportIocKindCount; ++kind)

@@ -1,4 +1,5 @@
 #include "BehaviorReportModel.h"
+#include "BehaviorReportPolicy.h"
 #include "BehaviorRuleSeverity.h"
 
 #include <QDateTime>
@@ -234,104 +235,10 @@ QString ReportCategoryKey(quint16 category)
     }
 }
 
-// 原操作键归入操作类；顺序决定优先级（删除先于写入，域名解析先于查询）。
+// 输入原始操作键，输出由 HTML 和 JSON 共用的操作分类。保留大小写原文供核对。
 QString ReportOperationClass(const QString& operation)
 {
-    const auto op = operation.toLower(); // 小写的原操作键。
-    const auto has = [&op](const char* needle) { return op.contains(QLatin1String(needle)); };
-    if (has("name-query") || has("dns"))
-    {
-        return QStringLiteral("dns");
-    }
-    if (has("callback-process") || has("process-start") || has("process.start"))
-    {
-        return QStringLiteral("start");
-    }
-    if (has("callback-thread"))
-    {
-        return QStringLiteral("create");
-    }
-    if (has("exit"))
-    {
-        return QStringLiteral("exit");
-    }
-    if (has("delete"))
-    {
-        return QStringLiteral("delete");
-    }
-    if (has("rename") || has("move"))
-    {
-        return QStringLiteral("rename");
-    }
-    if (has("copy"))
-    {
-        return QStringLiteral("copy");
-    }
-    if (has("allocation"))
-    {
-        return QStringLiteral("allocate");
-    }
-    if (has("protection"))
-    {
-        return QStringLiteral("protect");
-    }
-    if (has("apc"))
-    {
-        return QStringLiteral("apc");
-    }
-    if (has("section-map") || has("unmap"))
-    {
-        return QStringLiteral("map");
-    }
-    if (has("context"))
-    {
-        return QStringLiteral("context");
-    }
-    if (has("resume") || has("suspend"))
-    {
-        return QStringLiteral("suspend-resume");
-    }
-    if (has("write") || has("setvalue"))
-    {
-        return QStringLiteral("write");
-    }
-    if (has("create"))
-    {
-        return QStringLiteral("create");
-    }
-    if (has("load"))
-    {
-        return QStringLiteral("load");
-    }
-    if (has("tcp") || has("udp") || has("session") || has("connect"))
-    {
-        return QStringLiteral("connect");
-    }
-    if (has("request"))
-    {
-        return QStringLiteral("request");
-    }
-    if (has("query") || has("enumerat"))
-    {
-        return QStringLiteral("query");
-    }
-    if (has("open"))
-    {
-        return QStringLiteral("open");
-    }
-    if (has("read"))
-    {
-        return QStringLiteral("read");
-    }
-    if (has("control"))
-    {
-        return QStringLiteral("control");
-    }
-    if (has("hook"))
-    {
-        return QStringLiteral("hook");
-    }
-    return QStringLiteral("other");
+    return QString::fromLatin1(policy::Operation(operation.toLower().toStdString()));
 }
 
 // 通道转稳定键，与读侧目录名保持一致。
@@ -399,6 +306,7 @@ QString ReportIocKindKey(ReportIocKind kind)
     case ReportIocKind::Domain: return QStringLiteral("domains");
     case ReportIocKind::Ip: return QStringLiteral("ips");
     case ReportIocKind::Url: return QStringLiteral("urls");
+    case ReportIocKind::RequestPath: return QStringLiteral("request_paths");
     case ReportIocKind::Hash: return QStringLiteral("hashes");
     case ReportIocKind::Process: return QStringLiteral("processes");
     case ReportIocKind::CommandLine: return QStringLiteral("command_lines");
@@ -448,7 +356,8 @@ void ComputeReportVerdict(ReportData& data)
     incomplete = incomplete || (coverage.network && coverage.network->end != SegmentEnd::Complete);
     incomplete = incomplete || coverage.iocFromWindowOnly || coverage.iocUnavailable || coverage.etwRowsUndecoded > 0;
     incomplete = incomplete || !coverage.historyError.isEmpty() || coverage.earlierHitPagesFailed;
-    incomplete = incomplete || !coverage.fileArtifactError.isEmpty();
+    incomplete = incomplete || !coverage.fileArtifactError.isEmpty() || !coverage.captureLimitations.isEmpty();
+    incomplete = incomplete || coverage.qtArchiveDropped.value_or(0) != 0;
     incomplete = incomplete || (coverage.behaviorState == SegmentBehaviorState::Ready && data.hitRowsListed < eligible);
     data.incomplete = incomplete;
 }

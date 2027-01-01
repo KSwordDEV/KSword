@@ -102,6 +102,9 @@ namespace
             {"category", Str(ReportCategoryKey(event.category))},
             {"source_kind", Str(event.sourceKind)},
             {"pid", Num(event.pid)},
+            {"attribution", Str(event.attribution)},
+            {"context_pid", Num(event.contextPid)},
+            {"api_succeeded", event.apiSucceeded ? Flag(*event.apiSucceeded) : json::JsonValue::makeNull()},
             {"process_creation", Big(event.creation)},
             {"process_name", Str(event.processName)},
             {"event", Str(event.event)},
@@ -163,7 +166,8 @@ namespace
             {"state", Str(StateKey(coverage.behaviorState))},
             {"error", Str(coverage.behaviorError)},
             {"history_error", Str(coverage.historyError)},
-            {"replayed_with_current_rules", Flag(true)},
+            {"replayed_with_current_rules", Flag(coverage.behaviorState == SegmentBehaviorState::Ready)},
+            {"legacy_duplicate_ids_removed", Flag(coverage.legacyRules)},
             {"replay_preset_set", Str(coverage.replayPresetSet)},
             {"replay_rule_sha256", Str(coverage.replaySourceSha256)},
             {"recorded_preset_set", Str(coverage.recordedPresetSet)},
@@ -190,6 +194,10 @@ namespace
             {"rules", rules},
             {"qt_archive_dropped", coverage.qtArchiveDropped ? Num(*coverage.qtArchiveDropped) : json::JsonValue::makeNull()},
             {"capture_integrity", Embedded(coverage.captureIntegrityJson)},
+            {"capture_limitations", List(coverage.captureLimitations)},
+            {"context_only_rows", Num(coverage.contextRows)},
+            {"monitor_file_rows", Num(coverage.monitorFileRows)},
+            {"selected_file_references", Num(coverage.selectedFileReferences)},
             {"file_artifact_error", Str(coverage.fileArtifactError)},
             {"file_artifacts", Num(coverage.fileArtifacts)},
             {"callback_batch", Flag(coverage.hasCallbackBatch)},
@@ -270,6 +278,8 @@ namespace
         {
             requests.push_back(json::JsonValue::makeObject(Object{
                 {"actor_pid", Num(item.actorPid)},
+                {"actor_creation", Big(item.actorCreation)},
+                {"target_creation", Big(item.targetCreation)},
                 {"actor_name", Str(item.actorName)},
                 {"target_pid", Num(item.targetPid)},
                 {"target_tid", Num(item.targetTid)},
@@ -282,6 +292,8 @@ namespace
             {"nodes_truncated", Flag(data.processesTruncated)},
             {"cross_process", json::JsonValue::makeArray(std::move(requests))},
             {"cross_process_total", Num(data.crossProcessTotal)},
+            {"same_process_total", Num(data.sameProcessTotal)},
+            {"unresolved_process_total", Num(data.unknownProcessTotal)},
             {"cross_process_limit", Num(kReportCrossProcessLimit)}});
     }
 
@@ -338,6 +350,8 @@ namespace
                 {"rule", Ksword::BehaviorAnalysis::Rules::ApiPresetBehaviorDocument(hit.behavior)}}));
         }
         return json::JsonValue::makeObject(Object{
+            {"state", Str(StateKey(data.coverage.behaviorState))},
+            {"error", Str(data.coverage.behaviorError)},
             {"stats", json::JsonValue::makeArray(std::move(stats))},
             {"hits", json::JsonValue::makeArray(std::move(hits))},
             {"listed_rows", Num(data.hitRowsListed)},
@@ -418,7 +432,8 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
         {"verdict", json::JsonValue::makeObject(Object{
             {"level", Str(ReportVerdictKey(data.verdict))},
             {"incomplete", Flag(data.incomplete)},
-            {"basis", json::JsonValue::makeString("highest-matched-rule-severity")}})},
+            {"basis", json::JsonValue::makeString(data.verdict == ReportVerdict::RulesNotRun
+                ? "rules-not-run" : "highest-matched-rule-severity")}})},
         {"coverage", CoverageJson(data.coverage)},
         {"target", TargetJson(data.target)},
         {"capture", CaptureJson(data.capture)},
