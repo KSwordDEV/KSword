@@ -120,6 +120,10 @@ namespace ks::ui
         if (existing != m_entries.cend())
             return existing->command.context == command.context && existing->command.defaults == command.defaults;
         command.binding = command.defaults;
+        // 冲突字段只由登记表裁决写入；调用方传入的旧快照值一律清掉。
+        command.conflictState = ConflictState::None;
+        command.blockedBinding = {};
+        command.conflictIds.clear();
         QSettings settings(m_settingsPath, QSettings::IniFormat);
         const QString key = QStringLiteral("shortcuts/") + command.id;
         if (command.editable && settings.contains(key))
@@ -131,12 +135,15 @@ namespace ks::ui
         }
         const QString id = command.id;
         m_entries.insert(id, {std::move(command), {}});
-        auto& installed = m_entries[id].command;
-        if (installed.binding != installed.defaults && !conflicts(id, installed.binding).isEmpty())
+        // effective：新动作的生效绑定（已保存的自定义值或默认值）。
+        // 与已登记动作冲突时按统一规则裁决，结果与登记先后无关；默认键因冲突暂停时不写入设置。
+        const QKeySequence effective = m_entries[id].command.binding;
+        if (!effective.isEmpty())
         {
-            installed.binding = {};
-            installed.restriction = i18n::sourceText(QStringLiteral("已保存的绑定存在冲突，当前未启用；请重新设置。"));
+            settle(id, effective);
         }
+        // 固定手势登记时可能让某个自定义绑定让位，改变其它未启用动作的占用者，统一重新裁决一次。
+        settleBlockedBindings();
         ++m_revision;
         return true;
     }
@@ -262,6 +269,21 @@ namespace ks::ui
 
     QStringList ShortcutRegistry::conflicts(const QString& id, const QKeySequence& keys) const
     {
+        // 把占用者 ID 换成显示标题，供改绑失败提示使用；判定本身在 conflictingIds 里。
+        QStringList result;
+        for (const QString& ownerId : conflictingIds(id, keys))
+        {
+            const auto owner = m_entries.constFind(ownerId);   // owner：占用者条目（conflictingIds 只返回已登记 ID）。
+            if (owner != m_entries.cend())
+            {
+                result.append(i18n::displayText(owner->command.title));
+            }
+        }
+        return result;
+    }
+
+    QStringList ShortcutRegistry::conflictingIds(const QString& id, const QKeySequence& keys) const
+    {
         QStringList result;
         const auto entry = m_entries.constFind(id);
         if (entry == m_entries.cend() || keys.isEmpty()) return result;
@@ -289,9 +311,192 @@ namespace ks::ui
                         for (const QKeySequence& alternate : shortcut->keys())
                             if (!alternate.isEmpty() && (keys.matches(alternate) != QKeySequence::NoMatch
                                 || alternate.matches(keys) != QKeySequence::NoMatch)) matches = true;
-            if (overlap && matches) result.append(i18n::displayText(command.title));
+            if (overlap && matches) result.append(command.id);
         }
+        // 按 ID 排序：提示文字与冲突裁决都不依赖哈希遍历顺序。
+        result.sort();
         return result;
+    }
+
+    bool ShortcutRegistry::isCustomBinding(const Command& command)
+    {
+        return !command.binding.isEmpty() && command.binding != command.defaults;
+    }
+
+    bool ShortcutRegistry::applyToTargets(const QString& id, const QKeySequence& keys, const QKeySequence& previous, QString* error)
+    {
+        const auto entry = m_entries.constFind(id);
+        if (entry == m_entries.cend()) return false;
+        // targets：先复制一份；目标回调可能再登记动作，使登记表重排、原迭代器失效。
+        const auto targets = entry->targets;
+        for (const Target& target : targets)
+        {
+            if (target.owner && !target.setter(keys, error))
+            {
+                // 任一目标拒绝：全部目标恢复 previous，保持“要么全部生效、要么全部不变”。
+                for (const Target& rollbackTarget : targets)
+                {
+                    if (rollbackTarget.owner) rollbackTarget.setter(previous, nullptr);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool ShortcutRegistry::commitBinding(const QString& id, const QKeySequence& keys, ConflictState state,
+        const QKeySequence& blocked, const QStringList& owners, QVector<Undo>* undo)
+    {
+        const auto entry = m_entries.constFind(id);
+        if (entry == m_entries.cend()) return false;
+        // before：改动前的状态；绑定没变时不调用目标回调。
+        const Command before = entry->command;
+        const bool bindingChanged = keys != before.binding;
+        if (bindingChanged && !applyToTargets(id, keys, before.binding, nullptr)) return false;
+        // 目标回调可能使登记表重排：重新查找后再写入。
+        auto current = m_entries.find(id);
+        if (current == m_entries.end()) return false;
+        Command& command = current->command;
+        const bool changed = bindingChanged || command.conflictState != state
+            || command.blockedBinding != blocked || command.conflictIds != owners;
+        command.binding = keys;
+        command.conflictState = state;
+        command.blockedBinding = blocked;
+        command.conflictIds = owners;
+        if (undo) undo->push_back({id, before});
+        if (bindingChanged) refreshToolTips(id);
+        // 只有状态真的变化才推进版本号，避免管理窗口无谓重建列表。
+        if (changed) ++m_revision;
+        return true;
+    }
+
+    void ShortcutRegistry::rollback(const QVector<Undo>& undo)
+    {
+        // 逆序撤销：后改的先恢复，目标绑定与登记表状态一起回到裁决前。
+        for (auto it = undo.crbegin(); it != undo.crend(); ++it)
+        {
+            const auto entry = m_entries.constFind(it->id);
+            if (entry == m_entries.cend()) continue;
+            const QKeySequence current = entry->command.binding;   // current：撤销前目标持有的绑定。
+            if (current != it->before.binding)
+            {
+                applyToTargets(it->id, it->before.binding, current, nullptr);
+            }
+            auto restored = m_entries.find(it->id);
+            if (restored == m_entries.end()) continue;
+            restored->command.binding = it->before.binding;
+            restored->command.conflictState = it->before.conflictState;
+            restored->command.blockedBinding = it->before.blockedBinding;
+            restored->command.conflictIds = it->before.conflictIds;
+            refreshToolTips(it->id);
+        }
+        if (!undo.isEmpty()) ++m_revision;
+    }
+
+    // 冲突裁决规则（与登记先后无关；默认键因冲突暂停时不写入设置）：
+    // 1. 固定手势（editable=false）始终保留，与它冲突的自定义绑定不启用。
+    // 2. 用户保存的自定义绑定优先于可编辑动作的默认绑定，被占用的默认绑定暂停。
+    // 3. 两个自定义绑定冲突时，已生效的一方保留，另一方暂不启用（设置中的值保留）。
+    // 4. 默认键之间（含固定手势的默认键）的重叠由目录设计负责，这里不裁决，与以往行为一致。
+    // 5. rebind() 正在提交的动作不会被要求让位。
+    // 占用解除后，settleBlockedBindings() 按同一规则自动恢复未启用的绑定。
+    bool ShortcutRegistry::settle(const QString& id, const QKeySequence& wanted)
+    {
+        const auto entry = m_entries.constFind(id);
+        if (entry == m_entries.cend() || wanted.isEmpty()) return false;
+        // fixed：本动作是否为固定手势；custom：期望绑定是否为用户自定义值。
+        const bool fixed = !entry->command.editable;
+        const bool custom = wanted != entry->command.defaults;
+        // 第一步：把占用者分成“阻止本动作生效”和“需要让位”两组。
+        QStringList blockers;   // blockers：使本动作不能生效的占用者。
+        QStringList yielding;   // yielding：需要改为未启用的占用者。
+        for (const QString& ownerId : conflictingIds(id, wanted))
+        {
+            const auto owner = m_entries.constFind(ownerId);
+            if (owner == m_entries.cend()) continue;
+            const bool ownerCustom = isCustomBinding(owner->command);
+            const bool ownerLocked = ownerId == m_rebindingId;   // ownerLocked：用户正在提交的动作不让位。
+            if (fixed)
+            {
+                // 规则 1/4：固定手势只让自定义绑定让位；默认键之间的重叠不裁决。
+                if (ownerCustom && !ownerLocked) yielding.append(ownerId);
+                continue;
+            }
+            if (ownerCustom)
+            {
+                // 规则 2/3：已生效的自定义绑定阻止默认键，也阻止后来的自定义绑定。
+                blockers.append(ownerId);
+                continue;
+            }
+            if (!owner->command.editable)
+            {
+                // 规则 1/4：固定手势阻止自定义绑定；与默认键的重叠不裁决。
+                if (custom) blockers.append(ownerId);
+                continue;
+            }
+            if (custom)
+            {
+                // 规则 2/5：自定义绑定让可编辑的默认键让位；正在提交的动作除外。
+                if (ownerLocked) blockers.append(ownerId);
+                else yielding.append(ownerId);
+            }
+        }
+        // state：本动作不能生效时记录的冲突状态。
+        const ConflictState state = custom ? ConflictState::SavedBindingRejected : ConflictState::DefaultSuspended;
+        // 第二步：被阻止时只把本动作改为未启用（define 时没有目标；恢复时目标本来就是空绑定）。
+        if (!blockers.isEmpty())
+        {
+            commitBinding(id, {}, state, wanted, blockers, nullptr);
+            return false;
+        }
+        // 第三步：让位者逐个改为未启用，再让本动作生效；任一目标拒绝更新时撤销本次裁决。
+        QVector<Undo> undo;   // undo：本次裁决已做的改动，失败时逆序撤销。
+        bool applied = true;
+        for (const QString& ownerId : yielding)
+        {
+            const auto owner = m_entries.constFind(ownerId);
+            if (owner == m_entries.cend()) continue;
+            const QKeySequence ownerKeys = owner->command.binding;
+            const ConflictState ownerState = isCustomBinding(owner->command)
+                ? ConflictState::SavedBindingRejected : ConflictState::DefaultSuspended;
+            if (!commitBinding(ownerId, {}, ownerState, ownerKeys, {id}, &undo))
+            {
+                applied = false;
+                break;
+            }
+        }
+        if (applied && commitBinding(id, wanted, ConflictState::None, {}, {}, &undo)) return true;
+        rollback(undo);
+        // 固定手势不会被暂停：目标拒绝更新时保持原状。
+        if (fixed) return true;
+        commitBinding(id, {}, state, wanted, yielding, nullptr);
+        return false;
+    }
+
+    void ShortcutRegistry::settleBlockedBindings()
+    {
+        if (m_settlingBlocked) return;
+        QScopedValueRollback<bool> settling(m_settlingBlocked, true);
+        // 第一步：收集未启用的动作；自定义绑定先裁决（它们可能让默认键让位），各自按 ID 排序。
+        QStringList customIds;    // customIds：已保存自定义绑定暂不启用的动作。
+        QStringList defaultIds;   // defaultIds：默认绑定暂停的动作。
+        for (auto it = m_entries.cbegin(); it != m_entries.cend(); ++it)
+        {
+            if (it->command.conflictState == ConflictState::SavedBindingRejected) customIds.append(it.key());
+            else if (it->command.conflictState == ConflictState::DefaultSuspended) defaultIds.append(it.key());
+        }
+        if (customIds.isEmpty() && defaultIds.isEmpty()) return;
+        customIds.sort();
+        defaultIds.sort();
+        // 第二步：逐个重新裁决；占用已解除的恢复原绑定，仍被占用的更新占用者。
+        for (const QString& id : customIds + defaultIds)
+        {
+            const auto entry = m_entries.constFind(id);
+            if (entry == m_entries.cend() || entry->command.conflictState == ConflictState::None) continue;
+            if (id == m_rebindingId) continue;
+            const QKeySequence wanted = entry->command.blockedBinding;   // wanted：此前因冲突未启用的绑定。
+            settle(id, wanted);
+        }
     }
 
     bool ShortcutRegistry::fail(QString* error, const QString& message) const
@@ -309,21 +514,17 @@ namespace ks::ui
         if (!it->command.editable) return fail(error, i18n::displayText(it->command.restriction));
         if (!it->command.sequence && keys.count() > 1)
             return fail(error, i18n::sourceText(QStringLiteral("此动作只支持单个组合键。")));
-        if (keys == it->command.binding) return true;
+        // 因冲突未启用的动作即使按键相同（例如清除绑定）也继续提交：保存用户的明确选择并清掉冲突标记。
+        if (keys == it->command.binding && it->command.conflictState == ConflictState::None) return true;
         const QStringList occupied = conflicts(id, keys);
         if (!occupied.isEmpty())
             return fail(error, i18n::sourceText(QStringLiteral("快捷键已被以下动作占用：%1"))
                 .arg(occupied.join(QStringLiteral("、"))));
+        // rebinding：提交期间（含随后的自动恢复）此动作不会被自动裁决要求让位。
+        QScopedValueRollback<QString> rebinding(m_rebindingId, id);
         const QKeySequence previous = it->command.binding;
         const auto targets = it->targets;
-        for (const Target& target : targets)
-        {
-            if (target.owner && !target.setter(keys, error))
-            {
-                for (const Target& rollback : targets) if (rollback.owner) rollback.setter(previous, nullptr);
-                return false;
-            }
-        }
+        if (!applyToTargets(id, keys, previous, error)) return false;
         QSettings settings(m_settingsPath, QSettings::IniFormat);
         const QString settingKey = QStringLiteral("shortcuts/") + id;
         const bool hadSetting = settings.contains(settingKey);
@@ -337,8 +538,14 @@ namespace ks::ui
             for (const Target& target : targets) if (target.owner) target.setter(previous, nullptr);
             return fail(error, i18n::sourceText(QStringLiteral("无法保存设置，请检查配置目录的写入权限。")));
         }
-        m_entries[id].command.binding = keys;
+        Command& command = m_entries[id].command;   // command：已提交动作的登记状态。
+        command.binding = keys;
+        command.conflictState = ConflictState::None;
+        command.blockedBinding = {};
+        command.conflictIds.clear();
         refreshToolTips(id);
+        // 改绑可能释放了旧按键：重新裁决因冲突未启用的动作，占用已解除的自动恢复。
+        settleBlockedBindings();
         ++m_revision;
         return true;
     }

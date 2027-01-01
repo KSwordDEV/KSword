@@ -120,6 +120,139 @@ namespace
         });
         check(registry.rebind("reentrant", QKeySequence("Ctrl+T"), &error), "target may cause registry rehash safely");
     }
+
+    // seedShortcut 作用：在测试设置文件里预置一条“旧版本保存的”快捷键覆盖值。
+    // 入参 path：测试设置文件；id：动作 ID；keys：PortableText 形式的按键，传 nullptr 表示删除该覆盖值。
+    void seedShortcut(const QString& path, const char* id, const char* keys)
+    {
+        QSettings seed(path, QSettings::IniFormat);            // seed：直接写设置文件，模拟升级前留下的配置。
+        const QString key = QStringLiteral("shortcuts/") + QString::fromLatin1(id);
+        if (keys == nullptr)
+        {
+            seed.remove(key);
+        }
+        else
+        {
+            seed.setValue(key, QString::fromLatin1(keys));
+        }
+        seed.sync();
+    }
+
+    // commandOf 作用：从登记表快照里取出指定动作；找不到时返回空动作（id 为空）。
+    ks::ui::ShortcutRegistry::Command commandOf(const ks::ui::ShortcutRegistry& registry, const QString& id)
+    {
+        for (const auto& command : registry.snapshot())
+        {
+            if (command.id == id)
+            {
+                return command;
+            }
+        }
+        return {};
+    }
+
+    // shortcutConflictTests 作用：验证新默认键与旧版本保存的自定义绑定冲突时的裁决：
+    // 自定义绑定优先、与登记先后无关、暂停的默认键不写设置、占用解除后自动恢复、固定手势不让位、默认键之间不裁决。
+    // 入参 path：与 shortcutTests 共用的测试设置文件（本函数的动作 ID 都以 conflict. 开头，互不干扰）。
+    void shortcutConflictTests(const QString& path)
+    {
+        using ks::ui::ShortcutRegistry;
+        using State = ShortcutRegistry::ConflictState;
+        QString error;   // error：改绑失败时的提示文字。
+        const QKeySequence ctrlI("Ctrl+I");   // ctrlI：旧版本里用户给“结束进程”设的键，也是新版本“展开详情”的默认键。
+
+        // 场景一：用户自定义的动作先登记，新版本的默认键后登记（进程列表 Ctrl+I 的真实顺序）。
+        seedShortcut(path, "conflict.terminate", "Ctrl+I");
+        ShortcutRegistry upgraded(nullptr, path);
+        check(upgraded.define({"conflict.terminate", "Terminate", "process", {}, QKeySequence("Alt+E"), {}}), "conflict: define customised command");
+        check(upgraded.define({"conflict.toggle", "Toggle", "process", {}, ctrlI, {}}), "conflict: define new default after it");
+        check(upgraded.binding("conflict.terminate") == ctrlI, "conflict: saved custom binding keeps its key");
+        check(upgraded.binding("conflict.toggle").isEmpty(), "conflict: clashing new default is disabled");
+        const ShortcutRegistry::Command toggle = commandOf(upgraded, "conflict.toggle");
+        check(toggle.conflictState == State::DefaultSuspended && toggle.blockedBinding == ctrlI
+            && toggle.conflictIds == QStringList{QStringLiteral("conflict.terminate")}, "conflict: suspended default records key and owner");
+        check(!QSettings(path, QSettings::IniFormat).contains("shortcuts/conflict.toggle"), "conflict: suspended default is not persisted");
+        QObject toggleOwner;
+        QKeySequence toggleApplied = ctrlI;   // toggleApplied：后创建的真实目标收到的绑定。
+        upgraded.attach("conflict.toggle", &toggleOwner, [&](const QKeySequence& keys, QString*) { toggleApplied = keys; return true; });
+        check(toggleApplied.isEmpty(), "conflict: target created later receives the empty binding");
+        QKeyEvent ctrlIEvent(QEvent::KeyPress, Qt::Key_I, Qt::ControlModifier);
+        check(!upgraded.matches("conflict.toggle", &ctrlIEvent) && upgraded.matches("conflict.terminate", &ctrlIEvent),
+            "conflict: only the saved binding answers the key");
+        check(!upgraded.restoreDefault("conflict.toggle", &error) && !error.isEmpty(), "conflict: default cannot be restored while occupied");
+
+        // 场景二：登记顺序反过来（默认键先登记且已有目标），结果必须与场景一相同。
+        ShortcutRegistry reversed(nullptr, path);
+        check(reversed.define({"conflict.toggle", "Toggle", "process", {}, ctrlI, {}}), "conflict: define default first");
+        QObject reversedOwner;
+        QKeySequence reversedApplied;   // reversedApplied：默认键先登记时其目标当前持有的绑定。
+        reversed.attach("conflict.toggle", &reversedOwner, [&](const QKeySequence& keys, QString*) { reversedApplied = keys; return true; });
+        check(reversedApplied == ctrlI, "conflict: default applied before the customised command exists");
+        check(reversed.define({"conflict.terminate", "Terminate", "process", {}, QKeySequence("Alt+E"), {}}), "conflict: define customised command second");
+        check(reversed.binding("conflict.terminate") == ctrlI && reversed.binding("conflict.toggle").isEmpty(),
+            "conflict: result does not depend on definition order");
+        check(reversedApplied.isEmpty(), "conflict: existing target of the yielding default is cleared");
+
+        // 场景三：占用者改回自己的默认键后，暂停的默认键自动恢复，仍然不写设置。
+        check(reversed.rebind("conflict.terminate", QKeySequence("Alt+E"), &error), "conflict: owner moves to another key");
+        check(reversed.binding("conflict.toggle") == ctrlI && reversedApplied == ctrlI, "conflict: suspended default resumes once free");
+        check(commandOf(reversed, "conflict.toggle").conflictState == State::None, "conflict: resumed default clears the marker");
+        check(!QSettings(path, QSettings::IniFormat).contains("shortcuts/conflict.toggle"), "conflict: resumed default still has no override");
+
+        // 场景四：用户为暂停的动作另选按键，保存后冲突标记清除。
+        check(upgraded.rebind("conflict.toggle", QKeySequence("Ctrl+K"), &error), "conflict: suspended command accepts another key");
+        check(toggleApplied == QKeySequence("Ctrl+K") && commandOf(upgraded, "conflict.toggle").conflictState == State::None,
+            "conflict: choosing another key clears the marker");
+        check(QSettings(path, QSettings::IniFormat).value("shortcuts/conflict.toggle").toString() == QStringLiteral("Ctrl+K"),
+            "conflict: the chosen key is persisted");
+
+        // 场景五：用户明确清除暂停的动作，空绑定被保存，冲突标记清除。
+        seedShortcut(path, "conflict.terminate", "Ctrl+I");
+        seedShortcut(path, "conflict.toggle", nullptr);
+        ShortcutRegistry cleared(nullptr, path);
+        cleared.define({"conflict.terminate", "Terminate", "process", {}, QKeySequence("Alt+E"), {}});
+        cleared.define({"conflict.toggle", "Toggle", "process", {}, ctrlI, {}});
+        check(cleared.rebind("conflict.toggle", {}, &error), "conflict: suspended command can be cleared explicitly");
+        const QSettings afterClear(path, QSettings::IniFormat);   // afterClear：清除后重新读取的设置。
+        check(afterClear.contains("shortcuts/conflict.toggle") && afterClear.value("shortcuts/conflict.toggle").toString().isEmpty()
+            && commandOf(cleared, "conflict.toggle").conflictState == State::None, "conflict: explicit clear is saved and replaces the marker");
+
+        // 场景六：两个已保存的自定义绑定冲突，已生效的一方保留，另一方等待且设置值保留，占用解除后恢复。
+        seedShortcut(path, "conflict.first", "Ctrl+J");
+        seedShortcut(path, "conflict.second", "Ctrl+J");
+        ShortcutRegistry saved(nullptr, path);
+        saved.define({"conflict.first", "First", "page", {}, QKeySequence("Ctrl+1"), {}});
+        saved.define({"conflict.second", "Second", "page", {}, QKeySequence("Ctrl+2"), {}});
+        const ShortcutRegistry::Command second = commandOf(saved, "conflict.second");
+        check(saved.binding("conflict.first") == QKeySequence("Ctrl+J") && second.binding.isEmpty()
+            && second.conflictState == State::SavedBindingRejected && second.blockedBinding == QKeySequence("Ctrl+J"),
+            "conflict: later saved binding waits behind the active one");
+        check(QSettings(path, QSettings::IniFormat).value("shortcuts/conflict.second").toString() == QStringLiteral("Ctrl+J"),
+            "conflict: waiting saved binding stays in settings");
+        check(saved.rebind("conflict.first", QKeySequence("Ctrl+3"), &error) && saved.binding("conflict.second") == QKeySequence("Ctrl+J"),
+            "conflict: waiting saved binding resumes after the owner moves");
+
+        // 场景七：固定手势后登记，与它冲突的自定义绑定让位（目标同步清空），固定手势保留。
+        seedShortcut(path, "conflict.custom", "Ctrl+Alt+F11");
+        ShortcutRegistry recovery(nullptr, path);
+        recovery.define({"conflict.custom", "Custom", "page", {}, QKeySequence("Ctrl+4"), {}});
+        QObject customOwner;
+        QKeySequence customApplied;   // customApplied：自定义绑定目标当前持有的绑定。
+        recovery.attach("conflict.custom", &customOwner, [&](const QKeySequence& keys, QString*) { customApplied = keys; return true; });
+        ShortcutRegistry::Command fixed{"conflict.fixed", "Fixed", "system", "Fixed recovery", QKeySequence("Ctrl+Alt+F11"), {}};
+        fixed.editable = false;
+        check(recovery.define(fixed), "conflict: define fixed gesture after a saved binding");
+        check(recovery.binding("conflict.fixed") == QKeySequence("Ctrl+Alt+F11") && recovery.binding("conflict.custom").isEmpty()
+            && customApplied.isEmpty(), "conflict: fixed gesture wins over the saved binding");
+        check(commandOf(recovery, "conflict.custom").conflictState == State::SavedBindingRejected, "conflict: saved binding behind a fixed gesture is marked");
+
+        // 场景八：两个默认键相同的动作不裁决，保持以往行为（由目录设计和 Qt 作用域区分）。
+        ShortcutRegistry overlapping(nullptr, path);
+        overlapping.define({"conflict.d1", "D1", "process", {}, QKeySequence("Ctrl+U"), {}});
+        overlapping.define({"conflict.d2", "D2", "process", {}, QKeySequence("Ctrl+U"), {}});
+        check(overlapping.binding("conflict.d1") == QKeySequence("Ctrl+U") && overlapping.binding("conflict.d2") == QKeySequence("Ctrl+U")
+            && commandOf(overlapping, "conflict.d2").conflictState == State::None, "conflict: overlapping defaults are left unchanged");
+    }
     void taskTests(const QString& path)
     {
         using ks::ui::BackgroundTaskRegistry;
@@ -339,6 +472,7 @@ int main(int argc, char** argv)
     }
     check(directory.exists(), "fixed test output directory");
     shortcutTests(shortcuts);
+    shortcutConflictTests(shortcuts);
     taskTests(polling);
     cpuAccountingTests();
     nativeCpuTests();

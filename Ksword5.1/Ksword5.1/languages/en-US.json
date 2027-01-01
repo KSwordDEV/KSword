@@ -8174,6 +8174,10 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "未启用（冲突：%1）": "Disabled (conflict: %1)",
+    "默认快捷键 %1 与“%2”的自定义绑定冲突，当前未启用。修改“%2”的快捷键后自动恢复，也可为此动作另设快捷键。": "Default shortcut %1 conflicts with the custom binding of \"%2\" and is disabled. It returns automatically after the shortcut of \"%2\" changes, or you can assign another shortcut to this action.",
+    "已保存的快捷键 %1 与“%2”冲突，当前未启用；请重新设置。": "The saved shortcut %1 conflicts with \"%2\" and is disabled. Please set it again.",
+    "%1 个动作因快捷键冲突未启用，搜索“冲突”可查看。": "%1 action(s) are disabled by shortcut conflicts. Search for \"conflict\" to find them.",
     "右侧详情面板状态": "Right-side detail panel state",
     "关闭、收起或展开右侧详情时": "When you close, collapse or expand the right-side details",
     "右侧详情面板重新出现": "The right-side detail panel appears again",
@@ -14931,7 +14935,6 @@
     "固定手势": "Fixed Gesture",
     "复制文件": "Copy Files",
     "尚未采集注册热键；点击刷新后在后台读取。": "Registered hotkeys have not been collected. Click Refresh to read them in the background.",
-    "已保存的绑定存在冲突，当前未启用；请重新设置。": "The saved binding conflicts and has been disabled. Please configure it again.",
     "已派发": "Dispatches",
     "已登记 %1 个常驻任务；计数表示定时派发次数，不代表耗时或成功次数。": "%1 persistent tasks registered. Counts indicate timer dispatches, not duration or successful operations.",
     "常驻任务": "Persistent Tasks",
