@@ -683,6 +683,27 @@ namespace ks::ui
         m_positioned = false;
     }
 
+    // 结果面板整块显隐：隐藏时分隔器只剩参数区，参数区自然占满；
+    // 上下排列且重新显示时，结果区只取内容自然高度，其余高度全部留给参数区。
+    void ParameterWorkspace::setResultPanelVisible(const bool visible)
+    {
+        // 状态未变化时不重排，避免覆盖用户拖动过的分隔位置。
+        if (m_resultPanel == nullptr || m_resultPanel->isVisibleTo(this) == visible)
+        {
+            return;
+        }
+        m_resultPanel->setVisible(visible);
+        if (!visible || m_splitter->orientation() != Qt::Vertical)
+        {
+            return; // 隐藏后无需分配；左右排列时沿用原宽度比例。
+        }
+        // resultHeight：结果区按内容自然高度显示，至少保留一行状态的高度。
+        const int resultHeight = qMax(48, m_resultPanel->sizeHint().height());
+        // available：分隔器可分配的总高度（扣除分隔条宽度）。
+        const int available = qMax(1, m_splitter->height() - m_splitter->handleWidth());
+        m_splitter->setSizes(QList<int>{qMax(120, available - resultHeight), resultHeight});
+    }
+
     // 仅首次显示和宽窄布局转换重分配；两种方向独立记住拖动后的位置。
     void ParameterWorkspace::useStackedLayout()
     {

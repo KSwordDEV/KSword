@@ -2111,7 +2111,8 @@ void ks::i18n::LanguageManager::bindToolTip(
     }
     widget->setProperty(kToolTipKeyProperty, key);
     widget->setProperty(kToolTipFallbackProperty, fallbackText);
-    widget->setToolTip(text(key, fallbackText));
+    // 空键时按源文本翻译，英文界面不会把中文原文原样显示出来。
+    widget->setToolTip(key.isEmpty() ? sourceText(fallbackText) : text(key, fallbackText));
 }
 
 void ks::i18n::LanguageManager::bindPlaceholder(
@@ -3174,10 +3175,15 @@ void ks::i18n::LanguageManager::applyTextBinding(QObject* object) const
         return;
     }
 
+    // textKey：显式语义词条；fallbackText：调用处给出的中文原文。
     const QString textKey = object->property(kTextKeyProperty).toString();
-    if (!textKey.isEmpty())
+    const QString fallbackText = object->property(kTextFallbackProperty).toString();
+    // 空键但带原文的绑定（bindText(控件, {}, 中文)）按源文本翻译显示；
+    // 以前这类绑定什么都不设，行为分析多处标签和按钮因此一直是空白。
+    if (!textKey.isEmpty() || !fallbackText.isEmpty())
     {
-        const QString translatedText = text(textKey, object->property(kTextFallbackProperty).toString());
+        // translatedText：有键走语义词条，无键走源文本翻译表。
+        const QString translatedText = textKey.isEmpty() ? sourceText(fallbackText) : text(textKey, fallbackText);
         if (QAbstractButton* button = qobject_cast<QAbstractButton*>(object))
         {
             button->setText(translatedText);
@@ -3208,10 +3214,17 @@ void ks::i18n::LanguageManager::applyBindings(QObject* object) const
 
     if (QWidget* widget = qobject_cast<QWidget*>(object))
     {
+        // toolTipKey / toolTipFallback：悬停提示的语义词条与中文原文。
         const QString toolTipKey = widget->property(kToolTipKeyProperty).toString();
+        const QString toolTipFallback = widget->property(kToolTipFallbackProperty).toString();
         if (!toolTipKey.isEmpty())
         {
-            widget->setToolTip(text(toolTipKey, widget->property(kToolTipFallbackProperty).toString()));
+            widget->setToolTip(text(toolTipKey, toolTipFallback));
+        }
+        else if (!toolTipFallback.isEmpty())
+        {
+            // 空键但带原文的提示绑定同样按源文本翻译，与文字绑定一致。
+            widget->setToolTip(sourceText(toolTipFallback));
         }
 
         const QString windowTitleKey = widget->property(kWindowTitleKeyProperty).toString();
