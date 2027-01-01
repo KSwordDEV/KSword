@@ -99,4 +99,25 @@ namespace ks::behavior_analysis
 
     // 输入目录选区和核验回执，返回定位该采样归档的资格和禁用原因。
     [[nodiscard]] ToolbarActionEligibility EvaluateToolbarArchiveLocation(const ToolbarArchiveState& state);
+
+    // “监控与事件”页按使用阶段分成三屏，每屏只显示该阶段用得到的控件。
+    enum class OverviewScreen
+    {
+        Setup,      // 空闲：整页是开始表单（监控方式 → 目标 → 参数 → 开始监控）。
+        Monitoring, // 运行中：实时事件区与暂停、继续、结束、添加目标等会话控制。
+        Results     // 结束或查看已保存的采样：事件、详情、关系图与导出报告。
+    };
+
+    // 判定三屏所需的全部状态量；由总览在同一时刻收集，只含值，便于单独测试。
+    struct OverviewScreenState
+    {
+        bool captureActive = false;  // 有监控正在准备、启动、运行、停止或等待重试收尾（API 与“仅 ETW”合计）。
+        bool setupRequested = false; // 用户要求打开开始表单（结果屏“新的监控”或项目页“开始监控”）。
+        bool hasResult = false;      // 页面已有可显示的结果（实时窗口或已读取的采样）。
+        bool readActivity = false;   // 正在读取采样，或读过一次（含读取失败）。
+    };
+
+    // 输入同一时刻的状态量，返回应显示的屏：进行中的监控优先，其次是用户打开的开始表单，
+    // 再次是已有结果或读取记录；什么都没有时显示开始表单。无副作用。
+    [[nodiscard]] OverviewScreen EvaluateOverviewScreen(const OverviewScreenState& state);
 }

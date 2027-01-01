@@ -98,6 +98,22 @@ namespace ks::behavior_analysis
         m_workspace->setResultPanelVisible(false);
         m_threadOperation = new ks::ui::AsyncOperation(this);
 
+        // 表单顶部的项目提示：没有打开项目时写明先到“项目”页新建或打开，右侧是跳转按钮；有项目时整块隐藏。
+        // 放在参数滚动区上方的固定区，不随参数滚走；跳转按钮 m_openProject 在下方动作区代码中创建后加入这一行。
+        auto* noticeLayout = m_workspace->parameterHeader(); // 共享参数工作区的固定页头布局。
+        m_projectNotice = noticeLayout->parentWidget();
+        auto* noticeRow = new QWidget(m_projectNotice); // 提示文字与跳转按钮同一行，窄窗时文字换行。
+        auto* noticeRowLayout = new QHBoxLayout(noticeRow);
+        noticeRowLayout->setContentsMargins(0, 0, 0, 0);
+        m_projectNoticeText = new QLabel(noticeRow);
+        m_projectNoticeText->setObjectName(QStringLiteral("behavior_analysis_start_project_notice"));
+        m_projectNoticeText->setWordWrap(true);
+        m_projectNoticeText->setTextFormat(Qt::PlainText);
+        ks::ui::StyleParameterSecondaryText(m_projectNoticeText, ks::ui::ParameterTextTone::Warning);
+        noticeRowLayout->addWidget(m_projectNoticeText, 1);
+        noticeLayout->addWidget(noticeRow);
+        m_projectNotice->hide();
+
         // “监控方式”分区：单选按钮表达互斥起点，每项下方一句释义写明风险。
         m_modeSection = new QGroupBox(this);
         m_modeSection->setProperty("ks_tour_target", QStringLiteral("behavior_analysis_start_modes"));
@@ -326,8 +342,9 @@ namespace ks::behavior_analysis
         ks::ui::SetThemeButtonIcon(m_recovery, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
         m_workspace->actions()->addWidget(m_start);
         m_workspace->actions()->addWidget(m_reason, 1);
-        m_workspace->actions()->addWidget(m_openProject);
         m_workspace->actions()->addWidget(m_recovery);
+        noticeRowLayout->addWidget(m_openProject); // 跳转按钮放在表单顶部的项目提示行，与提示文字同行。
+        ks::ui::NormalizeToolbarRow(noticeRowLayout);
         connect(m_start, &QPushButton::clicked, this, [this]() { submit(); });
         connect(m_openProject, &QPushButton::clicked, this, [this]()
         {
@@ -649,7 +666,9 @@ namespace ks::behavior_analysis
         }
         m_etwProviderRefresh->setToolTip(sourceText(QStringLiteral("重新读取系统中的 ETW 提供程序")));
         m_etwProviderRefresh->setAccessibleName(m_etwProviderRefresh->toolTip());
-        m_openProject->setText(sourceText(QStringLiteral("打开项目")));
+        m_projectNoticeText->setText(sourceText(QStringLiteral("还没有打开项目。监控结果保存在项目里，请先到“项目”页新建或打开一个项目。")));
+        m_openProject->setText(sourceText(QStringLiteral("转到项目页")));
+        m_openProject->setAccessibleName(m_openProject->text());
         m_openProject->setToolTip(sourceText(QStringLiteral("转到项目页新建或打开项目，监控结果保存在项目里。")));
         setAddingTarget(m_addingTarget);
         updateModePresentation();

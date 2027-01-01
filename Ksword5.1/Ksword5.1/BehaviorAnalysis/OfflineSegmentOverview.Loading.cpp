@@ -226,6 +226,9 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
         // 用户发起的读取显示页内进度（阶段 + 用时 + 取消）；自动追读不打扰当前浏览。
         m_readProgressRun = ks::ui::BeginInlineProgressRun(m_readProgress, QStringLiteral("behavior_analysis_read"),
             QStringLiteral("正在读取采样"), 0);
+        // BeginInlineProgressRun 会清掉上一轮的取消动作；每轮重新接上构造时的“取消读取”。
+        m_readProgress->setCancelHandler([this]() { cancelRead(); });
+        m_readProgress->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("取消读取，保留当前显示的结果。")));
     }
     updateText();
     const auto anchor = m_lastClue; // 冻结锚点，排队回执独立于后续请求。
@@ -385,8 +388,12 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
             m_archiveReadRequest.insert(QStringLiteral("state"), QStringLiteral("running"));
         }
         exposeArchiveReadDiagnostics(); // 即使极快请求无busy/revision变化，也保留本次真实代次。
-        // 唯一的归档入口回到原证据视图，API 源读端不受影响。
-        m_apiCaptureToggle->setChecked(false);
+        // 用户发起的读取回到事件视图（收起开始表单），API 源读端不受影响；
+        // 自动追读只在后台补新段，用户已切到开始表单时不把页面切走。
+        if (!followPrefix)
+        {
+            m_apiCaptureToggle->setChecked(false);
+        }
     }
     return accepted != 0;
 }
@@ -508,6 +515,7 @@ void OfflineSegmentOverview::setActiveSnapshot(const SegmentSnapshot& result, st
         m_revealedRecord.reset(); // 换采样或成功普通历史导航结束旧pin，失败不经过此发布入口。
     }
     m_snapshot = frozen ? std::move(frozen) : std::make_shared<const SegmentSnapshot>(result); // 归档直接接管worker结果，实时值入口保持兼容。
+    ++m_snapshotRevision; // 三屏判定据此区分“这次监控产生了结果”和“仍是开始前的旧结果”。
     m_propagation->setSnapshot(m_snapshot); // 图与表使用同一不可变证据，不触发第二次读档。
     if (m_objects)
     {

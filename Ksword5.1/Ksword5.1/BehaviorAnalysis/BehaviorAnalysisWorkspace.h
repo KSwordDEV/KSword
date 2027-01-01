@@ -103,6 +103,10 @@ namespace ks::behavior_analysis
         ToolbarActionEligibility sampleArchiveEligibility() const;
         // 把一次采样读取的结果写进列表的记录数和状态两列；实现见 BehaviorAnalysisWorkspace.Pages.cpp。
         void publishSampleReadSummary();
+        // 创建采样操作行的“导出报告”按钮并返回（同时写入 m_sampleReport）；实现见 BehaviorAnalysisWorkspace.Pages.cpp。
+        QPushButton* createSampleReportAction(QWidget* parent);
+        // 按所选采样的读取状态刷新“导出报告”按钮；实现见 BehaviorAnalysisWorkspace.Pages.cpp。
+        void refreshSampleReportAction();
 
         QTabWidget* m_tabs = nullptr; // 七个子页的导航。
         QWidget* m_projectStart = nullptr; // 无项目时的打开/创建入口，成功打开后收起。
@@ -118,6 +122,7 @@ namespace ks::behavior_analysis
         QPushButton* m_sampleArchive = nullptr; // 在监控与事件页查看所选采样的记录。
         QPushButton* m_sampleMemory = nullptr; // 冻结同一采样，进入历史内存载荷读取与二进制导出。
         QPushButton* m_sampleReplay = nullptr; // 对选中采样显式运行规则。
+        QPushButton* m_sampleReport = nullptr; // 把选中采样导出为 HTML 报告和同名 JSON。
         QPushButton* m_sampleNotes = nullptr; // 显式进入选中采样的原备注编辑器，保留双击和键盘入口。
         QComboBox* m_sampleClue = nullptr; // 此采样内明确选定的原始记录锚点。
         QList<SampleSensitiveClue> m_displayedClues; // 当前选项与归档坐标的对应关系。

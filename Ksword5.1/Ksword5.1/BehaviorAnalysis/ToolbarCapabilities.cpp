@@ -138,4 +138,23 @@ namespace ks::behavior_analysis
         }
         return {};
     }
+
+    // 三屏判定：监控进行中（含准备、启动、停止、收尾待重试）一律显示运行屏；
+    // 空闲时用户打开了开始表单就显示开始表单；否则有结果或读过采样显示结果屏，都没有时回到开始表单。
+    OverviewScreen EvaluateOverviewScreen(const OverviewScreenState& state)
+    {
+        if (state.captureActive)
+        {
+            return OverviewScreen::Monitoring;
+        }
+        if (state.setupRequested)
+        {
+            return OverviewScreen::Setup;
+        }
+        if (state.hasResult || state.readActivity)
+        {
+            return OverviewScreen::Results;
+        }
+        return OverviewScreen::Setup;
+    }
 }

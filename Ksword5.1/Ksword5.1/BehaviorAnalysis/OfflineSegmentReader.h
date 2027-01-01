@@ -26,6 +26,7 @@
 
 #include <QByteArray>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -319,6 +320,8 @@ namespace ks::behavior_analysis
         QString apiProcessExitJson; // 已核验终段中的原目标退出事实，前缀/旧档为空，不读取当前对象。
         QString apiTerminationJson; // 已核验终段的卸钩/退出依据，与当前所选原包身份分开。
         QString apiCaptureIntegrityJson; // 同终段的Hook状态、丢失及handoff原值，不改变已有候选或读完归档语义。
+        QString apiPlanJson;  // 被动 API 采集计划原文（目标路径、PID、方式、时长等），JSON 文本；取首个已核验 API 段的计划（各段计划逐字节一致），读不到时为空串。
+        QString etwPlanJson;  // ETW 采集计划原文，JSON 文本；取首个已核验 ETW 段（混采时为 raw-etw 通道）的计划，读不到时为空串。
         std::optional<Ksword::Evidence::ApiMonitorArchiveSource> apiArchiveSource; // 最新核验的 API 检查点来源，含零线索段。
         QString recordedRulePresetSet; // 已核验采集计划声明的规则集标识，旧档缺失时为空。
         QString recordedRuleSourceSha256; // 已核验采集计划的规则内容摘要，旧档缺失时为空。
@@ -358,14 +361,58 @@ namespace ks::behavior_analysis
     class OfflineSegmentReadSession;
     std::shared_ptr<OfflineSegmentReadSession> CreateOfflineSegmentReadSession();
 
+    // OfflineRowVisitor：读取工作线程上的逐行旁路观察者；不得访问任何 QObject。
+    // stage：每条已投影的原始行（所属段尚未核验，含窗口外的行）；
+    // commit：所属段整段核验通过，观察者提交本段暂存；
+    // discard：所属段核验失败或读取取消，观察者丢弃本段暂存。
+    //
+    // 调用约定（读侧保证）：
+    // - 三个回调都在 ReadOfflineSegment 所在的工作线程上同步调用，任一可为空，空的回调直接跳过；
+    // - 同一段的行要么全部随一次 commit 提交，要么全部随一次 discard 丢弃；
+    //   某段没有任何 stage 时不会收到 discard，核验通过的空段仍会收到 commit（观察者按“无事可提交”处理）；
+    // - 各来源（API 主通道、raw-etw 混采通道、ETW 主通道、raw-network 网络通道、回调批次、旧档单段）按读取顺序
+    //   依次回调，不会交错：一个来源的一段 commit/discard 之后，才开始下一段或下一个来源的 stage；
+    // - row 只在 stage 回调期间有效，需要保留时自行复制。
+    // - 覆盖范围是“和活动统计同一批”的行：计划、终段等元记录会以没有正文字段的行出现；
+    //   长文档分片、Qt 自写档的终止记录、API 导入档的尾记不进活动统计，也不会 stage。
+    //   文件落地清单、原生执行链等不是行的数据不经过观察者，请直接读返回快照。
+    //
+    // 观察者需要知道的行内容差异（暂存时行还没有经过读侧最后的整理）：
+    // - ETW 行：已在暂存前完成规则求值的行带 archivedEtw->filterProjection（解码结果）；没尝试解码的行
+    //   （规则文件读取失败时，或该行在 window 的命中上界之外）filterProjection 为空，
+    //   但 archivedEtw->pendingMetadata / pendingPayload 保留同条原始 JSON 与完整载荷，
+    //   观察者可按读侧同样的方式自行解码：SegmentEtwFilterProjection::FromArchived(ParseJson(pendingMetadata).value, pendingPayload)；
+    //   解码失败的行两者都为空，只剩报头。
+    //   ETW 进程启动关联行要等本段关联核验后才解码，读侧在关联核验通过、完成解码后才 stage 它们，
+    //   因此这类行排在同段其它行之后，但仍在同一段的 commit 之前。
+    // - API 行：archivedApi->archiveSource 在暂存时为空（读侧整段核验后只给窗口内的行补写），需要时用快照的 apiArchiveSource。
+    // - 网络行：暂存时来源核验等级尚未升级、network->processImage 为空（共享读侧在段核验后才按检查点匹配映像），
+    //   段 commit 后即视为已核验；进程名可在读完后按 pid + 创建时间查快照的 processImages / objects。
+    // - 进程名：只有行自带的名称；读侧最后用全采样映像补名只作用于最终窗口内的行。
+    //
+    // 最终结果仍以返回快照为准：commit 只说明“这一段核验通过”。如果读取之后被取消、发现采样不符，
+    // 或上层把结果改判为 Canceled / WrongSample，返回快照的 end 会给出；调用方必须检查 end，
+    // 这两种情况下应丢弃观察者已提交的全部内容。反过来，旧档单段损坏（Invalid / Truncated 等）时快照仍带
+    // 诊断用的前缀行，观察者收到的却是 discard：未核验的行不交给观察者。
+    // 传入 session 时，会话复用的已核验段不会再回调。
+    struct OfflineRowVisitor
+    {
+        std::function<void(const SegmentRow&)> stage; // 入参为读侧本段草稿行（只在回调期间有效）；可为空。
+        std::function<void()> commit; // 本段核验通过：提交自上次 commit/discard 以来暂存的行；可为空。
+        std::function<void()> discard; // 本段失败或取消：丢弃自上次 commit/discard 以来暂存的行；不应抛异常；可为空。
+    };
+
     // 工作线程按路径只读扫描 Stored 段，返回配额内的不可变证据投影。
     // 可选目录请求校验冻结的项目、采样及连续检查点，仅保留最近窗口中的已验证行。
     // maxProjectSegments 为零时读取整个已发布范围，否则到预算时返回经过验证的前缀。
     // ApiClues 对被动 API 跟随独立保留最近分类观测，完整验证仍由同一检查点读侧承担。
     // progress 可选：读取期间按已核验记录条数回调（见 OfflineSegmentReadProgress.h），
     // 在同一工作线程调用、按步长节流，返回前补报最终条数；它只用于显示，取消仍只看 isCanceled。
+    // visitor 可选：逐行旁路观察者（约定见 OfflineRowVisitor），覆盖本次读取的全部行，含最近窗口以外的行；
+    // 为空时读取行为与开销与不传完全一致。读侧不持有该指针，返回后即可销毁。
     SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCanceled,
         const SampleRequest* expected = nullptr, quint64 maxProjectSegments = 0,
         SegmentProjection projection = SegmentProjection::Overview, const SegmentRowWindow& window = {},
-        const std::shared_ptr<OfflineSegmentReadSession>& session = {}, const OfflineReadProgress& progress = {});
+        const std::shared_ptr<OfflineSegmentReadSession>& session = {}, const OfflineReadProgress& progress = {},
+        const OfflineRowVisitor* visitor = nullptr);
 }

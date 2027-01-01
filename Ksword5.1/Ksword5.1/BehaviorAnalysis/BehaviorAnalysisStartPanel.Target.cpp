@@ -275,7 +275,11 @@ void BehaviorAnalysisStartPanel::updateFooter()
     }
     m_reason->setVisible(!reason.isEmpty());
     ks::ui::ApplyStatusRole(m_reason, !m_localProblem.isEmpty() ? ks::ui::StatusRole::Error : ks::ui::StatusRole::Warning);
-    m_openProject->setVisible(!m_projectAvailable && !m_addingTarget);
+    // 表单顶部的项目提示（含“转到项目页”按钮）：没有项目且不是给运行中的监控添加目标时显示。
+    if (m_projectNotice != nullptr)
+    {
+        m_projectNotice->setVisible(!m_projectAvailable && !m_addingTarget);
+    }
     switch (m_recoveryAction)
     {
     case StartRecoveryAction::RetryCleanup:

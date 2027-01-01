@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "OfflineSegmentNetworkReplay.h"
+#include "OfflineRowVisitorScope.h"
 #include "OfflineSegmentObjects.h"
 #include "GroupControlPresentation.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNetworkEvidence.h"
@@ -10,9 +11,11 @@ namespace ks::behavior_analysis
 {
 // 主流读取完成后复用正式网络读侧，不启动采集、不取得writer或目标进程控制权。
 void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& expected,
-    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window, OfflineReadProgressCounter* progress)
+    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window, OfflineReadProgressCounter* progress,
+    const OfflineRowVisitor* visitor)
 {
     namespace project = Ksword::BehaviorAnalysis;
+    OfflineRowVisitorScope rowVisitor(visitor); // 网络各段的旁路观察状态；漏掉的退出路径由析构补丢弃。
     if (snapshot.end == SegmentEnd::Canceled || snapshot.end == SegmentEnd::WrongSample || isCanceled())
     {
         return;
@@ -80,6 +83,9 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
             row.processImagePath = QString::fromStdString(packet.processImage->imagePath);
         }
         RememberOfflineObject(stagedObjects, row); // 窗口外的包同样登记对象编号。
+        // 暂存点：放在行补齐载荷前缀与名称之后，与活动、对象草稿同批，在窗口裁剪之前。
+        // 此时共享读侧还没升级来源核验等级、也没匹配映像，段 commit 后观察者即可视为已核验。
+        rowVisitor.stage(row);
         if (progress)
         {
             progress->add(1); // 每个已核验网络包计一条读取进度。
@@ -93,9 +99,12 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
         MergeOfflineObjects(snapshot.objects, std::move(stagedObjects)); // 整段核验通过才提交对象编号，草稿随之清空。
         MergeSegmentBehaviorHistory(snapshot.behaviorHistory, stagedBehavior);
         stagedBehavior = {};
+        rowVisitor.commit(); // 提交点：本段计数、完整段及来源链核验通过，草稿刚并入快照，观察者同步提交。
     };
     auto network = project::ReadProjectNetworkReplay(document, sampleId, isCanceled, maxSegments, 1024,
         window.boundary(project::ProjectEvidenceLane::NetworkTraffic), observer); // 网络窗口仍只约束本通道正文。
+    // 共享读侧在坏段、取消或段计数溢出时直接返回，不发提交通知：最后一段若有暂存，这里统一丢弃（没有暂存时不通知）。
+    rowVisitor.discard();
     if (network.canceled || isCanceled())
     {
         snapshot.rows.clear();
