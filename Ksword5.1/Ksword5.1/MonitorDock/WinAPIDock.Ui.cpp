@@ -31,6 +31,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/FullEventStreamConfirm.h" // “完整信息流”开关的共享文字与悬停说明。
 #include "../theme.h"
 
 // ============================================================
@@ -712,6 +713,14 @@ void WinAPIDock::initializeUi()
     m_showEventDetails = new QCheckBox(QStringLiteral("显示详情"), m_filterPanel);
     m_showEventDetails->setChecked(false);
 
+    // 完整信息流开关：可勾选按钮，默认关、不保存到设置，每次启动都是关；
+    // 文字与悬停说明来自共享入口，开启前的风险确认和上限切换在 WinAPIDock.FullStream.cpp。
+    m_fullEventStreamButton = new QPushButton(ks::ui::FullEventStreamButtonText(), m_filterPanel);
+    m_fullEventStreamButton->setCheckable(true);
+    m_fullEventStreamButton->setChecked(false);
+    m_fullEventStreamButton->setToolTip(ks::ui::FullEventStreamToolTip());
+    m_fullEventStreamButton->setAccessibleName(ks::ui::FullEventStreamButtonText());
+
     m_eventFilterStatusLabel = new QLabel(QStringLiteral("筛选结果：0 / 0"), m_filterPanel);
     ks::ui::ApplyStatusRole(m_eventFilterStatusLabel, ks::ui::StatusRole::Idle);
 
@@ -719,6 +728,7 @@ void WinAPIDock::initializeUi()
     filterLayout->addWidget(m_eventFilterClearButton, 0);
     filterLayout->addWidget(m_eventKeepBottomCheck, 0);
     filterLayout->addWidget(m_showEventDetails, 0);
+    filterLayout->addWidget(m_fullEventStreamButton, 0);
     filterLayout->addWidget(m_eventFilterStatusLabel, 0);
     filterLayout->addWidget(m_exportButton);
     filterLayout->addWidget(m_clearEventButton);
@@ -919,7 +929,7 @@ void WinAPIDock::initializeUi()
 
     // 参数已有统一输入面，结果工具行只登记明确动作，避免套第二层高亮配置底板。
     for (QPushButton* button : {m_processRefreshButton, m_browseAgentDllButton,
-        m_stopButton, m_exportButton, m_clearEventButton, m_eventFilterClearButton,
+        m_stopButton, m_exportButton, m_clearEventButton, m_eventFilterClearButton, m_fullEventStreamButton,
         m_fakeAddRuleButton, m_fakeRemoveRuleButton, m_fakeStopRuleButton})
     {
         ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Neutral,

@@ -352,6 +352,9 @@ namespace ks::behavior_analysis
         std::shared_ptr<const std::vector<PropagationRelation>> propagationRelations; // 本快照完整关系的不可变投影，UI发布只共享所有权。
         bool nativeHistoryOnly = false; // 采样只有独立原生历史，普通raw缺失不伪造API/ETW终段。
         SegmentBehaviorProjection behavior; // 原后台读取最终窗口中的真实行为命中及规则失败状态。
+        // 本次是否按“完整信息流”读取：为 true 时各来源（含网络记录）的行不再裁剪到最近窗口，事件表据此把翻页视为已显示全部；
+        // “仅 ETW”实时预览由采集会话置位，表示预览窗口当前不淘汰旧行。
+        bool fullStream = false;
     };
 
     // 从已冻结的目录请求计算 raw/1 的规范路径，非法项目或采样标识返回空字符串。
@@ -410,9 +413,11 @@ namespace ks::behavior_analysis
     // 在同一工作线程调用、按步长节流，返回前补报最终条数；它只用于显示，取消仍只看 isCanceled。
     // visitor 可选：逐行旁路观察者（约定见 OfflineRowVisitor），覆盖本次读取的全部行，含最近窗口以外的行；
     // 为空时读取行为与开销与不传完全一致。读侧不持有该指针，返回后即可销毁。
+    // fullStream 可选：为 true 时按“完整信息流”读取，核验范围不变，只是不再把各来源的行裁剪到最近 4096 行，
+    // 返回快照的 fullStream 同步置位；传入 session 时，会话游标按上限种类分开累计，种类变化会整份重读一次。
     SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCanceled,
         const SampleRequest* expected = nullptr, quint64 maxProjectSegments = 0,
         SegmentProjection projection = SegmentProjection::Overview, const SegmentRowWindow& window = {},
         const std::shared_ptr<OfflineSegmentReadSession>& session = {}, const OfflineReadProgress& progress = {},
-        const OfflineRowVisitor* visitor = nullptr);
+        const OfflineRowVisitor* visitor = nullptr, bool fullStream = false);
 }

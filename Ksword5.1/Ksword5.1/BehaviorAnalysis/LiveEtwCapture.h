@@ -53,8 +53,14 @@ namespace ks::behavior_analysis
         // 返回当前采样 ID，项目登记前为临时 UUID。调用不读取文件或构造视图。
         QString sampleId() const;
         // 按采样和修订识别新投影，滚动窗口满后也能持续发布。
+        // displayedRows 可选：界面当前显示的行数；修订相同但行数不同（关闭完整信息流后裁回窗口）时同样返回新投影。
         std::optional<SegmentSnapshot> preview(const QString& displayedSample, quint64 displayedRevision,
-            bool keepExistingEvidence) const;
+            bool keepExistingEvidence, qsizetype displayedRows = -1) const;
+        // setFullStream：
+        // - 作用：设置“完整信息流”。开启后实时预览窗口不再淘汰旧行；关闭后由采集 worker 在下一次发布前裁回原窗口；
+        // - 线程安全（原子量），界面线程随时可调用；不改归档队列、ETW 会话或进程活动采集；
+        // - 入参 enabled：是否开启；出参：无。
+        void setFullStream(bool enabled) { m_fullStream.store(enabled); }
 
     private:
         // 回调线程只拷贝来源证据，目标实例与时间范围必须匹配。
@@ -66,7 +72,11 @@ namespace ks::behavior_analysis
         // 单个工作线程逐批刷盘；final 为真时先排空再追加真实收尾记录。
         void flushArchive(bool final);
         // 原采集/清退worker冻结最终窗口并求新增原行；GUI只回读已发布快照。
-        void publishPreview();
+        // final 为真时（收尾）不受完整信息流的发布节流限制。
+        void publishPreview(bool final = false);
+        // 完整信息流关闭后把两个预览窗口裁回原上限：锁内只做 O(1) 交换和最多一个窗口上限的移动，
+        // 被移出的旧行在锁外释放，不拖住 ETW 回调线程。只在采集/清退 worker 调用；返回本次是否裁剪过。
+        bool trimPreviewWindows();
         // 使用真实结束回执填充损失、错误和待恢复状态。
         LiveEtwReceipt receipt(bool stopped) const;
 
@@ -93,6 +103,10 @@ namespace ks::behavior_analysis
         std::atomic_bool m_stop{false}; // 从界面发往采集所有者。
         std::atomic_bool m_ready{false}; // 进程活动来源已建立身份和基线。
         std::atomic_bool m_collecting{false}; // 实际采集或清退正在运行。
+        std::atomic_bool m_fullStream{false}; // 界面设置的“完整信息流”：true 时预览窗口不淘汰旧行，归档队列不受影响。
+        quint64 m_publishedSequence = 0; // 上次发布的预览里最大的行序号；仅 worker 使用，完整信息流据此只复制新行。
+        quint64 m_publishedEvicted = 0; // 上次发布时的淘汰累计数；仅 worker 使用，期间有淘汰就整份重组。
+        quint64 m_nextFullPublishMs = 0; // 完整信息流下允许下一次发布的单调毫秒；仅 worker 使用，按上次组装耗时节流。
         ks::r3::monitor::EtwSessionController m_controller; // 最先析构，回调使用的成员仍存活。
     };
 }

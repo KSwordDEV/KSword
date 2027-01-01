@@ -408,6 +408,8 @@ void ProcessTraceMonitorWidget::updateActionState()
 
 void ProcessTraceMonitorWidget::updateStatusLabel()
 {
+    // 完整信息流提示行与整体状态同步刷新（内部只在文字变化时写控件）。
+    updateFullEventStreamNotice();
     if (m_statusLabel == nullptr)
     {
         return;
@@ -471,12 +473,16 @@ bool ProcessTraceMonitorWidget::eventFilter(QObject* watched, QEvent* event)
         QTimer::singleShot(0, this, [this]() { if (m_targetProjectionDirty) refreshTargetTable(); });
     if (watched == m_eventTable && event->type() == QEvent::Hide)
     {
-        m_restoreSelectedEvents.clear();
-        if (m_eventTable->selectionModel())
-            for (const auto& index : m_eventTable->selectionModel()->selectedRows())
-                if (auto record = eventRecordAt(index.row())) m_restoreSelectedEvents.push_back(std::move(record));
-        m_restoreCurrentEvent = eventRecordAt(m_eventTable->currentRow());
-        m_restoreTopEvent = eventRecordAt(m_eventTable->indexAt(QPoint(0,0)).row());
+        // 完整信息流裁剪期间表上的行已不对应投影，保留裁剪开始时记下的选中与滚动位置。
+        if (!m_fullEventStreamTrimActive)
+        {
+            m_restoreSelectedEvents.clear();
+            if (m_eventTable->selectionModel())
+                for (const auto& index : m_eventTable->selectionModel()->selectedRows())
+                    if (auto record = eventRecordAt(index.row())) m_restoreSelectedEvents.push_back(std::move(record));
+            m_restoreCurrentEvent = eventRecordAt(m_eventTable->currentRow());
+            m_restoreTopEvent = eventRecordAt(m_eventTable->indexAt(QPoint(0,0)).row());
+        }
         m_eventProjectionStale = true; m_eventProjectionQueue.clear(); m_expiredEventProjection.clear();
         if (m_eventFilterProjection) m_eventFilterProjection->setSuspended(true);
         updateActionState();

@@ -1129,6 +1129,7 @@
     <ClCompile Include="BehaviorAnalysis\CaptureEndState.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.End.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.CaptureEnd.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.FullStream.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5716,6 +5717,7 @@
     <ClInclude Include="UI\ItemViewContextMenu.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\FullEventStreamConfirm.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -6201,6 +6203,7 @@
     <ClCompile Include="UI\ItemViewContextMenu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\FullEventStreamConfirm.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6209,6 +6212,9 @@
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterRules.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterEditor.h"><Filter>Header Files</Filter></ClInclude><ClCompile Include="MonitorDock\WinAPIParameterEditor.cpp"><Filter>Source Files</Filter></ClCompile></ItemGroup>
+<ItemGroup><ClCompile Include="MonitorDock\MonitorDock.EtwFullStream.cpp"><Filter>Source Files</Filter></ClCompile></ItemGroup>
+<ItemGroup><ClCompile Include="MonitorDock\WinAPIDock.FullStream.cpp"><Filter>Source Files</Filter></ClCompile></ItemGroup>
+<ItemGroup><ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.FullStream.cpp"><Filter>Source Files</Filter></ClCompile></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterRules.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterCatalog.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
   <ItemGroup>

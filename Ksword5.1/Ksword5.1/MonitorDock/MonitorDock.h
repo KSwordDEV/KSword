@@ -1022,7 +1022,7 @@ private:
     bool archiveEtwCapturedRow(EtwCapturedEventRow* rowData);
     // finishEtwArchiveSession：将待写数据压缩成块并封存当前分段；可重复调用。
     void finishEtwArchiveSession(bool flushToPhysicalDisk = true);
-    // rebuildEtwArchiveFilterAsync：流式扫描已封存分段，只保留最近 6000 条命中结果。
+    // rebuildEtwArchiveFilterAsync：流式扫描已封存分段，只保留最近 kEtwArchiveVisibleRowLimit 条命中结果；完整信息流开启时保留全部命中。
     void rebuildEtwArchiveFilterAsync();
     // scheduleEtwArchiveFilterRebuild：合并连续规则/时间轴变更，避免重复并发扫描归档。
     void scheduleEtwArchiveFilterRebuild();
@@ -1058,6 +1058,45 @@ private:
     void exportEtwRowsToTsv(bool visibleOnly = true);
     void openEtwEventDetailViewerForRow(int row) const;
     void showEtwEventContextMenu(const QPoint& position);
+
+    // ===================== ETW 完整信息流（实现见 MonitorDock.EtwFullStream.cpp） =====================
+    // createEtwFullStreamControls：
+    // - 作用：创建“完整信息流”可勾选开关 m_etwFullStreamButton 与状态行 m_etwFullStreamStatusLabel，并连接开关信号；
+    // - 调用：ETW 页构造工具行时调用一次，调用方再把两个控件放进工具行和页面布局；
+    // - 入参 parentWidget：两个控件的父控件（ETW 页）；返回：无。
+    void createEtwFullStreamControls(QWidget* parentWidget);
+    // setEtwFullEventStreamEnabled：
+    // - 作用：开关切换入口；开启前弹风险确认，取消则把开关恢复为关；关闭时立即恢复原上限；
+    // - 调用：开关被用户点击时（UI 线程）；入参 enabled：用户希望的新状态；返回：无。
+    void setEtwFullEventStreamEnabled(bool enabled);
+    // updateEtwFullStreamStatus：
+    // - 作用：开启期间在状态行显示提示文字与“已显示/待显示”条数，关闭时隐藏状态行；
+    // - 入参 force：true 立即刷新，false 按 250ms 节流；返回：无。
+    void updateEtwFullStreamStatus(bool force);
+    // enqueueEtwMirrorRow：
+    // - 作用：把一条已归档事件放入 UI 镜像队列；关闭时沿用原上限与 try_lock 跳过，开启时改走中转队列保证不丢；
+    // - 调用：只在 ETW 事件回调线程（enqueueEtwEventFromRecord 末尾）调用；
+    // - 入参 rowData：已解码并归档的事件行（被移动）；返回：无。
+    void enqueueEtwMirrorRow(EtwCapturedEventRow&& rowData);
+    // absorbEtwFullStreamSpillLocked：
+    // - 作用：把中转队列里的事件按顺序接到主队列尾部；关闭状态下随后按原上限裁剪主队列；
+    // - 调用：UI 线程，调用方必须已持有 m_etwPendingMutex；入参/返回：无。
+    void absorbEtwFullStreamSpillLocked();
+    // trimEtwPendingRowsToLimitLocked：
+    // - 作用：主队列超过原上限 kEtwUiPendingRowLimit 时只保留最新的部分，被丢弃的旧事件计入 UI 镜像跳过数（磁盘归档仍完整）；
+    // - 调用：UI 线程，调用方必须已持有 m_etwPendingMutex；入参/返回：无。
+    void trimEtwPendingRowsToLimitLocked();
+    // trimEtwLiveRowsToCount：
+    // - 作用：表格行数多于 keepRowCount 时，整体换成最新的 keepRowCount 行，时间轴点同步裁剪，旧数据交给线程池释放；
+    // - 调用：UI 线程；关闭完整信息流时、后台筛选结果替换表格后、关闭后首批刷新发现大量旧行时调用；
+    //   后台筛选结果正在分批投影时不做任何事（投影游标依赖表格行号），由投影结束时再裁剪；
+    // - 入参 keepRowCount：保留的最新行数（小于 0 按 0 处理）；返回：无。
+    // - 说明：实现放在 MonitorDock.cpp，因为需要访问同文件内的 ETW 表格模型。
+    void trimEtwLiveRowsToCount(int keepRowCount);
+    // etwTimelineRefreshIntervalMs：
+    // - 作用：返回时间轴点集重推间隔；关闭时固定 250ms，开启且点数超过原上限时按点数放宽，避免每次复制全量点集卡住界面；
+    // - 入参：无；返回：毫秒数。
+    qint64 etwTimelineRefreshIntervalMs() const;
 
     // ========================= ETW 双筛选 ========================
     void initializeEtwFilterPanels();
@@ -1356,6 +1395,18 @@ private:
     std::deque<ProcessTraceTimelineEventPoint> m_etwTimelineEventPoints; // ETW 时间轴绘制用有效时间点缓存。
     std::mutex m_etwPendingMutex;                    // ETW 待刷入队列互斥锁。
     std::atomic<std::uint64_t> m_etwUiSkippedRows{ 0 }; // 仅 UI 镜像未展示的事件数，归档中仍完整保留。
+    // ---------- ETW 完整信息流 ----------
+    static constexpr std::size_t kEtwUiPendingRowLimit = 2048;    // 关闭完整信息流时 UI 待刷入队列的原上限。
+    static constexpr int kEtwLiveRowLimit = 6000;                 // 关闭完整信息流时实时表格保留的原行数上限。
+    static constexpr int kEtwLiveTrimThresholdRows = 6200;        // 实时表格超过该行数才裁剪回 kEtwLiveRowLimit（原滞回阈值）。
+    static constexpr std::size_t kEtwArchiveVisibleRowLimit = 6000; // 关闭完整信息流时归档筛选 / 快照投影保留的原命中行数上限。
+    QPushButton* m_etwFullStreamButton = nullptr;      // “完整信息流”可勾选开关（工具行内，默认关、不持久化）。
+    QLabel* m_etwFullStreamStatusLabel = nullptr;      // 完整信息流开启期间的常驻状态行（工具行下方，关闭时隐藏）。
+    std::atomic_bool m_etwFullStreamEnabled{ false };  // 完整信息流开关状态；UI 线程写，ETW 回调线程与归档扫描线程读。
+    std::deque<EtwCapturedEventRow> m_etwFullStreamSpillRows; // 中转队列：主队列被 UI 线程占用时，开启状态下的新事件先放这里。
+    std::mutex m_etwFullStreamSpillMutex;              // 中转队列互斥锁；UI 线程只在交换整个队列的 O(1) 时间内持有。
+    std::atomic<std::size_t> m_etwFullStreamSpillRowCount{ 0 }; // 中转队列当前条数镜像，回调与 UI 用它免锁判断是否为空。
+    QElapsedTimer m_etwFullStreamStatusTimer;          // 状态行刷新节流计时器。
     std::atomic<std::uint64_t> m_etwSourceEventsLost{ 0 }; // ETW 会话自身报告的源事件丢失数，必须显式告警。
     std::atomic<std::uint64_t> m_etwSourceLogBuffersLost{ 0 }; // 同一logger报告的日志缓冲丢失，与事件条数分别保存。
     std::atomic<std::uint64_t> m_etwSourceRealtimeBuffersLost{ 0 }; // 同一logger报告的实时缓冲丢失，不能伪换算成事件数。

@@ -147,7 +147,8 @@ void OfflineSegmentOverview::chooseSegment()
 // 用目录的稳定 ID 构造首个 raw 段路径。最终文件身份由后台读取器核对。
 bool OfflineSegmentOverview::openSampleArchive(const SampleRequest& sample, const SampleSensitiveClue* clue)
 {
-    if (clue && clue->sequence && clue->sequence < UINT64_MAX)
+    // 完整信息流已开启时整份采样都会读入，线索一定在列表里，不需要按线索截出历史窗口。
+    if (clue && clue->sequence && clue->sequence < UINT64_MAX && !m_fullEventStream)
     {
         // 项目线索可以位于最近4096行以前；以原包序号结束窗口，保证同一原包能够被定位。
         SegmentRowWindow window; // 只限定线索所属API主流，不推算其它来源的时间。
@@ -204,6 +205,7 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
         std::optional<SampleRequest> sample; // 可选项目约束，和路径一起冻结。
         SegmentRowWindow window; // 各来源独立序号边界，不能从显示筛选或排序位置补造。
         std::shared_ptr<OfflineSegmentReadSession> session;
+        bool fullStream = false; // 提交时冻结的“完整信息流”开关：true 时读取不裁剪到最近窗口。
     };
     struct ReadResult
     {
@@ -254,7 +256,7 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
         {QStringLiteral("resultPublished"), false}, {QStringLiteral("effectiveEnd"), QJsonValue::Null},
         {QStringLiteral("result"), QJsonValue::Null}};
     exposeArchiveReadDiagnostics(); // 清空本次计时与结果；已发布来源独立保留。
-    const auto accepted = m_read->submit<Request, ReadResult>({path, std::move(sample), window, session},
+    const auto accepted = m_read->submit<Request, ReadResult>({path, std::move(sample), window, session, m_fullEventStream},
         [](const Request& requested, const ks::ui::AsyncOperationToken& token) {
             const auto workerStartedNs = ArchiveReadNowNs(); // 原worker真实入口，只携值不接触QObject。
             const CancelCheck canceled = [&token]() {
@@ -265,9 +267,10 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
             const OfflineReadProgress rowsRead = [&token](quint64 rows) {
                 token.reportProgress(static_cast<qint64>(rows), 0);
             };
+            // 完整信息流时读侧不裁剪最近窗口；追读会话按上限种类分开累计，切换后首轮会整份重读一次。
             auto result = ReadOfflineSegment(requested.path, canceled,
                 requested.sample ? &*requested.sample : nullptr, 0, SegmentProjection::Overview, requested.window, requested.session,
-                rowsRead);
+                rowsRead, nullptr, requested.fullStream);
             if (!canceled() && result.end != SegmentEnd::Canceled)
             {
                 token.reportProgress(0, 0, QStringLiteral("整理关系图"), 1, 2); // 阶段 2/2：生成关系图。
@@ -510,10 +513,12 @@ void OfflineSegmentOverview::setActiveSnapshot(const SegmentSnapshot& result, st
     {
         m_windowHistory.clear(); // 新采样或明确返回最近窗口后，不继承旧采样的历史路径。
     }
+    const auto revealedBefore = m_revealedRecord; // 完整信息流增量刷新要求临时揭示的原包不变。
     if (!same || (m_lastWindowNavigation && !m_lastRecordAnchor))
     {
         m_revealedRecord.reset(); // 换采样或成功普通历史导航结束旧pin，失败不经过此发布入口。
     }
+    const auto previous = m_snapshot; // 替换前正在显示的快照；完整信息流追读据此只插入新到的行。
     m_snapshot = frozen ? std::move(frozen) : std::make_shared<const SegmentSnapshot>(result); // 归档直接接管worker结果，实时值入口保持兼容。
     ++m_snapshotRevision; // 三屏判定据此区分“这次监控产生了结果”和“仍是开始前的旧结果”。
     m_propagation->setSnapshot(m_snapshot); // 图与表使用同一不可变证据，不触发第二次读档。
@@ -549,6 +554,12 @@ void OfflineSegmentOverview::setActiveSnapshot(const SegmentSnapshot& result, st
     fillTimeClocks(same); // 选项来自完整身份，同采样增量保留草稿，缺失时不静默切轴。
     updateArchiveRelations(same);
     fillCategories(same);
-    applyFilters();
+    // 完整信息流下同采样追读：筛选条件没变，只对新到的行筛选并插入，旧行留在原位置（选中与滚动位置不丢）。
+    // 条件不满足（换采样、旧行被移出、规则结果变化等）时整表重建。
+    const bool appended = same && revealedBefore == m_revealedRecord && appendFullStreamRows(previous);
+    if (!appended)
+    {
+        applyFilters();
+    }
 }
 }

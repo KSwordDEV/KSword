@@ -121,6 +121,9 @@ struct WinAPISessionBackend final : std::enable_shared_from_this<WinAPISessionBa
     std::size_t pendingDroppedRows = 0;
     std::vector<std::pair<std::uint32_t, DWORD>> pipeErrors;
     static constexpr std::size_t pendingCapacity = 24000;
+    // keepAllPending：完整信息流开关。true 时 enqueue 不再因 pendingCapacity 丢弃最旧事件，积压全部保留；
+    // 由界面线程写入，读取线程在 pendingMutex 内读取；不改变管道读取与 Agent 的采集方式。
+    std::atomic_bool keepAllPending{ false };
     bool start();
     void requestStop() noexcept;
     bool cleanup();

@@ -6,13 +6,15 @@
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNetworkEvidence.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace ks::behavior_analysis
 {
 // 主流读取完成后复用正式网络读侧，不启动采集、不取得writer或目标进程控制权。
+// fullStream：完整信息流时网络记录不设条数上限，主流行也不按合计 4096 行裁剪；为 false 时与原行为一致。
 void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& expected,
     const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window, OfflineReadProgressCounter* progress,
-    const OfflineRowVisitor* visitor)
+    const OfflineRowVisitor* visitor, bool fullStream)
 {
     namespace project = Ksword::BehaviorAnalysis;
     OfflineRowVisitorScope rowVisitor(visitor); // 网络各段的旁路观察状态；漏掉的退出路径由析构补丢弃。
@@ -101,7 +103,10 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
         stagedBehavior = {};
         rowVisitor.commit(); // 提交点：本段计数、完整段及来源链核验通过，草稿刚并入快照，观察者同步提交。
     };
-    auto network = project::ReadProjectNetworkReplay(document, sampleId, isCanceled, maxSegments, 1024,
+    // 网络读取保留的最近包数：共享读侧的 maxRows 为 0 表示一条都不保留，没有“不限”取值；
+    // 完整信息流时传 size_t 最大值，读侧“超过上限才淘汰”的判断永远不成立，等同不限。
+    const std::size_t networkRowLimit = fullStream ? (std::numeric_limits<std::size_t>::max)() : std::size_t{1024};
+    auto network = project::ReadProjectNetworkReplay(document, sampleId, isCanceled, maxSegments, networkRowLimit,
         window.boundary(project::ProjectEvidenceLane::NetworkTraffic), observer); // 网络窗口仍只约束本通道正文。
     // 共享读侧在坏段、取消或段计数溢出时直接返回，不发提交通知：最后一段若有暂存，这里统一丢弃（没有暂存时不通知）。
     rowVisitor.discard();
@@ -138,31 +143,40 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
 
     // 保留API与ETW各自的近期行；三路不按未经校准的来源时间做全局排序。
     const auto networkRows = static_cast<qsizetype>(network.records.size()); // 实际追加的网络窗口。
-    const qsizetype primaryBudget = 4096 - networkRows; // 列表总预算沿用原4096行。
-    qsizetype etwCount = 0; // 主流窗口中独立raw-etw行数。
-    for (const auto& row : snapshot.rows)
-    {
-        if (row.evidenceLane == project::ProjectEvidenceLane::MixedEtw)
-        {
-            ++etwCount;
-        }
-    }
-    const auto apiCount = snapshot.rows.size() - etwCount; // API及原主流中的其他真实行。
-    const auto apiKeep = (std::min)(apiCount, primaryBudget - (std::min)(etwCount, primaryBudget / 2));
-    const auto etwKeep = (std::min)(etwCount, primaryBudget - apiKeep); // 一路不足时另一侧使用余量。
-    qsizetype skipApi = apiCount - apiKeep; // 从各路开头淘汰，保留原路顺序与坐标。
-    qsizetype skipEtw = etwCount - etwKeep; // 不因追加网络包而只留下某一路。
     QList<SegmentRow> rows; // 完整发布的新窗口，不改变旧选择锚的来源身份。
-    rows.reserve(apiKeep + etwKeep + networkRows);
-    for (auto& row : snapshot.rows)
+    if (fullStream)
     {
-        auto& skip = row.evidenceLane == project::ProjectEvidenceLane::MixedEtw ? skipEtw : skipApi;
-        if (skip > 0)
+        // 完整信息流：主流各行全部保留，不按合计 4096 行裁剪；网络包照旧接在主流之后。
+        rows = std::move(snapshot.rows);
+        rows.reserve(rows.size() + networkRows);
+    }
+    else
+    {
+        const qsizetype primaryBudget = 4096 - networkRows; // 列表总预算沿用原4096行。
+        qsizetype etwCount = 0; // 主流窗口中独立raw-etw行数。
+        for (const auto& row : snapshot.rows)
         {
-            --skip;
-            continue;
+            if (row.evidenceLane == project::ProjectEvidenceLane::MixedEtw)
+            {
+                ++etwCount;
+            }
         }
-        rows.append(std::move(row));
+        const auto apiCount = snapshot.rows.size() - etwCount; // API及原主流中的其他真实行。
+        const auto apiKeep = (std::min)(apiCount, primaryBudget - (std::min)(etwCount, primaryBudget / 2));
+        const auto etwKeep = (std::min)(etwCount, primaryBudget - apiKeep); // 一路不足时另一侧使用余量。
+        qsizetype skipApi = apiCount - apiKeep; // 从各路开头淘汰，保留原路顺序与坐标。
+        qsizetype skipEtw = etwCount - etwKeep; // 不因追加网络包而只留下某一路。
+        rows.reserve(apiKeep + etwKeep + networkRows);
+        for (auto& row : snapshot.rows)
+        {
+            auto& skip = row.evidenceLane == project::ProjectEvidenceLane::MixedEtw ? skipEtw : skipApi;
+            if (skip > 0)
+            {
+                --skip;
+                continue;
+            }
+            rows.append(std::move(row));
+        }
     }
 
     // 网络包直接采用共享读侧的真实记录坐标、来源绑定与已保留字节，不从端口推断强实例。

@@ -299,6 +299,28 @@ private:
     // registerBackgroundTasks：构造末尾调用一次，把监控会话与两个定时器登记到任务中心；无入参无返回。
     void registerBackgroundTasks();
     void refreshTrackedProcessSnapshotAsync();
+
+    // ========================= 完整信息流 ========================
+    // 实现位于 ProcessTraceMonitorWidget.FullStream.cpp。
+    // createFullEventStreamToggle：在控制栏 rowLayout 末尾加入“完整信息流”开关；parentWidget 为按钮父控件；无返回值。
+    void createFullEventStreamToggle(QWidget* parentWidget, QHBoxLayout* rowLayout);
+    // createFullEventStreamNotice：在根布局当前末尾（时间轴下方）加入默认隐藏的提示行；无入参无返回值。
+    void createFullEventStreamNotice();
+    // onFullEventStreamClicked：开关被用户点击后调用；checked 为点击后的勾选状态；无返回值。
+    void onFullEventStreamClicked(bool checked);
+    // updateFullEventStreamNotice：按开关与裁剪状态刷新提示行文字和显隐；无入参无返回值。
+    void updateFullEventStreamNotice();
+    // beginFullEventStreamTrim：关闭完整信息流后把归档和事件表裁回原上限；无入参无返回值。
+    void beginFullEventStreamTrim();
+    // scheduleFullEventStreamTrimPass：排队下一轮分批裁剪（重复调用只排一次）；无入参无返回值。
+    void scheduleFullEventStreamTrimPass();
+    // runFullEventStreamTrimPass：执行一轮分批裁剪，完成后恢复事件表投影；无入参无返回值。
+    void runFullEventStreamTrimPass();
+    // captureEventViewRestorePoint：记下事件表当前选中、当前行和顶部行，重建后若事件仍保留就恢复；无入参无返回值。
+    void captureEventViewRestorePoint();
+    // timelineRefreshIntervalMs：返回采集中两次重建时间轴事件点的最短间隔（毫秒）。
+    qint64 timelineRefreshIntervalMs() const;
+
     static void seedTrackedProcessTree(CaptureState& state, const std::vector<ks::process::ProcessRecord>& processList);
     static void syncTrackedProcessTree(CaptureState& state, const std::vector<ks::process::ProcessRecord>& processList, std::uint64_t snapshotVersion);
     static void pruneStaleTrackedProcesses(CaptureState& state);
@@ -351,6 +373,7 @@ private:
         std::mutex m_pendingMutex;                                      // m_pendingMutex：保护待刷新事件队列。
         std::uint64_t m_eventSequence = 0; // under m_pendingMutex
         std::size_t m_pendingDroppedRows = 0;                            // m_pendingDroppedRows：因积压保护丢弃的事件数。
+        std::atomic_bool m_fullEventStream{ false };                    // m_fullEventStream：完整信息流开启时为 true，待刷入队列不再因积压丢弃最旧事件（采集线程读取）。
         std::atomic_bool m_captureRunning{ false };                     // m_captureRunning：ETW 监听是否在运行。
         std::atomic_bool m_capturePaused{ false };                      // m_capturePaused：ETW 监听是否处于暂停态。
         std::atomic_bool m_captureStopFlag{ false };                    // m_captureStopFlag：后台线程停止信号。
@@ -422,6 +445,8 @@ private:
     QPushButton* m_pauseButton = nullptr;                // m_pauseButton：暂停/继续按钮。
     ks::monitor::MonitorCanonicalExport* m_eventExport = nullptr;
     QPushButton* m_exportButton = nullptr;               // m_exportButton：导出事件按钮。
+    QPushButton* m_fullEventStreamButton = nullptr;      // m_fullEventStreamButton：“完整信息流”开关（可勾选，默认关，不持久化）。
+    QLabel* m_fullEventStreamNoticeLabel = nullptr;      // m_fullEventStreamNoticeLabel：时间轴下方的提示行，开启期间或恢复上限期间显示。
     QLabel* m_statusLabel = nullptr;                     // m_statusLabel：整体监控状态标签。
 
     // ========================= 事件筛选区 =======================
@@ -444,7 +469,7 @@ private:
     // ========================= 后台状态 =========================
     std::vector<ks::process::ProcessRecord> m_availableProcessList; // m_availableProcessList：可选进程快照。
     std::vector<TargetProcessEntry> m_targetProcessList;            // m_targetProcessList：用户选择的根进程列表。
-    static constexpr std::size_t kPendingRowCapacity = 24000;       // 待显示事件上限，积压时丢弃最旧事件。
+    static constexpr std::size_t kPendingRowCapacity = 24000;       // 待显示事件上限，积压时丢弃最旧事件（完整信息流开启时不丢弃）。
     static constexpr std::size_t kUiFlushRowLimit = 160;            // 单个 GUI tick 最多写入的行数。
     static constexpr int kUiFlushBudgetMs = 4;                       // 单个 GUI tick 的渲染时间预算。
 
@@ -457,6 +482,12 @@ private:
     EventRef m_restoreCurrentEvent, m_restoreTopEvent;
     std::uint64_t m_eventSessionGeneration = 0, m_timelineArchiveRevision = 0;
     bool m_eventProjectionStale = true, m_eventProjectionWasVisible = false, m_eventProjectionPumpScheduled = false;
+    bool m_fullEventStreamEnabled = false;                          // m_fullEventStreamEnabled：完整信息流是否开启（界面线程读写，采集线程读 CaptureState 里的副本）。
+    bool m_fullEventStreamTrimActive = false;                       // m_fullEventStreamTrimActive：关闭开关后是否正在分批裁回原上限，期间暂停事件表投影。
+    bool m_fullEventStreamTrimScheduled = false;                    // m_fullEventStreamTrimScheduled：下一轮裁剪是否已排队，避免重复排队。
+    std::unordered_map<const ks::monitor::ProcessTraceEventRecord*, ProjectedEvent> m_fullEventStreamRetiredRows; // m_fullEventStreamRetiredRows：裁剪时从投影表整体移出的旧行引用，分批释放。
+    qint64 m_timelineRefreshCostMs = 0;                             // m_timelineRefreshCostMs：上一次重建时间轴事件点所用毫秒数，完整信息流下据此拉长刷新间隔。
+    static constexpr int kFullEventStreamTrimRowsPerPass = 2000;    // kFullEventStreamTrimRowsPerPass：裁剪时每轮最多删除的表格行、淘汰的归档事件和释放的旧引用条数。
     std::atomic_bool m_availableRefreshPending{ false };            // m_availableRefreshPending：可选进程刷新是否进行中。
     QTimer* m_uiUpdateTimer = nullptr;                              // m_uiUpdateTimer：事件表节流刷新定时器。
     QTimer* m_eventFilterDebounceTimer = nullptr;                   // m_eventFilterDebounceTimer：事件筛选节流定时器。

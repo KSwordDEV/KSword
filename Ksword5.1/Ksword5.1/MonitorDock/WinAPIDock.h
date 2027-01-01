@@ -224,6 +224,19 @@ private:
     void clearCanonicalEvents();
     WinAPIEventRef eventRecordAt(int row) const;
 
+    // 完整信息流（实现见 WinAPIDock.FullStream.cpp）：
+    // initializeFullEventStreamToggle：构造时连接开关信号；开关按钮由 initializeUi 放进事件工具行。
+    void initializeFullEventStreamToggle();
+    // setFullEventStreamEnabled：
+    // - 作用：开关从关变开时先弹共享风险确认，确认后放开表格条数上限与后台积压丢弃；从开变关立即恢复原上限；
+    // - 调用方式：开关 toggled 信号触发；入参 enabled 为开关的新状态；返回：无。
+    void setFullEventStreamEnabled(bool enabled);
+    // fullEventStreamStatusText：开启期间追加到会话状态文字末尾的提示（含已显示与等待显示条数）；未开启返回空串。
+    QString fullEventStreamStatusText();
+    // drainPendingEventsForSnapshot：导出冻结前把冻结时刻之前收到的事件全部排进保留记录；
+    // 原有两轮搬运保持不变，完整信息流留下的超量积压按原搬运上限继续分轮取完。无入参、无返回。
+    void drainPendingEventsForSnapshot();
+
     void applyEventFilter();
     void clearEventFilter();
     void exportVisibleRowsToTsv();
@@ -301,6 +314,8 @@ private:
     ks::monitor::MonitorCanonicalExport* m_eventExport = nullptr;
     QPushButton* m_exportButton = nullptr;             // m_exportButton：导出当前可见事件按钮。
     QPushButton* m_clearEventButton = nullptr;         // m_clearEventButton：清空事件表按钮。
+    QPushButton* m_fullEventStreamButton = nullptr;    // m_fullEventStreamButton：“完整信息流”可勾选开关，位于事件工具行，默认关、不持久化。
+    bool m_fullEventStream = false;                    // m_fullEventStream：完整信息流是否已确认开启（开关被取消确认时保持 false）。
     QLabel* m_sessionStatusLabel = nullptr;            // m_sessionStatusLabel：会话状态文本。
 
     QLineEdit* m_eventFilterEdit = nullptr;            // m_eventFilterEdit：全字段事件过滤框。
@@ -369,7 +384,7 @@ private:
     static constexpr int kUiFlushBudgetMs = 4;                // 单个 GUI tick 的渲染时间预算。
     static constexpr std::uint32_t kPipeReconnectLimit = 3;  // 旧会话切换时读端可容忍的瞬时断线次数，避免新 Agent 建管道前 UI 放弃读取。
 
-    std::deque<WinAPIEventRef> m_pendingRows;                    // m_pendingRows：后台线程待刷入的有界 FIFO 事件队列。
+    std::deque<WinAPIEventRef> m_pendingRows;                   // m_pendingRows：后台线程待刷入的有界 FIFO 事件队列。
     WinAPIEventArchive m_eventArchive;
     std::deque<WinAPIEventRef> m_eventProjectionQueue;
     WinAPIEventRef m_restoreSelectedEvent, m_restoreTopEvent;

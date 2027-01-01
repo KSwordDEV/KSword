@@ -190,7 +190,8 @@ std::optional<SegmentRowWindow> OfflineSegmentOverview::earlierArchiveWindow() c
 // 点击较早或较近窗口时冻结本次导航栈；只有后台读取成功发布后才提交栈变化。
 void OfflineSegmentOverview::browseArchiveWindow(bool earlier)
 {
-    if (m_reading || !m_snapshot || m_snapshot->live || !m_snapshot->rowWindowAvailable)
+    // 完整信息流已读入全部记录，翻页入口灰显；这里同样拒绝，防止从其它入口触发。
+    if (m_reading || !m_snapshot || m_snapshot->live || !m_snapshot->rowWindowAvailable || m_fullEventStream)
     {
         return;
     }
@@ -270,6 +271,24 @@ void OfflineSegmentOverview::updateArchiveWindowControls()
     const bool available = archived && !m_reading; // 唯一异步读槽忙时不叠加翻页请求。
     const auto unavailable = m_reading ? sourceText(QStringLiteral("正在读取，完成后可翻页。"))
         : sourceText(QStringLiteral("打开一次已保存的采样后可翻页。")); // 三个按钮共用的不可用原因。
+    if (m_fullEventStream)
+    {
+        // 完整信息流：整份采样都已读入，向前、向后翻页没有意义，灰显并写原因。
+        const auto allShown = sourceText(QStringLiteral("完整信息流已开启，已读取全部记录，不需要翻页；关闭开关后恢复翻页。"));
+        m_earlierWindow->setAccessibleName(sourceText(QStringLiteral("查看更早记录")));
+        m_earlierWindow->setToolTip(allShown);
+        m_earlierWindow->setEnabled(false);
+        m_laterWindow->setAccessibleName(sourceText(QStringLiteral("返回较近记录")));
+        m_laterWindow->setToolTip(allShown);
+        m_laterWindow->setEnabled(false);
+        // 从关系图或依据定位到某条记录时，读取只到那条记录为止；这时仍可回到最新记录。
+        const bool bounded = available && !m_snapshot->rowWindow.latest(); // 当前列表是否截止在某条记录。
+        m_latestWindow->setAccessibleName(sourceText(QStringLiteral("查看最新记录")));
+        m_latestWindow->setToolTip(bounded ? sourceText(QStringLiteral("跳到这次采样最新的记录；不会切换到其它采样。"))
+            : available ? allShown : unavailable);
+        m_latestWindow->setEnabled(bounded);
+        return;
+    }
     const bool canEarlier = available && earlierArchiveWindow().has_value(); // 还有更早记录。
     m_earlierWindow->setAccessibleName(sourceText(QStringLiteral("查看更早记录")));
     m_earlierWindow->setToolTip(canEarlier ? sourceText(QStringLiteral("向前翻看更早的记录；监控继续进行。"))

@@ -394,7 +394,10 @@ void WinAPISessionBackend::enqueue(EventRow row)
         const auto count = value.detailText.toULongLong(&ok);
         if (ok) agentDroppedRows[value.sourcePid] = std::max<std::uint64_t>(agentDroppedRows[value.sourcePid], count);
     }
-    if (pendingRows.size() >= pendingCapacity)
+    // 完整信息流开启时不丢弃积压：只做 push_back，持锁时间不比原来长（还省去查找最旧普通事件）。
+    // 关闭后恢复原规则：队列达到上限时每来一条新事件丢弃一条最旧的普通事件；
+    // 开启期间留下的超量积压不在读取线程上一次性清理，由界面分批取走。
+    if (!keepAllPending.load(std::memory_order_acquire) && pendingRows.size() >= pendingCapacity)
     {
         const auto ordinary = std::find_if(pendingRows.begin(), pendingRows.end(), [](const auto& value) { return !value->value.internalEvent; });
         if (ordinary != pendingRows.end()) pendingRows.erase(ordinary); else pendingRows.pop_front();
@@ -709,6 +712,8 @@ void WinAPIDock::pollSessionBackend()
     {
         const std::lock_guard<std::mutex> source(backend->pendingMutex);
         const std::lock_guard<std::mutex> target(m_pendingMutex);
+        // 每次最多搬到 kPendingRowCapacity 条，限制持有后台锁的时间；这里只搬运不丢弃，
+        // 完整信息流开启时没搬走的积压留在后台队列，下个节拍继续搬。
         while (!backend->pendingRows.empty() && m_pendingRows.size() < kPendingRowCapacity)
         { m_pendingRows.push_back(std::move(backend->pendingRows.front())); backend->pendingRows.pop_front(); }
         for (auto& [pid, update] : backend->pendingCoverage)
@@ -836,8 +841,21 @@ void WinAPIDock::acceptPendingEventRows(const bool drainAll)
         m_eventArchive.append(record);
         if (visible && !m_eventProjectionStale) m_eventProjectionQueue.push_back(std::move(record));
     }
+    // 关闭完整信息流后仍超出原上限时，每次最多移出 restoreTrimBatch 条最旧事件，分批收回内存。
+    const std::size_t trimmedRows = m_eventArchive.trimTowardConfiguredLimits(WinAPIEventArchive::restoreTrimBatch);
+    if (trimmedRows > 0)
+    {
+        // 待投影队列与保留记录同序，已移出的旧事件只会排在队列最前面：一并丢掉（投影时本来也会跳过），
+        // 否则临时上限逐拍下降时队列长度会被误判为积压过多，反复整表重投。
+        while (!m_eventProjectionQueue.empty() && !m_eventArchive.contains(m_eventProjectionQueue.front()))
+        {
+            m_eventProjectionQueue.pop_front();
+        }
+    }
     m_evictedRows = m_eventArchive.evictedCount();
-    if (m_eventProjectionQueue.size() > WinAPIEventArchive::capacity)
+    // 待投影队列超过原阈值与当前实际行数上限中较大者才视为积压过多：上限未放开时与原来一致；
+    // 完整信息流开启时上限为不限，关闭后分批移出期间为临时上限，都不会反复整表重投。
+    if (m_eventProjectionQueue.size() > std::max(WinAPIEventArchive::capacity, m_eventArchive.rowLimit()))
     { m_eventProjectionStale = true; m_eventProjectionQueue.clear(); }
 }
 
@@ -911,7 +929,10 @@ void WinAPIDock::scheduleEventTailFollow()
 void WinAPIDock::projectEventRows()
 {
     if (!m_eventTable || !m_eventTable->isVisible()) return;
-    if (!m_eventProjectionStale && m_eventProjectionQueue.empty() && !m_restoreSelectedEvent && !m_restoreTopEvent) return;
+    // frontEvicted：表格最前面的行已不在保留记录里（例如关闭完整信息流后分批移出），没有新事件时也要同步裁掉。
+    const bool frontEvicted = m_eventModel->rowCount() > 0 && !m_eventArchive.contains(m_eventModel->recordAt(0));
+    if (!m_eventProjectionStale && m_eventProjectionQueue.empty() && !m_restoreSelectedEvent && !m_restoreTopEvent
+        && !frontEvicted) return;
     const auto selected = m_restoreSelectedEvent ? m_restoreSelectedEvent : eventRecordAt(m_eventTable->currentIndex().row());
     const auto top = m_restoreTopEvent ? m_restoreTopEvent : eventRecordAt(m_eventTable->indexAt(QPoint(0, 0)).row());
     const int topOffset = m_eventTable->rowViewportPosition(m_eventTable->indexAt(QPoint(0, 0)).row());
@@ -976,9 +997,8 @@ void WinAPIDock::clearCanonicalEvents()
 
 WinAPIDock::EventExportSnapshot WinAPIDock::freezeVisibleEventRowsForExport()
 {
-    pollSessionBackend(); acceptPendingEventRows(true);
-    // The bounded UI inbox may have left a full backend inbox behind.
-    pollSessionBackend(); acceptPendingEventRows(true);
+    // 先把冻结时刻之前收到的事件全部排进保留记录（完整信息流开启时可能需要多轮）。
+    drainPendingEventsForSnapshot();
     EventExportSnapshot snapshot;
     snapshot.rows = m_eventArchive.snapshot();
     if (m_eventModel) { snapshot.timeRange = m_eventModel->timeRange(); snapshot.callerColumns = m_eventModel->callerColumns(); }

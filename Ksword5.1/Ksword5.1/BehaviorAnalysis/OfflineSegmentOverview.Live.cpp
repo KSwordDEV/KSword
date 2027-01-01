@@ -416,6 +416,7 @@ bool OfflineSegmentOverview::startEtwOnlyCapture(quint32 pid, quint64 creationTi
     m_announcedSample.clear();
     m_live = std::make_shared<LiveEtwCapture>(LiveArchiveProject{m_liveManifest, m_liveProjectId, m_projectRevision},
         pid, provider);
+    m_live->setFullStream(m_fullEventStream); // 新会话沿用当前“完整信息流”开关，只影响实时预览窗口。
     m_liveBusy = true;
     m_liveStopping = false;
     m_liveHasRows = false;
@@ -515,8 +516,9 @@ void OfflineSegmentOverview::refreshLive(bool final)
         return;
     }
     const bool live = m_snapshot && m_snapshot->live; // 当前可见来源。
+    // 同时比较行数：关闭完整信息流后采集端裁回窗口，修订号不变但行数变少，也要换成新投影。
     const auto next = m_live->preview(live ? m_snapshot->sampleId : QString(), live ? m_snapshot->liveRevision : 0,
-        m_snapshot && !m_snapshot->rows.isEmpty());
+        m_snapshot && !m_snapshot->rows.isEmpty(), live ? m_snapshot->rows.size() : qsizetype(-1));
     if (!next)
     {
         return;
@@ -532,8 +534,10 @@ void OfflineSegmentOverview::refreshLive(bool final)
             {
                 return;
             }
+            // 修订更新才替换；修订相同但行数不同（裁回窗口）同样替换，其余视为迟到的旧投影。
             if (m_snapshot && m_snapshot->live && m_snapshot->sampleId == snapshot.sampleId &&
-                m_snapshot->liveRevision >= snapshot.liveRevision)
+                (m_snapshot->liveRevision > snapshot.liveRevision ||
+                    (m_snapshot->liveRevision == snapshot.liveRevision && m_snapshot->rows.size() == snapshot.rows.size())))
             {
                 return;
             }

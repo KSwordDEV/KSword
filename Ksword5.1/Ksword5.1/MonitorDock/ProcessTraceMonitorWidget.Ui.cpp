@@ -498,6 +498,9 @@ void ProcessTraceMonitorWidget::initializeUi()
     m_exportButton->setStyleSheet(blueButtonStyle());
     controlLayout->addWidget(m_exportButton, 0);
 
+    // “完整信息流”开关：与开始、暂停、导出同排，需在统一工具行尺寸之前加入。
+    createFullEventStreamToggle(m_controlPanel, controlLayout);
+
     m_statusLabel = new QLabel(QStringLiteral("● 空闲"), m_controlPanel);
     ks::ui::ApplyStatusRole(m_statusLabel, ks::ui::StatusRole::Idle);
     controlLayout->addWidget(m_statusLabel, 0);
@@ -628,6 +631,9 @@ void ProcessTraceMonitorWidget::initializeUi()
     m_eventTimelineWidget->setToolTip(QStringLiteral(
         "ETW 事件瀑布流时间轴：拖动矩形移动时间窗口；拖动左右边调整边界；滚轮向上放大窗口、向下缩小窗口。"));
     m_rootLayout->addWidget(m_eventTimelineWidget, 0);
+
+    // 完整信息流提示行：放在折叠段外、时间轴下方，配置收起时仍能看到；默认隐藏。
+    createFullEventStreamNotice();
 
     // 事件表：
     // - 单独保留类型、Provider、根 PID、关系等列，便于后续筛选；
