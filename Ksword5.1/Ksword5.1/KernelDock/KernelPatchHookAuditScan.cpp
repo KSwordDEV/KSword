@@ -6,10 +6,13 @@
 // - 每条结果除原有显示字段外，还保存判定所需的原始字段（hookStatus / ownership / riskFlags），
 //   统一判定等级由后台线程在全部子扫描结束后调用 verdictLevelForEntry 计算；
 //   驱动完整性行需要置信度与证据类（AuditEntry 不保存），在子扫描里按共享判定表预先算好，verdictLevelForEntry 沿用；
+// - 驱动完整性子扫描逐个已加载驱动查询（复用 MonitorDock/ArkRiskDriverSweep），CPU / IDT 单独查一次；
 // - 不访问语言管理器与主题：中文原因保存为源文本，显示时才翻译。
 
 #include "KernelPatchHookAuditTab.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../Framework.h"
+#include "../MonitorDock/ArkRiskDriverSweep.h" // 驱动完整性子扫描复用风险中心的逐驱动采集。
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/VerdictPresentation.h"
 
@@ -316,8 +319,14 @@ void KernelPatchHookAuditTab::scanObjectTypeProcedures(
 }
 
 // ----------------------------------------------------------------
-// scanDriverIntegrity：查询驱动 / IDT 完整性证据。
-// riskFlags 非零的证据行追加。
+// scanDriverIntegrity：查询 CPU / IDT 完整性与逐个驱动的完整性证据。
+// - CPU / IDT：一次查询（不带驱动名，R0 只采 CPU 证据），riskFlags 非零的行全部追加；
+// - 驱动对象：复用风险中心的逐驱动采集 ks::monitor::RunArkRiskDriverIntegritySweep，
+//   每个已加载模块按“文件名去掉 .sys”单独查询，只追加共享判定表定为可疑或高危的行；
+//   提示级的行（例如派遣表槽位指向 ntoskrnl / Wdf01000）每个驱动二十多行，留在驱动完整性页查看。
+// - 原先无参调用 queryDriverIntegrity()：驱动名为空，R0 引用驱动对象必然失败，
+//   驱动部分只能拿到一行“驱动对象引用失败”，实际一个驱动都没查。
+// - 两部分合计为“驱动完整性”一个来源：都失败记“查询失败”，任一部分失败或覆盖不完整记“查询结果不完整”。
 // ----------------------------------------------------------------
 
 void KernelPatchHookAuditTab::scanDriverIntegrity(
@@ -330,35 +339,25 @@ void KernelPatchHookAuditTab::scanDriverIntegrity(
         return;
     }
 
+    // integrityStage：本来源在 QueryIssue 里的稳定名，页面显示时换成“驱动完整性”（见 Verdict.cpp）。
+    const QString integrityStage = QStringLiteral("Driver integrity");
+    // client：栈构造的驱动客户端（无单例），CPU 查询与逐驱动查询共用。
     const ksword::ark::DriverClient client;
+    // sweepEvent：本次驱动完整性子扫描的日志事件，同一轮只用这一个。
+    kLogEvent sweepEvent;
 
-    // queryDriverIntegrity 聚合 DriverObject/LDR/FastIo/CPU/IDT 证据。
-    auto result = client.queryDriverIntegrity();
-
-    if (!audit::CheckQuery(issues, QStringLiteral("Driver integrity"), result.io.ok && !result.unsupported,
-        result.queryStatus == KSWORD_ARK_DRIVER_INTEGRITY_STATUS_OK && result.statusFlags == 0
-            && result.entries.size() == result.returnedCount
-            && result.returnedCount >= result.totalCount && result.lastStatus >= 0,
-        result.lastStatus, result.io.win32Error))
+    // appendIntegrityRow 作用：把一行完整性证据转成审计条目，CPU 行与逐驱动行共用同一套判定与风险列文字。
+    // 调用方式：本函数内部调用；入参 e：R0 证据行；checkedModule：被逐个查询的驱动模块文件名（CPU 行传空）。
+    // 返回：无，条目直接追加到 out。
+    const auto appendIntegrityRow = [&out](
+        const ksword::ark::DriverIntegrityEvidenceEntry& e,
+        const QString& checkedModule)
     {
-        return;
-    }
-
-    for (const auto& e : result.entries)
-    {
-        if (cancel->load())
-        {
-            return;
-        }
-        // 只报告有风险标志的行。
-        if (e.riskFlags == KSWORD_ARK_DRIVER_INTEGRITY_RISK_NONE)
-        {
-            continue;
-        }
-
         AuditEntry entry;
         entry.category = audit::Category::Integrity;
+        // moduleName：证据目标地址所在的模块（与原先一致）；targetName：被检查的驱动，CPU 行为空。
         entry.moduleName = QString::fromStdWString(e.ownerModule);
+        entry.targetName = checkedModule;
         entry.address = e.targetAddress;
         // 原始风险位：保存给风险说明与搜索使用。
         entry.riskFlags = e.riskFlags;
@@ -384,7 +383,84 @@ void KernelPatchHookAuditTab::scanDriverIntegrity(
 
         entry.detail = QString::fromStdWString(e.detail);
         out.push_back(std::move(entry));
+    };
+
+    // ---- 第一部分：CPU / IDT 完整性（一次查询，与风险中心“CPU 完整性”来源同一请求） ----
+    const ksword::ark::DriverIntegrityResult cpuResult = client.queryKernelCpuIntegrity();
+    // cpuTransportOk：CPU 查询传输成功且驱动支持；cpuComplete：响应完整、没有截断或部分失败。
+    const bool cpuTransportOk = cpuResult.io.ok && !cpuResult.unsupported;
+    const bool cpuComplete = cpuResult.queryStatus == KSWORD_ARK_DRIVER_INTEGRITY_STATUS_OK
+        && cpuResult.statusFlags == 0
+        && cpuResult.entries.size() == cpuResult.returnedCount
+        && cpuResult.returnedCount >= cpuResult.totalCount
+        && cpuResult.lastStatus >= 0;
+    if (cpuTransportOk)
+    {
+        for (const auto& e : cpuResult.entries)
+        {
+            if (cancel->load())
+            {
+                return;
+            }
+            // 只报告有风险标志的行。
+            if (e.riskFlags == KSWORD_ARK_DRIVER_INTEGRITY_RISK_NONE)
+            {
+                continue;
+            }
+            appendIntegrityRow(e, QString());
+        }
     }
+    if (cancel->load())
+    {
+        return;
+    }
+
+    // ---- 第二部分：逐个已加载驱动查询（串行数百次 IOCTL，两次查询之间检查取消） ----
+    const ks::monitor::ArkRiskDriverSweepResult sweep = ks::monitor::RunArkRiskDriverIntegritySweep(
+        client,
+        [&cancel]()
+        {
+            return cancel->load();
+        });
+    // 已查到的可疑 / 高危行即使本轮被取消也保留（与其它子扫描取消时保留已追加的结果一致）。
+    for (const ks::monitor::ArkRiskDriverSweepRow& sweepRow : sweep.rows)
+    {
+        appendIntegrityRow(sweepRow.evidence, sweepRow.moduleName);
+    }
+    if (sweep.canceled)
+    {
+        // 取消：整轮审计标为已取消，覆盖缺口不再单独记录。
+        return;
+    }
+
+    // 一条日志记下规模与耗时：逐驱动查询的真机耗时只能从这里读到。
+    info << sweepEvent
+        << QStringLiteral("[KernelPatchHookAudit] 驱动完整性逐个查询：模块 %1 个，已查询 %2 个，引用到驱动对象 %3 个，查询失败 %4 个，可疑及以上 %5 行，提示 %6 行，耗时 %7 毫秒")
+            .arg(sweep.moduleCount)
+            .arg(sweep.queriedCount)
+            .arg(sweep.resolvedCount)
+            .arg(sweep.failedCount)
+            .arg(static_cast<qulonglong>(sweep.rows.size()))
+            .arg(sweep.noticeRowCount)
+            .arg(sweep.elapsedMs)
+        << eol;
+
+    // ---- 来源状态：两部分合成“驱动完整性”一个来源 ----
+    // sweepTransportOk：已取得模块列表且至少一次逐驱动查询传输成功；sweepIo：逐驱动采集折成的状态（含错误码）。
+    const bool sweepTransportOk = sweep.enumerated && sweep.anyQuerySucceeded();
+    const ksword::ark::IoResult sweepIo = ks::monitor::ArkRiskDriverSweepStatusIo(sweep);
+    if (!cpuTransportOk && !sweepTransportOk)
+    {
+        // 两部分都失败：记“查询失败”，CPU 与逐驱动各留一条错误码供悬停诊断（同一来源名只计一个失败来源）。
+        audit::CheckQuery(issues, integrityStage, false, false, cpuResult.lastStatus, cpuResult.io.win32Error);
+        audit::CheckQuery(issues, integrityStage, false, false, sweepIo.ntStatus, sweepIo.win32Error);
+        return;
+    }
+    // 至少一部分成功：失败或不完整的部分只记“查询结果不完整”，不让本来源被算成整体失败。
+    audit::CheckQuery(issues, integrityStage, true, cpuTransportOk && cpuComplete,
+        cpuResult.lastStatus, cpuResult.io.win32Error);
+    audit::CheckQuery(issues, integrityStage, true, sweepTransportOk && !sweep.partial(),
+        sweepIo.ntStatus, sweepIo.win32Error);
 }
 
 // ================================================================

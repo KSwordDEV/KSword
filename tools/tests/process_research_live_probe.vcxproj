@@ -43,7 +43,8 @@
          This project never links the fixture transport or embeds its own driver implementation. -->
     <ProbeObject Include="ProcessResearchCatalog;ProcessResearchScan;ProcessResearchObjects;ProcessResearchActivity;ProcessResearchExternal;ProcessResearchSavedState" />
     <ProbeObject Include="ProcessDetectionProfile;ArkDriverDynData;ArkDriverAudit" />
-    <ProbeObject Include="ProcessDetectionMethods;ProcessDetectionExtra;ProcessDetectionNativeMemory;ProcessDetectionEventHistory;ProcessDetectionMountedMemory;ProcessDetectionEtl;ProcessDetectionRawRoots;ProcessDetectionVolatility" />
+    <ProbeObject Include="ArkRiskDriverSweep;ArkRiskVerdictRules;ArkRiskScore" />
+    <ProbeObject Include="ProcessDetectionMethods;ProcessDetectionExtra;ProcessDetectionDriverIntegrity;ProcessDetectionNativeMemory;ProcessDetectionEventHistory;ProcessDetectionMountedMemory;ProcessDetectionEtl;ProcessDetectionRawRoots;ProcessDetectionVolatility" />
     <ProbeObject Include="ArkDriverClient;ArkDriverError;ArkDriverProcess;ArkDriverKernel;ArkDriverCallbackMonitor;ArkDriverMemory;ArkDriverHvm;ArkDriverWorkQueue;ArkDriverHandle;ArkDriverPfn;ArkDriverInjectionScan" />
     <ProbeObject Include="PhysicalPageScan;PhysicalPageMappings;PhysicalPageConsumers;injection_trace_collector;injection_stack_walk;InjectionSurvey;process;file_handle_tools;string;ArkDriverCallback" />
     <ProbeObject Include="ArkDriverSection;ArkDriverModule;ArkDriverDdma;ImageDiff;PeImageMap;EvidenceEnvelope;ObjectIdentity;MemoryRegionEvidence;LosslessValue;ScanBudget" />

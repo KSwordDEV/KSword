@@ -27,4 +27,8 @@ namespace ksword::detection
     void ReadServiceInstallHistory(ScanResult& result, MethodReport& report, const CancelCheck& stop);
     void ReadEtl(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop);
     void ScanRawPageRoots(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop, const QString& scope = {});
+    // ReadDriverObjectIntegrity：KernelIntegrity 方法的采集（实现在 ProcessDetectionDriverIntegrity.cpp）。
+    // 调用方式：检测后台线程调用；逐个已加载驱动查询完整性，只把可疑及以上的行与可选全局变量摘要写成证据；
+    // 入参 result / report：检测结果与本方法回执；stop：两次驱动查询之间检查的取消回调。
+    void ReadDriverObjectIntegrity(ScanResult& result, MethodReport& report, const CancelCheck& stop);
 }

@@ -70,7 +70,8 @@ namespace ks::monitor
     };
 
     // RunArkRiskDriverIntegritySweep 作用：执行一次逐驱动完整性采集。
-    // 调用方式：只在后台线程调用（会串行发起数百次 IOCTL）；风险中心与首页深度体检共用的采集流程调用它。
+    // 调用方式：只在后台线程调用（会串行发起数百次 IOCTL）；风险中心与首页深度体检共用的采集流程调用它，
+    //          统一内核修改审计（KernelPatchHookAuditScan）与深度隐藏进程检测（ProcessDetectionDriverIntegrity）也调用它。
     // 入参 client：驱动客户端；canceled：可为空，返回 true 时在两个驱动之间停止（结果标记 canceled）。
     // 返回：采集结果；rows 只含可疑及以上的行，计数含全部模块。
     ArkRiskDriverSweepResult RunArkRiskDriverIntegritySweep(
