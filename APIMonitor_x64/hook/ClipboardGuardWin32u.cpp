@@ -192,6 +192,9 @@ namespace apimon
 
     void SyncClipboardWin32uHooks()
     {
+        // engineLock：本函数持剪贴板锁时会安装/卸载 Hook（进而取引擎锁）；先取引擎锁，
+        // 与批量补装“引擎锁 → 剪贴板锁”（发布覆盖表时）的顺序一致，避免与目标线程上的补装互相等死。
+        const InlineHookEngineLock engineLock;
         std::lock_guard lock(g_win32uMutex);
         const HMODULE win32uModule = ::GetModuleHandleW(L"win32u.dll");
         if (win32uModule == nullptr)
@@ -217,6 +220,7 @@ namespace apimon
 
     bool UninstallAllClipboardWin32uHooks()
     {
+        const InlineHookEngineLock engineLock; // 卸载同样先引擎锁后剪贴板锁。
         std::lock_guard lock(g_win32uMutex);
         bool removed = true;
         for (const Win32uClipboardTarget& target : g_win32uTargets)
