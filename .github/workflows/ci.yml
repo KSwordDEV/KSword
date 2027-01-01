@@ -623,6 +623,22 @@ jobs:
             throw "Expected Release artifact(s) missing: $($missing -join ', ')"
           }
 
+      - name: Validate the shipped API behavior rules
+        if: ${{ !cancelled() && steps.usermode_build.outcome != 'skipped' }}
+        shell: pwsh
+        run: |
+          # 用刚编出的 CLI 与共享加载器校验随包规则文件；任一条目无效（重复 ID、缺字段、谓词错误）
+          # 时加载器会丢弃整份规则，行为规则在三端都不会运行，因此在发布前拦下。
+          $cli = 'Ksword5.1/x64/Release/KswordCLI.exe'
+          $rules = 'Ksword5.1/Ksword5.1/profiles/behavior_analysis_api_rules.json'
+          $output = & $cli analyze api-rule-catalog --rules $rules --json 2>&1
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $output | Select-Object -First 40 | ForEach-Object { Write-Host $_ }
+            throw "Shipped API behavior rules failed to load with exit code $code."
+          }
+          Write-Host "Shipped API behavior rules loaded."
+
       - name: Verify QADS runtime matches the checked-out library
         if: ${{ !cancelled() && steps.usermode_build.outcome != 'skipped' }}
         run: python tools/verify_qads_runtime.py Ksword5.1/x64/Release

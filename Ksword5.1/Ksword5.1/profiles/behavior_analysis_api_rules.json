@@ -71,12 +71,6 @@
         "summaryZh": "观察到名称解析、网络会话或 HTTP 请求 API"
       },
       {
-        "ruleId": "ksword.api.module-load-grouped.v1",
-        "predicate": "api.family == \"module-load\"",
-        "summary": "Observed a module loading API.",
-        "summaryZh": "观察到模块加载 API"
-      },
-      {
         "ruleId": "ksword.api.callback-entry-grouped.v1",
         "predicate": "api.family == \"callback-entry\"",
         "summary": "Observed a callback pre-entry snapshot.",
@@ -263,18 +257,6 @@
         "predicate": "api.family == \"apc-queue\"",
         "summary": "Observed an APC queueing API.",
         "summaryZh": "观察到 APC 排队 API"
-      },
-      {
-        "ruleId": "ksword.api.memory-unmap-request-observed.v1",
-        "predicate": "api.family == \"memory-unmap-request\"",
-        "summary": "Observed a view unmapping request API.",
-        "summaryZh": "观察到视图解除映射请求 API"
-      },
-      {
-        "ruleId": "ksword.api.context-restore-request-observed.v1",
-        "predicate": "api.family == \"context-restore-request\"",
-        "summary": "Observed a current-thread context restore request.",
-        "summaryZh": "观察到当前线程上下文恢复请求"
       },
       {
         "ruleId": "ksword.api.module-load-observed.v1",
