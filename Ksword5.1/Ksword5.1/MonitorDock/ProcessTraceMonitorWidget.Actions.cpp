@@ -1673,6 +1673,9 @@ void ProcessTraceMonitorWidget::refreshTimelinePoints()
 {
     if (!m_eventTable || !m_eventTable->isVisible() || !m_eventTimelineWidget
         || !m_eventTimelineWidget->isVisible() || m_timelineArchiveRevision == m_eventArchive.revision()) return;
+    // costTimer：量这次重建事件点的耗时，完整信息流下据此拉长下一次重建的间隔。
+    QElapsedTimer costTimer;
+    costTimer.start();
     std::vector<ProcessTraceTimelineEventPoint> points;
     points.reserve(m_eventArchive.size());
     for (const auto& record : m_eventArchive.snapshot())
@@ -1685,6 +1688,7 @@ void ProcessTraceMonitorWidget::refreshTimelinePoints()
     }
     m_eventTimelineWidget->setEventPoints(points);
     m_timelineArchiveRevision = m_eventArchive.revision();
+    m_timelineRefreshCostMs = costTimer.elapsed();
 }
 
 bool ProcessTraceMonitorWidget::isTimelineFilterActive() const
@@ -1836,7 +1840,10 @@ void ProcessTraceMonitorWidget::acceptPendingEventRows()
         if (visible && !m_eventProjectionStale) m_eventProjectionQueue.push_back(std::move(record));
     }
     // Coalesce only obsolete display plans; the canonical window is unchanged.
-    if (m_eventProjectionQueue.size() > ks::monitor::ProcessTraceEventArchive::capacity)
+    // 完整信息流开启时归档不淘汰，排队的都是仍然保留的事件，不合并成整表重建
+    // （大表上整表重建每个节拍都要全量遍历，会拖慢界面），继续按批次写入。
+    if (!m_eventArchive.unbounded()
+        && m_eventProjectionQueue.size() > ks::monitor::ProcessTraceEventArchive::capacity)
     { m_eventProjectionStale = true; m_eventProjectionQueue.clear(); m_expiredEventProjection.clear(); }
 }
 
@@ -1860,6 +1867,13 @@ void ProcessTraceMonitorWidget::flushPendingRows()
 {
     pollCaptureState();
     acceptPendingEventRows(); // Canonical admission precedes visibility/menu barriers.
+    // 关闭完整信息流后正在分批裁回原上限：事件照常收进归档，事件表等裁剪完成后再统一重建。
+    if (m_fullEventStreamTrimActive)
+    {
+        updateActionState();
+        updateStatusLabel();
+        return;
+    }
     const bool visible = m_eventTable && m_eventTable->isVisible();
     if (m_eventFilterProjection) m_eventFilterProjection->setSuspended(!visible);
     m_eventProjectionWasVisible = visible;
@@ -1877,7 +1891,7 @@ void ProcessTraceMonitorWidget::flushPendingRows()
     projectEventRows();
     refreshTimelineRange(!m_capture->m_captureRunning.load());
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (!m_capture->m_captureRunning.load() || nowMs - m_lastTimelineRefreshMs >= 250)
+    if (!m_capture->m_captureRunning.load() || nowMs - m_lastTimelineRefreshMs >= timelineRefreshIntervalMs())
     { refreshTimelinePoints(); m_lastTimelineRefreshMs = nowMs; }
     if (hasAnyEventFilterActive()) applyEventFilter();
     else updateEventFilterStatusText(m_eventTable->rowCount(), m_eventTable->rowCount());
@@ -1994,6 +2008,9 @@ void ProcessTraceMonitorWidget::clearCanonicalEvents()
     m_eventArchive.clear(); m_eventProjectionQueue.clear(); m_expiredEventProjection.clear(); m_projectedEvents.clear();
     m_restoreSelectedEvents.clear(); m_restoreCurrentEvent.reset(); m_restoreTopEvent.reset();
     m_eventProjectionStale = true; ++m_eventSessionGeneration; m_timelineArchiveRevision = 0;
+    // 新一轮采集前若仍在裁回原上限，裁剪随整表清空一起结束。
+    m_fullEventStreamTrimActive = false;
+    m_fullEventStreamRetiredRows.clear();
     if (m_eventTable) { m_eventTable->clearContents(); m_eventTable->setRowCount(0); }
 }
 

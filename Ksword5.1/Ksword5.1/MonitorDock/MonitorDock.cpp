@@ -6471,12 +6471,16 @@ void MonitorDock::initializeEtwTab()
     m_etwCaptureStatusLabel = new QLabel(QStringLiteral("● 未监听"), m_etwPage);
     ks::ui::ApplyStatusRole(m_etwCaptureStatusLabel, ks::ui::StatusRole::Idle);
 
+    // “完整信息流”开关与其状态行：开关和暂停、导出同排；状态行放在工具行下方，仅开启时显示。
+    createEtwFullStreamControls(m_etwPage);
+
     m_etwCaptureControlLayout->addWidget(new QLabel(QStringLiteral("ETW控制"), m_etwPage));
     m_etwCaptureControlLayout->addStretch(1);
     m_etwCaptureControlLayout->addWidget(m_etwStartButton);
     m_etwCaptureControlLayout->addWidget(m_etwStopButton);
     m_etwCaptureControlLayout->addWidget(m_etwPauseButton);
     m_etwCaptureControlLayout->addWidget(m_etwExportButton);
+    m_etwCaptureControlLayout->addWidget(m_etwFullStreamButton);
     m_etwCaptureControlLayout->addWidget(m_etwCaptureStatusLabel);
     ks::ui::NormalizeToolbarRow(m_etwCaptureControlLayout);
 
@@ -6490,6 +6494,8 @@ void MonitorDock::initializeEtwTab()
 
     // 把 ETW 控制栏放在折叠栏外，统一和 WMI 的操作区布局。
     m_etwLayout->addWidget(etwCaptureToolbar, 0);
+    // 完整信息流状态行紧贴控制栏下方，默认隐藏不占位。
+    m_etwLayout->addWidget(m_etwFullStreamStatusLabel, 0);
 
     // 导出进度行紧贴控制栏（导出按钮所在行）下方；默认隐藏不占位，长导出时显示进度与取消。
     auto* etwExportProgressStrip = new ks::ui::InlineProgressStrip(m_etwPage);
@@ -12323,7 +12329,7 @@ void MonitorDock::rebuildEtwArchiveFilterAsync()
         std::uint64_t scannedRowCount = 0;
         std::uint64_t scannedMaxSequence = 0;
         QString scanErrorText;
-        constexpr std::size_t kMaximumVisibleRows = 6000;
+        // 命中行上限沿用 kEtwArchiveVisibleRowLimit；完整信息流开启时不截断（逐行读取开关，扫描途中关闭也会立即收回上限）。
 
         // 进度总量：封存后已接收的归档事件数（原子快照，不占用归档写锁）；追扫轮次会更新它。
         // 进度只按约 100ms 一次投递到 UI 线程，工作线程不触碰任何控件。
@@ -12362,9 +12368,15 @@ void MonitorDock::rebuildEtwArchiveFilterAsync()
 
             ++totalMatchCount;
             matchingRows.push_back(row);
-            if (matchingRows.size() > kMaximumVisibleRows)
+            // fullStreamEnabled：完整信息流开关的当前值（原子读，工作线程不触碰控件）。
+            const bool fullStreamEnabled = taskOwner->m_etwFullStreamEnabled.load(std::memory_order_acquire);
+            if (!fullStreamEnabled)
             {
-                matchingRows.pop_front();
+                // 关闭时只保留最近的命中行；用 while 让扫描途中关闭开关时一次收回到原上限。
+                while (matchingRows.size() > kEtwArchiveVisibleRowLimit)
+                {
+                    matchingRows.pop_front();
+                }
             }
             return true;
         };
@@ -12512,7 +12524,8 @@ void MonitorDock::continueEtwSnapshotProjection()
 
     QElapsedTimer elapsed; elapsed.start();
     std::size_t processed = 0;
-    constexpr std::size_t kMaximumVisibleRows = 6000;
+    // fullStreamEnabled：完整信息流开启时投影结果不截到 kEtwArchiveVisibleRowLimit；每批次重读，关闭后立即恢复原上限。
+    const bool fullStreamEnabled = m_etwFullStreamEnabled.load(std::memory_order_acquire);
     // Live UI rows remain stable until the swap. Business capture/archive continues;
     // the bounded live mirror queue is not drained during snapshot preparation.
     while (projection->liveCursor < m_etwCapturedRows.size() && processed < 256 && elapsed.elapsed() < 4) {
@@ -12525,7 +12538,7 @@ void MonitorDock::continueEtwSnapshotProjection()
         }
         if (matches) {
             projection->rows.push_back(live);
-            if (projection->rows.size() > kMaximumVisibleRows) {
+            if (!fullStreamEnabled && projection->rows.size() > kEtwArchiveVisibleRowLimit) {
                 projection->retiredRows.push_back(std::move(projection->rows.front())); projection->rows.pop_front();
             }
         }
@@ -12544,6 +12557,8 @@ void MonitorDock::continueEtwSnapshotProjection()
     bool pendingPrefix = false;
     {
         std::lock_guard<std::mutex> lock(m_etwPendingMutex);
+        // 先把完整信息流中转队列接回主队列尾部，已被扫描覆盖的前缀才能一并退役，避免替换后重复显示。
+        absorbEtwFullStreamSpillLocked();
         while (!m_etwPendingRows.empty() && m_etwPendingRows.front().archiveSequence <= projection->scannedMaxSequence
             && processed < 256 && elapsed.elapsed() < 4) {
             projection->retiredRows.push_back(std::move(m_etwPendingRows.front())); m_etwPendingRows.pop_front(); ++processed;
@@ -12555,8 +12570,14 @@ void MonitorDock::continueEtwSnapshotProjection()
     static_cast<EtwEventTableModel*>(m_etwEventTable->model())->replace(std::move(projection->rows));
     m_etwTimelineEventPoints.swap(projection->points);
     m_etwSnapshotProjection.reset();
+    // 投影期间完整信息流若已关闭，替换后的表格可能多于原上限，这里按原上限裁回；开启时保留全部。
+    if (!m_etwFullStreamEnabled.load(std::memory_order_acquire))
+    {
+        trimEtwLiveRowsToCount(kEtwLiveRowLimit);
+    }
     refreshEtwTimelineRange(!m_etwCaptureRunning.load());
     refreshEtwTimelinePoints();
+    m_etwTimelineRefreshTimer.restart();
     m_etwEventTable->scrollToBottom();
     if (m_etwPostSimpleFilterUi.stateLabel) {
         m_etwPostSimpleFilterUi.stateLabel->setText(
@@ -12567,6 +12588,8 @@ void MonitorDock::continueEtwSnapshotProjection()
                 .arg(static_cast<qulonglong>(m_etwUiSkippedRows.load(std::memory_order_relaxed))));
         ks::ui::ApplyStatusRole(m_etwPostSimpleFilterUi.stateLabel, ks::ui::StatusRole::Info);
     }
+    // 表格整体替换后立即刷新完整信息流状态行里的“已显示”条数。
+    updateEtwFullStreamStatus(true);
     QThreadPool::globalInstance()->start([projection = std::move(projection)]() {});
     flushEtwPendingRows(!m_etwCaptureRunning.load());
 }
@@ -12867,21 +12890,9 @@ void MonitorDock::enqueueEtwEventFromRecord(const struct _EVENT_RECORD* eventRec
         return;
     }
 
-    constexpr std::size_t kMaxEtwUiPendingRows = 2048;
-    {
-        std::unique_lock<std::mutex> lock(m_etwPendingMutex, std::try_to_lock);
-        if (!lock.owns_lock())
-        {
-            m_etwUiSkippedRows.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        if (m_etwPendingRows.size() >= kMaxEtwUiPendingRows)
-        {
-            m_etwPendingRows.pop_front();
-            m_etwUiSkippedRows.fetch_add(1, std::memory_order_relaxed);
-        }
-        m_etwPendingRows.push_back(std::move(rowData));
-    }
+    // UI 镜像入队：关闭完整信息流时沿用原上限与 try_lock 跳过；开启时经中转队列保证不丢，
+    // 两种情况都不会在回调线程里长时间等锁（实现与取舍见 MonitorDock.EtwFullStream.cpp）。
+    enqueueEtwMirrorRow(std::move(rowData));
 }
 
 void MonitorDock::startEtwCapture()
@@ -13147,10 +13158,26 @@ void MonitorDock::startEtwCapture()
         std::lock_guard<std::mutex> lock(m_etwPendingMutex);
         m_etwPendingRows.clear();
     }
+    // 完整信息流中转队列同样清空：锁内只交换，旧事件交给线程池释放，不在锁内逐条析构。
+    {
+        // retiredSpillRows：上一轮残留的中转事件，离开锁后交给线程池析构。
+        auto retiredSpillRows = std::make_shared<std::deque<EtwCapturedEventRow>>();
+        {
+            std::lock_guard<std::mutex> spillLock(m_etwFullStreamSpillMutex);
+            retiredSpillRows->swap(m_etwFullStreamSpillRows);
+            m_etwFullStreamSpillRowCount.store(0, std::memory_order_release);
+        }
+        if (!retiredSpillRows->empty())
+        {
+            QThreadPool::globalInstance()->start([retiredSpillRows = std::move(retiredSpillRows)]() {});
+        }
+    }
     m_etwUiSkippedRows.store(0, std::memory_order_relaxed);
     m_etwSourceEventsLost.store(0, std::memory_order_relaxed);
     m_etwSourceLogBuffersLost.store(0, std::memory_order_relaxed);
     m_etwSourceRealtimeBuffersLost.store(0, std::memory_order_relaxed);
+    // 新一轮表格已清空，完整信息流开启时状态行的条数随之归零。
+    updateEtwFullStreamStatus(true);
 
     // 每轮监听开始前刷新一次 schema 缓存：
     // - 这样可以保证本轮会话基于最新事件布局重新建模；
@@ -13971,14 +13998,18 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
 
     // 每 50ms 最多创建 32 行（224 个 QTableWidgetItem），将主线程表格构造控制在约 640 行/秒。
     // UI 队列只承担实时镜像，未显示事件仍完整保存在磁盘归档中。
+    // 表格行数上限见 kEtwLiveRowLimit / kEtwLiveTrimThresholdRows；完整信息流开启时不裁剪，每批处理量仍是 32 行。
     constexpr std::size_t kMaxRowsPerFlush = 32;
-    constexpr int kMaxCapturedRows = 6000;
-    constexpr int kTrimThresholdRows = 6200;
-    constexpr qint64 kTimelineRefreshIntervalMs = 250;
+    // fullStreamEnabled：本次刷新使用的完整信息流开关快照（UI 线程）。
+    const bool fullStreamEnabled = m_etwFullStreamEnabled.load(std::memory_order_acquire);
 
     std::vector<EtwCapturedEventRow> rows;
+    // pendingRowsAfterTake：取走本批后主队列剩余条数，用于判断停止后的分帧排空是否已到最后一批。
+    std::size_t pendingRowsAfterTake = 0;
     {
         std::lock_guard<std::mutex> lock(m_etwPendingMutex);
+        // 先把完整信息流中转队列按顺序接到主队列尾部（中转为空时只读一个原子计数）。
+        absorbEtwFullStreamSpillLocked();
         const std::size_t flushCount = std::min(kMaxRowsPerFlush, m_etwPendingRows.size());
         rows.reserve(flushCount);
         for (std::size_t rowIndex = 0; rowIndex < flushCount; ++rowIndex)
@@ -13986,6 +14017,7 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
             rows.push_back(std::move(m_etwPendingRows.front()));
             m_etwPendingRows.pop_front();
         }
+        pendingRowsAfterTake = m_etwPendingRows.size();
     }
 
     // 当前规则可能在事件进入 UI 队列后发生变化。只筛选本帧的少量镜像行，
@@ -14016,9 +14048,13 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
             rows.end());
     }
 
-    const bool refreshTimeline = captureFinished
-        || !m_etwTimelineRefreshTimer.isValid()
-        || m_etwTimelineRefreshTimer.hasExpired(kTimelineRefreshIntervalMs);
+    // 时间轴重推间隔：关闭完整信息流时固定 250ms；开启且点数很多时按点数放宽（见 etwTimelineRefreshIntervalMs）。
+    const bool timelineIntervalExpired = !m_etwTimelineRefreshTimer.isValid()
+        || m_etwTimelineRefreshTimer.hasExpired(etwTimelineRefreshIntervalMs());
+    // 停止后的分帧排空：关闭时沿用原规则每批都刷新；开启时只在最后一批强制刷新，
+    // 避免积压很多时每 16ms 复制一次全量点集卡住界面。
+    const bool refreshTimeline = timelineIntervalExpired
+        || (captureFinished && (!fullStreamEnabled || pendingRowsAfterTake == 0));
 
     if (rows.empty())
     {
@@ -14030,7 +14066,11 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
             refreshEtwTimelinePoints();
             m_etwTimelineRefreshTimer.restart();
         }
-        if (captureFinished || (!paused && isEtwTimelineFilterActive()))
+        // 全表重算筛选：关闭时沿用原规则；完整信息流开启且表格超过原上限时跳过，
+        // 新行进表前已按当前筛选过滤，规则或时间窗变化会走后台归档重建，结果不受影响。
+        const bool tableWithinOriginalLimit = m_etwEventTable->model()->rowCount() <= kEtwLiveRowLimit;
+        if ((!fullStreamEnabled || tableWithinOriginalLimit)
+            && (captureFinished || (!paused && isEtwTimelineFilterActive())))
         {
             applyEtwPostFilterToTable();
         }
@@ -14039,6 +14079,7 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
         {
             m_etwUiUpdateTimer->stop();
         }
+        updateEtwFullStreamStatus(captureFinished);
         return;
     }
 
@@ -14046,11 +14087,18 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
     m_etwEventTable->setUpdatesEnabled(false);
 
     // 先腾出固定结果窗口空间，再批量扩展行数，避免 insertRow/removeRow 循环触发大量模型和布局更新。
+    // 完整信息流开启时不裁剪旧行。
     const int projectedRowCount = m_etwEventTable->model()->rowCount() + static_cast<int>(rows.size());
-    const int overflowCount = projectedRowCount > kTrimThresholdRows
-        ? projectedRowCount - kMaxCapturedRows
+    const int overflowCount = (!fullStreamEnabled && projectedRowCount > kEtwLiveTrimThresholdRows)
+        ? projectedRowCount - kEtwLiveRowLimit
         : 0;
-    if (overflowCount > 0)
+    if (overflowCount > kEtwLiveRowLimit)
+    {
+        // 刚关闭完整信息流、表格仍有大量旧行时：整体换成最新的若干行，旧行交给线程池释放，
+        // 不在界面线程逐行移出几十万行。
+        trimEtwLiveRowsToCount(kEtwLiveRowLimit - static_cast<int>(rows.size()));
+    }
+    else if (overflowCount > 0)
     {
         static_cast<EtwEventTableModel*>(m_etwEventTable->model())->trimFront(overflowCount);
         for (int rowIndex = 0; rowIndex < overflowCount && !m_etwTimelineEventPoints.empty(); ++rowIndex)
@@ -14088,12 +14136,16 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
     m_etwEventTable->scrollToBottom();
     m_etwEventTable->viewport()->update();
 
+    updateEtwFullStreamStatus(false);
+
     if (captureFinished)
     {
         bool hasPendingRows = false;
         {
             std::lock_guard<std::mutex> lock(m_etwPendingMutex);
-            hasPendingRows = !m_etwPendingRows.empty();
+            // 中转队列里尚未接回的事件同样算作待排空。
+            hasPendingRows = !m_etwPendingRows.empty()
+                || m_etwFullStreamSpillRowCount.load(std::memory_order_acquire) != 0;
         }
 
         // 停止监听后仍可能有一个批次在队列中。分帧排空，避免“停止”操作再次卡住 UI。
@@ -14111,6 +14163,57 @@ void MonitorDock::flushEtwPendingRows(const bool captureFinished)
             m_etwUiUpdateTimer->stop();
         }
     }
+}
+
+void MonitorDock::trimEtwLiveRowsToCount(const int keepRowCount)
+{
+    // 后台筛选结果正在分批投影时，投影游标依赖当前表格行号，此时不能改表；投影结束时会再次调用本函数。
+    if (m_etwEventTable == nullptr || m_etwSnapshotProjection)
+    {
+        return;
+    }
+
+    // keepCount：实际保留的最新行数；负数按 0 处理。
+    const std::size_t keepCount = static_cast<std::size_t>(std::max(0, keepRowCount));
+    if (m_etwCapturedRows.size() <= keepCount)
+    {
+        return;
+    }
+
+    // 第一步：把最新的 keepCount 行移到新容器；其余旧行随原容器整体交给线程池释放（见模型 replace）。
+    std::deque<EtwCapturedEventRow> keptRows;
+    const auto keptRowBegin = m_etwCapturedRows.end() - static_cast<std::ptrdiff_t>(keepCount);
+    for (auto rowIterator = keptRowBegin; rowIterator != m_etwCapturedRows.end(); ++rowIterator)
+    {
+        keptRows.push_back(std::move(*rowIterator));
+    }
+    static_cast<EtwEventTableModel*>(m_etwEventTable->model())->replace(std::move(keptRows));
+
+    // 第二步：时间轴点与表格行一一对应，同样只保留最新的 keepCount 个，旧点交给线程池释放。
+    if (m_etwTimelineEventPoints.size() > keepCount)
+    {
+        // keptPoints：保留下来的最新时间轴点。
+        std::deque<ProcessTraceTimelineEventPoint> keptPoints;
+        const auto keptPointBegin = m_etwTimelineEventPoints.end() - static_cast<std::ptrdiff_t>(keepCount);
+        for (auto pointIterator = keptPointBegin; pointIterator != m_etwTimelineEventPoints.end(); ++pointIterator)
+        {
+            keptPoints.push_back(std::move(*pointIterator));
+        }
+        // retiredPoints：被淘汰的旧点容器，离开界面线程后析构。
+        auto retiredPoints = std::make_shared<std::deque<ProcessTraceTimelineEventPoint>>();
+        retiredPoints->swap(m_etwTimelineEventPoints);
+        m_etwTimelineEventPoints.swap(keptPoints);
+        QThreadPool::globalInstance()->start([retiredPoints = std::move(retiredPoints)]() {});
+    }
+
+    // 第三步：表格已整体替换，滚到最新一行；时间轴点集随下一次节流刷新重推。
+    m_etwEventTable->scrollToBottom();
+
+    kLogEvent event;
+    info << event
+        << "[MonitorDock] ETW表格按原上限裁剪, keepRows="
+        << keepCount
+        << eol;
 }
 
 void MonitorDock::applyEtwTimelineSelection(

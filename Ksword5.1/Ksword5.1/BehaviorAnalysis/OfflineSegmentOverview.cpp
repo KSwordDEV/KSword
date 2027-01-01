@@ -369,6 +369,56 @@ namespace
         }
         return {};
     }
+
+    // 事件表排序键：和 SortSegmentEventRows 的先后规则一致，供完整信息流增量插入时二分查找插入点。
+    // 规则：有可比较时钟的行在前；同一时钟分组内按原始刻度升序；刻度相同或都没有时钟时按源行下标升序。
+    struct EventOrderKey
+    {
+        bool timed = false; // 是否有可比较的时钟分组键。
+        QString clockKey; // 时钟分组键；不同分组只按键排序，不比较刻度。
+        quint64 value = 0; // 分组内的原始刻度。
+        qsizetype index = 0; // 源行下标，决定同刻度及无时钟行的先后。
+    };
+
+    // MakeEventOrderKey：
+    // - 作用：取一行的排序键；只读快照，不格式化显示文字；
+    // - 入参 snapshot：行所在快照；index：源行下标；返回：排序键。
+    EventOrderKey MakeEventOrderKey(const SegmentSnapshot& snapshot, qsizetype index)
+    {
+        EventOrderKey key; // 返回的排序键。
+        key.index = index;
+        const auto clock = SegmentEventClock(snapshot.rows.at(index)); // 本行真实事件时钟。
+        if (clock)
+        {
+            key.clockKey = SegmentEventClockKey(*clock);
+            key.value = clock->value;
+        }
+        key.timed = !key.clockKey.isEmpty();
+        return key;
+    }
+
+    // EventOrderLess：
+    // - 作用：比较两行在事件表中的先后，与整表稳定排序得到的次序完全一致；
+    // - 入参 left/right：两行的排序键；返回：left 是否排在 right 之前。
+    bool EventOrderLess(const EventOrderKey& left, const EventOrderKey& right)
+    {
+        if (left.timed != right.timed)
+        {
+            return left.timed; // 有时钟的分组排在没有时钟的行之前。
+        }
+        if (left.timed)
+        {
+            if (left.clockKey != right.clockKey)
+            {
+                return left.clockKey < right.clockKey;
+            }
+            if (left.value != right.value)
+            {
+                return left.value < right.value;
+            }
+        }
+        return left.index < right.index; // 整表排序是稳定排序，输入按源行下标升序，这里用下标还原同样的次序。
+    }
 }
 
 // 表格只保存原行索引及语义行标志；两种行共用原始坐标、详情及导出模型。
@@ -470,9 +520,9 @@ public:
         case 5:
             return semantic ? meaning.text : RowLabel(*row);
         case 6:
-            return m_targets.at(m_indices.at(index.row()));
+            return targetText(m_indices.at(index.row())); // 按需生成并缓存，大量行时不在发布时逐行格式化。
         case 7:
-            return m_results.at(m_indices.at(index.row()));
+            return resultText(m_indices.at(index.row()));
         default:
             return {};
         }
@@ -520,20 +570,11 @@ public:
         m_semantics = std::move(semantics);
         m_indices.clear();
         m_semanticRows.clear();
-        m_targets.clear();
-        m_results.clear();
+        // 对象/路径与结果文字改为绘制时按需生成并缓存（见 targetText/resultText）：
+        // 完整信息流下行数可能很大，发布时不再为全部原行逐条格式化。缓存按源行下标保存，换快照即清空。
+        m_targetCache.clear();
+        m_resultCache.clear();
         m_recordCount = indices.size();
-        // 单元格绘制不再次遍历原字段；目标与结果和原始行共享固定下标。
-        if (includeSemantics)
-        {
-            for (const auto& row : m_snapshot->rows) // 瀑布不读单元格文本，不重复投影对象和结果。
-            {
-                const auto target = SegmentEventTarget(row); // 当前原包对象，无值保持明确缺失。
-                const auto result = SegmentEventResult(row); // 当前原包结果，不从零错误码猜成功。
-                m_targets.append(target.isEmpty() ? QStringLiteral("—") : target);
-                m_results.append(result.isEmpty() ? QStringLiteral("—") : result);
-            }
-        }
         for (const auto sourceIndex : indices) // 每条原记录只追加一次，释义紧随且不参与独立排序。
         {
             if (!includeSemantics || rawVisible.contains(sourceIndex))
@@ -558,6 +599,164 @@ public:
     qsizetype recordCount() const
     {
         return m_recordCount;
+    }
+
+    // 返回模型正在显示的快照；完整信息流增量刷新据此确认模型仍对应替换前的快照。
+    // 名称避开 replace/appendRows 的同名参数，防止参数遮蔽成员的编译告警。
+    const std::shared_ptr<const SegmentSnapshot>& shownSnapshot() const
+    {
+        return m_snapshot;
+    }
+
+    // 返回与模型快照逐行对应的规则释义；增量刷新用它核对旧行释义没有变化。
+    const QList<SegmentEventSemantic>& shownSemantics() const
+    {
+        return m_semantics;
+    }
+
+    // 返回按显示顺序排列的可见源行（原始行与其释义行只取一次），供瀑布与表格共用同一组行。
+    QList<qsizetype> visibleSources() const
+    {
+        QList<qsizetype> sources; // 去掉相邻重复后的源行下标。
+        sources.reserve(m_recordCount);
+        for (qsizetype row = 0; row < m_indices.size(); ++row)
+        {
+            // 释义行紧跟在同一原行之后，只看相邻是否重复即可去重。
+            if (row == 0 || m_indices.at(row) != m_indices.at(row - 1))
+            {
+                sources.append(m_indices.at(row));
+            }
+        }
+        return sources;
+    }
+
+    // appendRows：
+    // - 作用：完整信息流下同采样追读的增量刷新——换成新快照，旧显示行改指新快照中的同一条记录（行数与顺序不变），
+    //   新行按与整表排序相同的先后规则二分查找插入点，同一插入点的新行合成一批插入；插入批数过多时改为一次重置；
+    // - 调用方式：OfflineSegmentOverview::appendFullStreamRows 核对旧行一一对应、筛选好新行后调用；
+    // - 入参 snapshot：新快照；remap：旧快照行下标 → 新快照行下标；semantics：新快照逐行释义；
+    //   ordered：新增且通过筛选的源行（已按整表先后规则排好）；rawVisible：其中显示普通行的源行；
+    // - 出参：无；视图收到 rowsInserted（或一次 modelReset），已选中的行随插入自动移动。
+    void appendRows(std::shared_ptr<const SegmentSnapshot> snapshot, const QList<qsizetype>& remap,
+        QList<SegmentEventSemantic> semantics, const QList<qsizetype>& ordered, const QSet<qsizetype>& rawVisible)
+    {
+        // 第一步：旧显示行改指新快照中的同一条记录；行数和顺序不变，只通知视图重绘已有行。
+        m_snapshot = std::move(snapshot);
+        m_semantics = std::move(semantics);
+        for (auto& source : m_indices)
+        {
+            source = remap.at(source);
+        }
+        m_targetCache.clear(); // 缓存按源行下标保存，下标已换。
+        m_resultCache.clear();
+        if (rowCount() > 0)
+        {
+            emit dataChanged(index(0, 0), index(rowCount() - 1, 7)); // 同一记录的名称等可能在新快照里补齐。
+        }
+        if (ordered.isEmpty())
+        {
+            return;
+        }
+
+        // 第二步：逐条新行在现有显示行里找插入点；新行已排序，插入点单调不减，从上一个插入点继续找。
+        QList<QPair<int, qsizetype>> placements; // (插入前的显示行号, 源行下标)。
+        placements.reserve(ordered.size());
+        int searchFrom = 0; // 本次二分查找的下界。
+        for (const auto source : ordered)
+        {
+            const auto key = MakeEventOrderKey(*m_snapshot, source); // 新行的排序键。
+            int position = rowCount(); // 默认放到末尾：实时追读中新行通常晚于全部旧行。
+            if (rowCount() > 0 && EventOrderLess(key, MakeEventOrderKey(*m_snapshot, m_indices.last())))
+            {
+                int high = rowCount(); // 二分查找的上界（不含）。
+                int low = searchFrom; // 二分查找的下界。
+                while (low < high)
+                {
+                    const int middle = low + (high - low) / 2; // 当前比较的显示行。
+                    if (EventOrderLess(key, MakeEventOrderKey(*m_snapshot, m_indices.at(middle))))
+                    {
+                        high = middle;
+                    }
+                    else
+                    {
+                        low = middle + 1;
+                    }
+                }
+                position = low;
+            }
+            searchFrom = position;
+            placements.append(qMakePair(position, source));
+        }
+
+        // 第三步：同一插入点的新行合成一批；批数过多时逐批通知反而更慢，改为一次重置。
+        int runs = 0; // 不同插入点的个数。
+        for (qsizetype item = 0; item < placements.size(); ++item)
+        {
+            if (item == 0 || placements.at(item).first != placements.at(item - 1).first)
+            {
+                ++runs;
+            }
+        }
+        constexpr int kMaxInsertRuns = 64; // 超过这么多批就改为一次重置。
+        if (runs > kMaxInsertRuns)
+        {
+            beginResetModel();
+            QList<qsizetype> indices; // 合并后的显示行源下标。
+            QList<bool> semanticRows; // 合并后的释义行标志。
+            indices.reserve(m_indices.size() + ordered.size() * 2);
+            semanticRows.reserve(m_indices.size() + ordered.size() * 2);
+            qsizetype next = 0; // 下一个待放入的新行。
+            for (qsizetype row = 0; row <= m_indices.size(); ++row)
+            {
+                while (next < placements.size() && placements.at(next).first == row)
+                {
+                    appendDisplay(indices, semanticRows, placements.at(next).second, rawVisible);
+                    ++next;
+                }
+                if (row < m_indices.size())
+                {
+                    indices.append(m_indices.at(row));
+                    semanticRows.append(m_semanticRows.at(row));
+                }
+            }
+            m_indices = std::move(indices);
+            m_semanticRows = std::move(semanticRows);
+            m_recordCount += ordered.size();
+            endResetModel();
+            requestProcessIcons();
+            return;
+        }
+        int offset = 0; // 前面各批已插入的显示行数。
+        qsizetype item = 0; // 正在处理的新行。
+        while (item < placements.size())
+        {
+            const int position = placements.at(item).first; // 本批在原显示行中的插入点。
+            QList<qsizetype> runIndices; // 本批要插入的显示行源下标。
+            QList<bool> runSemantic; // 本批要插入的释义行标志。
+            while (item < placements.size() && placements.at(item).first == position)
+            {
+                appendDisplay(runIndices, runSemantic, placements.at(item).second, rawVisible);
+                ++item;
+            }
+            if (runIndices.isEmpty())
+            {
+                continue;
+            }
+            const int first = position + offset; // 本批在当前显示行中的起点。
+            const int count = static_cast<int>(runIndices.size()); // 本批显示行数。
+            beginInsertRows(QModelIndex(), first, first + count - 1);
+            m_indices.insert(static_cast<qsizetype>(first), runIndices.size(), qsizetype(0)); // 先腾出本批位置，再逐个填入。
+            m_semanticRows.insert(static_cast<qsizetype>(first), runSemantic.size(), false);
+            for (qsizetype slot = 0; slot < runIndices.size(); ++slot)
+            {
+                m_indices[first + slot] = runIndices.at(slot);
+                m_semanticRows[first + slot] = runSemantic.at(slot);
+            }
+            endInsertRows();
+            offset += count;
+        }
+        m_recordCount += ordered.size();
+        requestProcessIconsFor(ordered); // 只为新行里还没有图标的路径查询。
     }
 
     // 返回视图行绑定的记录，超出当前范围时返回 nullptr。
@@ -628,8 +827,40 @@ private:
         if (pending.isEmpty())
         {
             m_iconRead->cancel(); // 当前图标已齐，不接收上一可见窗口的迟到装饰。
+            m_iconInFlight.clear();
             return;
         }
+        m_iconInFlight = QSet<QString>(pending.cbegin(), pending.cend()); // 整表刷新后在途集合就是这一批。
+        submitIconQuery(std::move(pending));
+    }
+
+    // requestProcessIconsFor：
+    // - 作用：完整信息流增量插入后，只为新行里还没有图标、也没在查询中的路径补查；
+    // - 规则：同一异步槽的新请求会替代还没完成的旧请求，这里把仍在途的路径一起重新提交，避免它们的图标丢失；
+    // - 入参 sources：新插入的源行下标；出参：无。
+    void requestProcessIconsFor(const QList<qsizetype>& sources)
+    {
+        bool added = false; // 本次是否出现新的待查路径。
+        for (const auto source : sources)
+        {
+            const auto& path = m_snapshot->rows.at(source).processImagePath; // 新行的原映像路径。
+            if (!path.isEmpty() && !m_icons.contains(path) && !m_iconInFlight.contains(path))
+            {
+                m_iconInFlight.insert(path);
+                added = true;
+            }
+        }
+        if (added)
+        {
+            submitIconQuery(m_iconInFlight.values());
+        }
+    }
+
+    // submitIconQuery：
+    // - 作用：在后台查询一批路径的 Shell 小图标，回到界面线程后只更新进程列的装饰；
+    // - 入参 pending：待查路径；出参：无。收到结果的路径从在途集合移除。
+    void submitIconQuery(QStringList pending)
+    {
         m_iconRead->submit<QStringList, QHash<QString, QImage>>(std::move(pending),
             [](const QStringList& paths, const ks::ui::AsyncOperationToken& token)
             {
@@ -670,6 +901,7 @@ private:
                     m_icons.insert(image.key(), image.value().isNull()
                         ? m_processPlaceholder
                         : QIcon(QPixmap::fromImage(image.value()))); // 真实图标保留多色，不按当前PID换图。
+                    m_iconInFlight.remove(image.key()); // 已收到结果，不再随后续请求重复提交。
                 }
                 if (rowCount())
                 {
@@ -679,6 +911,65 @@ private:
             }, [](std::exception_ptr) {}); // 图标失败不影响真实事件及完整详情显示。
     }
 
+    // targetText：
+    // - 作用：返回源行的“对象/路径”显示文字，首次访问时生成并缓存；缺失写“—”，不从摘要猜测；
+    // - 入参 source：源行下标；返回：显示文字。只在界面线程调用（data() 内）。
+    QString targetText(qsizetype source) const
+    {
+        const auto cached = m_targetCache.constFind(source);
+        if (cached != m_targetCache.cend())
+        {
+            return cached.value();
+        }
+        const auto target = SegmentEventTarget(m_snapshot->rows.at(source)); // 当前原包对象，无值保持明确缺失。
+        const auto shown = target.isEmpty() ? QStringLiteral("—") : target; // 单元格与复制导出共用的文字。
+        if (m_targetCache.size() >= kTextCacheLimit)
+        {
+            m_targetCache.clear(); // 缓存只为滚动重绘提速，超过上限整份丢弃，内存不随浏览行数无限增长。
+        }
+        m_targetCache.insert(source, shown);
+        return shown;
+    }
+
+    // resultText：
+    // - 作用：返回源行的“结果”显示文字，规则同 targetText；未知约定不解释为成功；
+    // - 入参 source：源行下标；返回：显示文字。
+    QString resultText(qsizetype source) const
+    {
+        const auto cached = m_resultCache.constFind(source);
+        if (cached != m_resultCache.cend())
+        {
+            return cached.value();
+        }
+        const auto result = SegmentEventResult(m_snapshot->rows.at(source)); // 当前原包结果，不从零错误码猜成功。
+        const auto shown = result.isEmpty() ? QStringLiteral("—") : result; // 单元格与复制导出共用的文字。
+        if (m_resultCache.size() >= kTextCacheLimit)
+        {
+            m_resultCache.clear();
+        }
+        m_resultCache.insert(source, shown);
+        return shown;
+    }
+
+    // appendDisplay：
+    // - 作用：把一条可见源行展开成显示行——显示普通行时先放原始行，有规则释义时紧跟释义行；与 replace 的规则一致；
+    // - 入参 source：源行下标；rawVisible：显示普通行的源行集合；出参 indices/semanticRows：追加的显示行。
+    void appendDisplay(QList<qsizetype>& indices, QList<bool>& semanticRows, qsizetype source,
+        const QSet<qsizetype>& rawVisible) const
+    {
+        if (rawVisible.contains(source))
+        {
+            indices.append(source);
+            semanticRows.append(false);
+        }
+        if (!m_semantics.at(source).text.isEmpty())
+        {
+            indices.append(source);
+            semanticRows.append(true);
+        }
+    }
+
+    static constexpr qsizetype kTextCacheLimit = 8192; // 对象/路径与结果文字缓存各自最多保留的条数。
     std::shared_ptr<const SegmentSnapshot> m_snapshot; // 归档的整份只读投影。
     ks::ui::AsyncOperation* m_iconRead = nullptr; // 归档路径图标的唯一异步工作槽。
     QHash<QString, QIcon> m_icons; // 当前窗口的路径图标，绝不按可能复用的PID缓存。
@@ -686,8 +977,9 @@ private:
     QList<qsizetype> m_indices; // 当前显示的源行号，按段内记录顺序。
     QList<bool> m_semanticRows; // 与显示行等长，标明是否为原记录下的规则语义行。
     QList<SegmentEventSemantic> m_semantics; // 与冻结原始行等长的已核对语义及风险色。
-    QStringList m_targets; // 同包对象/路径的完整显示文本。
-    QStringList m_results; // 同包结果的完整显示文本。
+    mutable QHash<qsizetype, QString> m_targetCache; // 源行下标 → 对象/路径显示文字，绘制时按需生成，换快照清空。
+    mutable QHash<qsizetype, QString> m_resultCache; // 源行下标 → 结果显示文字，规则同上。
+    QSet<QString> m_iconInFlight; // 已提交查询、还没收到图标的路径；增量补查时连同它们一起重新提交。
     qsizetype m_recordCount = 0; // 去除语义重复后的可见原始记录数。
 };
 
@@ -704,6 +996,8 @@ public:
         connect(table->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { schedule(); });
         connect(table->horizontalHeader(), &QHeaderView::sectionResized, this, [this] { schedule(); });
         connect(model, &QAbstractItemModel::modelReset, this, [this] { schedule(); });
+        // 完整信息流增量插入不重置模型，插入的释义行同样需要按视口调整行高。
+        connect(model, &QAbstractItemModel::rowsInserted, this, [this] { schedule(); });
         table->viewport()->installEventFilter(this);
     }
 
@@ -1441,6 +1735,9 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     KswordTheme::ApplyStandardIconButtonMetrics(m_latestWindow);
     ks::ui::SetThemeButtonIcon(m_latestWindow, QIcon(QStringLiteral(":/Icon/memwb_lower_bound.svg"))); // “跳到最新”，与继续类动作区分。
     controls->addWidget(m_latestWindow);
+    // “完整信息流”开关紧跟翻页按钮：它决定翻页是否需要，和翻页、来源筛选同排；常驻提示稍后放到事件表上方。
+    createFullStreamControls(header);
+    controls->addWidget(m_fullStreamToggle);
     ks::ui::NormalizeToolbarLayout(actions);
     m_status = EvidenceLabel(header); // 读回状态并入同一工具行，不再独占证据区高度。
     m_status->setObjectName(QStringLiteral("aa_archive_read_status"));
@@ -1558,6 +1855,7 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     timeBand->hide();
     m_filterStatus = EvidenceLabel(tablePane);
     tableLayout->addWidget(m_filterStatus);
+    tableLayout->addWidget(m_fullStreamStatus); // 完整信息流开启期间的常驻提示与条数，关闭时隐藏不占高度。
     // 行为规则没有运行时的提示行：真实原因 + “打开规则管理” + “重新读取”。
     m_ruleFailureBar = new QWidget(tablePane);
     m_ruleFailureBar->setObjectName(QStringLiteral("aa_rule_failure_bar"));
@@ -1907,7 +2205,8 @@ void OfflineSegmentOverview::fillTimeClocks(bool preserve)
     {
         const auto clock = SegmentEventClock(row); // 不访问现场，也不按频率猜测同一个时钟。
         const auto key = clock ? SegmentEventClockKey(*clock) : QString(); // 身份不完整的QPC仅在表和详情保留。
-        if (!key.isEmpty())
+        // 同一分组键的轴名固定不变，只在第一次遇到时生成；完整信息流行数很大时不逐行查翻译。
+        if (!key.isEmpty() && !groups.contains(key))
         {
             groups.insert(key, SegmentEventClockGroupName(*clock));
         }
@@ -1958,6 +2257,148 @@ void OfflineSegmentOverview::applyTimeRange()
     applyFilters();
 }
 
+// 单行筛选：applyFilters 整表筛选与完整信息流增量插入共用，保证新旧行套用完全相同的条件。
+// 只读成员与入参，不刷新筛选器；rawShown 输出是否显示普通行，false 时只显示规则释义行。
+bool OfflineSegmentOverview::rowPassesFilters(const SegmentRow& row, const SegmentEventSemantic& semantic,
+    const QString& keyword, bool showApi, bool showEtw, bool showNetwork, bool& rawShown) const
+{
+    rawShown = false;
+    if (m_revealedRecord == RowAnchor(row))
+    {
+        rawShown = true; // 只揭示精确原包，原来源复选框、关键字和时间草稿保持原样。
+        return true;
+    }
+    if (m_monitorRowMatches && !m_monitorRowMatches(row))
+    {
+        return false;
+    }
+    const bool rawSelected = !row.semanticOnly && ((showApi && row.archivedApi)
+        || (showEtw && (row.liveEtw || row.archivedEtw)) || (showNetwork && row.network)); // 摘要补充行不占普通来源窗口。
+    if (semantic.text.isEmpty() && !rawSelected)
+    {
+        return false;
+    }
+    if (m_objectFilter && !RowReferencesObject(row, *m_objectFilter))
+    {
+        return false;
+    }
+    if (!m_filterCategories.isEmpty() && !m_filterCategories.contains(SegmentEventCategory(row)))
+    {
+        return false;
+    }
+    const auto clock = SegmentEventClock(row); // 每行按真实原始时钟字段筛选。
+    if ((m_lower || m_upper) && (!clock || SegmentEventClockKey(*clock).isEmpty()
+        || SegmentEventClockKey(*clock) != m_timeKey ||
+        (m_lower && clock->value < *m_lower) || (m_upper && clock->value >= *m_upper)))
+    {
+        return false;
+    }
+    // 关键字只匹配可见归档字段及详情中的编号；时间和来源文字按短路顺序生成，空关键字不格式化。
+    if (!keyword.isEmpty() && !SegmentEventName(row).contains(keyword, Qt::CaseInsensitive)
+        && !semantic.text.contains(keyword, Qt::CaseInsensitive)
+        && !SegmentEventTarget(row).contains(keyword, Qt::CaseInsensitive)
+        && !SegmentEventResult(row).contains(keyword, Qt::CaseInsensitive)
+        && !QString::number(row.sequence).contains(keyword) && !MatchesNumber(row.ordinal, keyword)
+        && !MatchesNumber(row.category, keyword) && !MatchesNumber(row.receiveQpc, keyword)
+        && !(clock && SegmentEventClockLabel(clock->domain, clock->value).contains(keyword, Qt::CaseInsensitive))
+        && !SegmentEventSourceIdentity(row).contains(keyword, Qt::CaseInsensitive)
+        && !MatchesNumber(row.pid, keyword) && !MatchesNumber(row.tid, keyword)
+        && !row.processName.contains(keyword, Qt::CaseInsensitive)
+        && !row.processImagePath.contains(keyword, Qt::CaseInsensitive)
+        && !(row.network && matchesNetworkKeyword(*row.network, keyword))
+        && !MatchesEtwKeyword(row, keyword)
+        && !MatchesCallbackKeyword(row, keyword)
+        && !(row.archivedApi && row.archivedApi->family.contains(keyword, Qt::CaseInsensitive))
+        && !(row.archivedApi && row.archivedApi->module.contains(keyword, Qt::CaseInsensitive))
+        && !(row.archivedApi && row.archivedApi->detailText.contains(keyword, Qt::CaseInsensitive))
+        && !(row.liveEtw && row.liveEtw->provider.contains(keyword, Qt::CaseInsensitive)))
+    {
+        return false;
+    }
+    rawShown = rawSelected;
+    return true;
+}
+
+// 完整信息流下同采样追读的增量刷新（setActiveSnapshot 调用）。
+// 前提：模型正显示替换前的快照、两次都是完整信息流读取、规则结果来源不变、旧行在新快照中一一对应且释义不变。
+// 做法：只对新行套用当前筛选（沿用上次整表筛选冻结的筛选器，不重新编译），按整表排序的同一先后规则插入表格；
+// 旧行留在原位置，选中行和滚动位置随插入自动保持。任一前提不满足返回 false，调用方改走 applyFilters。
+// 瀑布仍按全部可见行整体刷新（只做计数和刻度比较，不格式化文字）。
+bool OfflineSegmentOverview::appendFullStreamRows(const std::shared_ptr<const SegmentSnapshot>& previous)
+{
+    // 归档追读与“仅 ETW”实时预览都适用，但前后两份必须同为归档或同为实时。
+    if (!m_fullEventStream || !previous || !m_snapshot || previous == m_snapshot || previous->live != m_snapshot->live
+        || !previous->fullStream || !m_snapshot->fullStream || m_model->shownSnapshot() != previous)
+    {
+        return false;
+    }
+    // 规则文件或规则运行状态变化时旧行的释义可能改变，整表重建。
+    if (previous->behavior.state != m_snapshot->behavior.state
+        || previous->behavior.sourceSha256 != m_snapshot->behavior.sourceSha256)
+    {
+        return false;
+    }
+    const auto delta = fullStreamDelta(*previous, *m_snapshot); // 旧行在新快照里的位置与新增行。
+    if (!delta)
+    {
+        return false;
+    }
+    auto semantics = SegmentEventSemantics(*m_snapshot); // 新快照逐行释义（按命中列表生成，不逐行格式化事件文字）。
+    const auto& oldSemantics = m_model->shownSemantics(); // 模型当前显示的旧快照释义。
+    if (oldSemantics.size() != previous->rows.size())
+    {
+        return false;
+    }
+    for (qsizetype index = 0; index < delta->remap.size(); ++index)
+    {
+        const auto& before = oldSemantics.at(index); // 旧行的释义。
+        const auto& after = semantics.at(delta->remap.at(index)); // 同一记录在新快照里的释义。
+        if (before.text != after.text || before.severity != after.severity)
+        {
+            return false; // 旧行释义变了，它是否可见也可能变，整表重建。
+        }
+    }
+
+    // 只对新行套用当前筛选条件。
+    const auto keyword = m_keyword->text().trimmed(); // 与整表筛选相同的关键字读取方式。
+    const bool showApi = m_apiSource->isChecked(); // 是否显示 API 普通行。
+    const bool showEtw = m_etwSource->isChecked(); // 是否显示 ETW 普通行。
+    const bool showNetwork = m_networkSource->isChecked(); // 是否显示流量普通行。
+    QList<qsizetype> visible; // 通过筛选的新行。
+    QSet<qsizetype> rawVisible; // 其中显示普通行的新行。
+    visible.reserve(delta->added.size());
+    for (const auto index : delta->added)
+    {
+        bool rawShown = false; // 本行是否显示普通行。
+        if (rowPassesFilters(m_snapshot->rows.at(index), semantics.at(index), keyword, showApi, showEtw, showNetwork, rawShown))
+        {
+            visible.append(index);
+            if (rawShown)
+            {
+                rawVisible.insert(index);
+            }
+        }
+    }
+    SortSegmentEventRows(*m_snapshot, visible); // 新行先按整表同一规则排好，模型再逐条找插入点。
+
+    m_updatingSelection = true; // 插入期间的选择变化不当作用户操作。
+    m_model->appendRows(m_snapshot, delta->remap, std::move(semantics), visible, rawVisible);
+    // 瀑布与表格共用同一组可见行，按显示顺序整体交给瀑布。
+    QList<int> lanes; // 当前类别图标行的全部类别编号。
+    for (auto* button : m_categoryButtons->buttons()) lanes.append(m_categoryButtons->id(button));
+    std::sort(lanes.begin(), lanes.end());
+    m_waterfall->setRows(m_snapshot.get(), m_model->visibleSources(), m_selection, lanes);
+    m_waterfall->setTimeSelection(m_timeKey, m_lower, m_upper);
+    if (m_selection)
+    {
+        selectRecord(*m_selection, false); // 与整表重建一致：同步瀑布、关系图与表格的选中记录。
+    }
+    m_updatingSelection = false;
+    updateText();
+    updateDetails();
+    return true;
+}
+
 // 时间限制在已选时钟域内比较原始刻度；其它域的行不混入该区间。
 void OfflineSegmentOverview::applyFilters()
 {
@@ -1976,62 +2417,12 @@ void OfflineSegmentOverview::applyFilters()
     refreshMonitorFilters(); // 只复制原已应用规则，不重新解析配置或启动查询。
     for (qsizetype index = 0; index < m_snapshot->rows.size(); ++index)
     {
-        const auto& row = m_snapshot->rows.at(index); // 阻止未知字段误匹配过滤。
-        if (m_revealedRecord == RowAnchor(row))
+        bool rawShown = false; // 本行是否显示普通行（否则只显示规则释义行）。
+        if (rowPassesFilters(m_snapshot->rows.at(index), semantics.at(index), keyword, showApi, showEtw, showNetwork, rawShown))
         {
-            visible.append(index); // 只揭示精确原包，原来源复选框、关键字和时间草稿保持原样。
-            rawVisible.insert(index);
-            continue;
+            visible.append(index);
+            if (rawShown) rawVisible.insert(index);
         }
-        if (m_monitorRowMatches && !m_monitorRowMatches(row))
-        {
-            continue;
-        }
-        const bool rawSelected = !row.semanticOnly && ((showApi && row.archivedApi)
-            || (showEtw && (row.liveEtw || row.archivedEtw)) || (showNetwork && row.network)); // 摘要补充行不占普通来源窗口。
-        if (semantics.at(index).text.isEmpty() && !rawSelected)
-        {
-            continue;
-        }
-        if (m_objectFilter && !RowReferencesObject(row, *m_objectFilter))
-        {
-            continue;
-        }
-        if (!m_filterCategories.isEmpty() && !m_filterCategories.contains(SegmentEventCategory(row)))
-        {
-            continue;
-        }
-        const auto clock = SegmentEventClock(row); // 每行按真实原始时钟字段筛选。
-        if ((m_lower || m_upper) && (!clock || SegmentEventClockKey(*clock).isEmpty()
-            || SegmentEventClockKey(*clock) != m_timeKey ||
-            (m_lower && clock->value < *m_lower) || (m_upper && clock->value >= *m_upper)))
-        {
-            continue;
-        }
-        // 关键字只匹配可见归档字段及详情中的编号；时间和来源文字按短路顺序生成，空关键字不格式化。
-        if (!keyword.isEmpty() && !SegmentEventName(row).contains(keyword, Qt::CaseInsensitive)
-            && !semantics.at(index).text.contains(keyword, Qt::CaseInsensitive)
-            && !SegmentEventTarget(row).contains(keyword, Qt::CaseInsensitive)
-            && !SegmentEventResult(row).contains(keyword, Qt::CaseInsensitive)
-            && !QString::number(row.sequence).contains(keyword) && !MatchesNumber(row.ordinal, keyword)
-            && !MatchesNumber(row.category, keyword) && !MatchesNumber(row.receiveQpc, keyword)
-            && !(clock && SegmentEventClockLabel(clock->domain, clock->value).contains(keyword, Qt::CaseInsensitive))
-            && !SegmentEventSourceIdentity(row).contains(keyword, Qt::CaseInsensitive)
-            && !MatchesNumber(row.pid, keyword) && !MatchesNumber(row.tid, keyword)
-            && !row.processName.contains(keyword, Qt::CaseInsensitive)
-            && !row.processImagePath.contains(keyword, Qt::CaseInsensitive)
-            && !(row.network && matchesNetworkKeyword(*row.network, keyword))
-            && !MatchesEtwKeyword(row, keyword)
-            && !MatchesCallbackKeyword(row, keyword)
-            && !(row.archivedApi && row.archivedApi->family.contains(keyword, Qt::CaseInsensitive))
-            && !(row.archivedApi && row.archivedApi->module.contains(keyword, Qt::CaseInsensitive))
-            && !(row.archivedApi && row.archivedApi->detailText.contains(keyword, Qt::CaseInsensitive))
-            && !(row.liveEtw && row.liveEtw->provider.contains(keyword, Qt::CaseInsensitive)))
-        {
-            continue;
-        }
-        visible.append(index);
-        if (rawSelected) rawVisible.insert(index);
     }
 
     // 来源块合成统一时间工作台；只重排已过滤窗口，不重建规则或更改原包坐标。
@@ -2366,6 +2757,8 @@ void OfflineSegmentOverview::updateText()
         m_ruleRetryButton->setToolTip(m_retry->toolTip());
         m_ruleRetryButton->setEnabled(m_retry->isEnabled());
     }
+    // 完整信息流开关与常驻提示：条数取表中当前显示的记录数（规则释义行不重复计数）。
+    updateFullStreamText(m_model ? m_model->recordCount() : 0);
     updateEmptyState();
 }
 

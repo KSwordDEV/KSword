@@ -213,6 +213,8 @@ void ProcessTraceMonitorWidget::startMonitoring()
     }
     const auto state = std::make_shared<CaptureState>();
     state->targets = m_targetProcessList;
+    // 新一轮采集沿用页面上“完整信息流”开关的当前状态。
+    state->m_fullEventStream.store(m_fullEventStreamEnabled);
     state->m_sessionName = QStringLiteral("KswordProcessTrace-%1-%2").arg(::GetCurrentProcessId()).arg(++captureSerial);
     auto cleanup = ks::ui::RetainedCleanupJob::create([state]() { return cleanupCapture(state); }, 0,
         [state]() { state->m_captureStopFlag.store(true); });

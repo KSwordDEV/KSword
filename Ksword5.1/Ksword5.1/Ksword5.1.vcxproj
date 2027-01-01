@@ -643,6 +643,7 @@
     <ClCompile Include="BehaviorAnalysis\CaptureEndState.cpp" />
     <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.End.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.CaptureEnd.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.FullStream.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -2798,6 +2799,7 @@
     <ClInclude Include="UI\DetailSideGrabTab.h" />
     <ClInclude Include="UI\DetailQuickActionStrip.h" />
     <ClInclude Include="UI\ItemViewContextMenu.h" />
+    <ClInclude Include="UI\FullEventStreamConfirm.h" />
     <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h" />
   </ItemGroup>
   <ItemGroup>
@@ -2973,12 +2975,16 @@
     <ClCompile Include="UI\DetailSideGrabTab.cpp" />
     <ClCompile Include="UI\DetailQuickActionStrip.cpp" />
     <ClCompile Include="UI\ItemViewContextMenu.cpp" />
+    <ClCompile Include="UI\FullEventStreamConfirm.cpp" />
     <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterRules.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterEditor.h" /><ClCompile Include="MonitorDock\WinAPIParameterEditor.cpp" /></ItemGroup>
+<ClCompile Include="MonitorDock\MonitorDock.EtwFullStream.cpp" />
+<ClCompile Include="MonitorDock\WinAPIDock.FullStream.cpp" />
+<ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.FullStream.cpp" />
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterRules.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterCatalog.h" /></ItemGroup>
   <ItemGroup>

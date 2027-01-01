@@ -333,11 +333,45 @@ void LiveEtwCapture::appendRow(SegmentRow row, std::deque<SegmentRow>& window, s
         }
     }
     window.push_back(std::move(row));
-    if (window.size() > limit)
+    // 完整信息流开启时预览窗口不淘汰；归档队列的上限和计数在上面照旧，采集本身不受影响。
+    // 关闭后超出上限的旧行由 worker 的 trimPreviewWindows 一次裁回，回调线程里每次最多淘汰一行。
+    if (!m_fullStream.load(std::memory_order_relaxed) && window.size() > limit)
     {
         window.pop_front();
         ++m_evicted;
     }
+}
+
+// 关闭完整信息流后裁回原窗口：锁内交换出整个窗口，只把最近 limit 行移回；移出的旧行随本地容器在锁外释放。
+bool LiveEtwCapture::trimPreviewWindows()
+{
+    if (m_fullStream.load())
+    {
+        return false; // 完整信息流开启中，不裁剪。
+    }
+    std::deque<SegmentRow> releasedProcess; // 从进程活动窗口交换出来的行，函数返回时在锁外释放。
+    std::deque<SegmentRow> releasedEtw; // 从 ETW 窗口交换出来的行，函数返回时在锁外释放。
+    {
+        const std::lock_guard lock(m_mutex); // 与回调线程的追加串行；锁内只做交换和有界移动。
+        // 把 window 裁到最近 limit 行：超出的旧行留在 released 里，计入预览淘汰数。
+        const auto trim = [this](std::deque<SegmentRow>& window, std::size_t limit, std::deque<SegmentRow>& released)
+        {
+            if (window.size() <= limit)
+            {
+                return;
+            }
+            released.swap(window); // O(1)：整个窗口转到本地容器。
+            const auto keepFrom = released.size() - limit; // 要保留的最近 limit 行的起点。
+            for (auto it = released.begin() + static_cast<std::ptrdiff_t>(keepFrom); it != released.end(); ++it)
+            {
+                window.push_back(std::move(*it)); // 最多移动 limit 行。
+            }
+            m_evicted += static_cast<quint64>(keepFrom);
+        };
+        trim(m_processRows, kProcessRows, releasedProcess);
+        trim(m_etwRows, kEtwRows, releasedEtw);
+    }
+    return !releasedProcess.empty() || !releasedEtw.empty();
 }
 
 // 从 GUI 回读归档状态值，互斥只覆盖短的队列交换和回执发布。
@@ -444,37 +478,97 @@ EtwCoverage LiveEtwCapture::coverage() const
 }
 
 // 仅原worker调用：在锁内冻结窗口，锁外求值，最后原子发布完整快照。
-void LiveEtwCapture::publishPreview()
+// 完整信息流：窗口不再有上限，锁内只复制上次发布之后的新行，和上次发布的行在锁外拼接，不在锁内整份复制；
+// 同时按上次组装耗时节流（至少 100 毫秒、约为耗时的 4 倍），避免 worker 长时间停在组装预览上而耽误刷盘。
+void LiveEtwCapture::publishPreview(bool final)
 {
+    const bool trimmed = trimPreviewWindows(); // 关闭完整信息流后先裁回原窗口，裁过就必须重新发布。
+    const bool fullStream = m_fullStream.load(); // 本轮按哪种方式组装。
+    const auto startedMs = GetTickCount64(); // 本轮开始的单调毫秒，用于节流与耗时统计。
+    if (fullStream && !final && startedMs < m_nextFullPublishMs)
+    {
+        return; // 完整信息流下未到下一次发布时间；收尾时不受限制。
+    }
     SegmentSnapshot snapshot; // 本轮唯一最终行窗口，规则运行期间允许回调继续接纳新记录。
+    QList<SegmentRow> publishedRows; // 完整信息流：上次发布的行（与已发布预览共享数据，不在锁内复制）。
+    QList<SegmentRow> freshProcess; // 完整信息流：进程活动窗口里上次发布之后的新行。
+    QList<SegmentRow> freshEtw; // 完整信息流：ETW 窗口里上次发布之后的新行。
+    bool incremental = false; // 本轮是否只拼接新行。
+    quint64 evicted = 0; // 组装时的预览淘汰累计数。
     {
         const std::lock_guard lock(m_mutex); // 合并两个来源时固定同一采样及接纳修订。
-        if (!m_ready.load() || (m_preview && m_preview->liveRevision == m_snapshot.liveRevision))
+        if (!m_ready.load() || (!trimmed && m_preview && m_preview->liveRevision == m_snapshot.liveRevision))
         {
-            return; // 没有新行时不组装窗口、不重跑规则。
+            return; // 没有新行且没有裁剪时不组装窗口、不重跑规则。
         }
         snapshot = m_snapshot;
-        snapshot.rows.reserve(static_cast<qsizetype>(m_processRows.size() + m_etwRows.size()));
-        std::merge(m_processRows.cbegin(), m_processRows.cend(), m_etwRows.cbegin(), m_etwRows.cend(),
+        evicted = m_evicted;
+        // 只在上次也是完整信息流组装、同一采样、期间没有任何淘汰时拼接，否则按窗口整份重组。
+        incremental = fullStream && !trimmed && m_preview && m_preview->fullStream &&
+            m_preview->sampleId == m_snapshot.sampleId && m_evicted == m_publishedEvicted;
+        if (incremental)
+        {
+            publishedRows = m_preview->rows; // 隐式共享，O(1)。
+            // 两个窗口都按序号递增追加，新行都在尾部：从尾部向前找到第一条已发布的行。
+            const auto collectTail = [this](const std::deque<SegmentRow>& window, QList<SegmentRow>& out)
+            {
+                auto first = window.cend(); // 新行段的起点。
+                while (first != window.cbegin() && std::prev(first)->sequence > m_publishedSequence)
+                {
+                    --first;
+                }
+                for (auto it = first; it != window.cend(); ++it)
+                {
+                    out.append(*it);
+                }
+            };
+            collectTail(m_processRows, freshProcess);
+            collectTail(m_etwRows, freshEtw);
+        }
+        else
+        {
+            snapshot.rows.reserve(static_cast<qsizetype>(m_processRows.size() + m_etwRows.size()));
+            std::merge(m_processRows.cbegin(), m_processRows.cend(), m_etwRows.cbegin(), m_etwRows.cend(),
+                std::back_inserter(snapshot.rows), [](const SegmentRow& left, const SegmentRow& right) {
+                    return left.sequence < right.sequence;
+                });
+        }
+    }
+    if (incremental)
+    {
+        // 锁外拼接：新行序号都大于已发布行，按序号合并两路新行后接在末尾，整体仍按序号排列。
+        snapshot.rows = std::move(publishedRows);
+        snapshot.rows.reserve(snapshot.rows.size() + freshProcess.size() + freshEtw.size());
+        std::merge(freshProcess.cbegin(), freshProcess.cend(), freshEtw.cbegin(), freshEtw.cend(),
             std::back_inserter(snapshot.rows), [](const SegmentRow& left, const SegmentRow& right) {
                 return left.sequence < right.sequence;
             });
     }
+    snapshot.fullStream = fullStream; // 界面据此判断能否只插入新行。
     if (m_behavior)
     {
         m_behavior->project(snapshot, [] { return false; }); // 有界窗口包括停止时已排空尾部，不丢取消后的真实末行。
+    }
+    m_publishedSequence = snapshot.rows.isEmpty() ? 0 : snapshot.rows.constLast().sequence;
+    m_publishedEvicted = evicted;
+    if (fullStream)
+    {
+        const auto spentMs = GetTickCount64() - startedMs; // 本轮组装与规则求值耗时。
+        m_nextFullPublishMs = GetTickCount64() + (std::max)(static_cast<quint64>(100), spentMs * 4);
     }
     const std::lock_guard lock(m_mutex); // 行、命中、诊断和规则身份在同一次发布中交给UI。
     m_preview = std::move(snapshot);
 }
 
 // GUI只复制worker已发布结果；不合并行、不读profile、不逐行求值。
+// displayedRows：界面当前行数，小于 0 表示不比较；修订相同而行数不同（裁回窗口）时仍返回新投影。
 std::optional<SegmentSnapshot> LiveEtwCapture::preview(const QString& displayedSample, quint64 displayedRevision,
-    bool keepExistingEvidence) const
+    bool keepExistingEvidence, qsizetype displayedRows) const
 {
     const std::lock_guard lock(m_mutex); // 快照拥有字段及命中，回调缓冲不泄漏到UI。
     if (!m_preview || (keepExistingEvidence && !m_preview->liveRevision) ||
-        (displayedSample == m_preview->sampleId && displayedRevision == m_preview->liveRevision))
+        (displayedSample == m_preview->sampleId && displayedRevision == m_preview->liveRevision &&
+            (displayedRows < 0 || displayedRows == m_preview->rows.size())))
     {
         return std::nullopt;
     }
@@ -485,7 +579,7 @@ LiveEtwReceipt LiveEtwCapture::recover()
 {
     const bool stopped = m_controller.stopChecked(); // 原生所有者负责清退同一会话。
     flushArchive(stopped);
-    publishPreview(); // STOP消费排空后冻结最终窗口，保持live身份及未提交的零段号。
+    publishPreview(true); // STOP消费排空后冻结最终窗口，保持live身份及未提交的零段号；收尾不受完整信息流节流限制。
     m_collecting.store(false);
     return receipt(stopped);
 }

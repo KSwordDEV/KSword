@@ -281,6 +281,31 @@ namespace ks::behavior_analysis
         void clearFilters();
         // 同步有效过滤条件、表格、瀑布和稳定选中项。
         void applyFilters();
+        // 单行是否通过当前显示筛选（不刷新筛选器，只读成员与入参）；applyFilters 与完整信息流增量刷新共用。
+        // 入参 row/semantic：源行及其规则释义；keyword/showApi/showEtw/showNetwork：本次冻结的筛选条件；
+        // 出参 rawShown：是否显示普通行（false 时只显示规则释义行）。返回：本行是否可见。
+        bool rowPassesFilters(const SegmentRow& row, const SegmentEventSemantic& semantic, const QString& keyword,
+            bool showApi, bool showEtw, bool showNetwork, bool& rawShown) const;
+        // —— 完整信息流（OfflineSegmentOverview.FullStream.cpp，增量刷新在 OfflineSegmentOverview.cpp）——
+        // 两次完整读取之间的行对应关系：旧行在新快照里的下标，以及新快照中新增的行。
+        struct FullStreamDelta
+        {
+            QList<qsizetype> remap; // 旧快照行下标 → 新快照行下标，长度等于旧快照行数。
+            QList<qsizetype> added; // 新快照中新增的行下标，按源行下标升序。
+        };
+        // 创建“完整信息流”开关与常驻提示；parent 为临时父控件，构造函数再放进工具行和事件表上方。
+        void createFullStreamControls(QWidget* parent);
+        // 开关被用户切换：开启前弹风险确认，取消时把开关恢复为关；确认或关闭后按新上限在后台重读当前采样。
+        void setFullEventStream(bool enabled);
+        // 按当前开关重读正在显示的采样（最近窗口，后台线程）；没有可重读的归档结果时只记录开关。
+        void reloadForFullStream();
+        // 刷新开关的文字与悬停说明，以及开启期间的常驻提示；shownRecords 为表中当前显示的记录数。
+        void updateFullStreamText(qsizetype shownRecords);
+        // 完整信息流下同采样追读的增量刷新：只筛选并插入新到的行，旧行留在原位置。
+        // 入参 previous：替换前正在显示的快照。返回 false 表示条件不满足，调用方改走 applyFilters 整表重建。
+        bool appendFullStreamRows(const std::shared_ptr<const SegmentSnapshot>& previous);
+        // 计算同一采样两次完整读取之间的行对应关系；旧行缺失、次序改变或通道交错时返回空（调用方整表重建）。
+        static std::optional<FullStreamDelta> fullStreamDelta(const SegmentSnapshot& previous, const SegmentSnapshot& next);
         // 独立弹窗借用原API/ETW/流量筛选器；关闭后按原规则更新显示，不重建业务owner。
         void showMonitorFilters();
         // GUI线程冻结原编译规则，返回的行谓词不读取控件或执行I/O。
@@ -390,6 +415,9 @@ namespace ks::behavior_analysis
         QPushButton* m_earlierWindow = nullptr; // 查看当前三路原序号边界以前的记录。
         QPushButton* m_laterWindow = nullptr; // 返回上一个成功打开的较近窗口。
         QPushButton* m_latestWindow = nullptr; // 查看同一采样的最近窗口。
+        QPushButton* m_fullStreamToggle = nullptr; // 工具行的“完整信息流”开关，默认关，不保存到配置。
+        QLabel* m_fullStreamStatus = nullptr; // 开关开启期间在事件表上方常驻的提示与条数。
+        bool m_fullEventStream = false; // 用户确认开启后为 true：后台读取不再裁剪到最近窗口。
         QLabel* m_status = nullptr; // 最新读取回执及可读范围。
         QLabel* m_filterStatus = nullptr; // 结果数量或时间草稿错误。
         QWidget* m_ruleFailureBar = nullptr; // 行为规则没有运行时的提示行：原因 + 打开规则管理 + 重新读取。

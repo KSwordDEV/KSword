@@ -49,6 +49,8 @@ WinAPIDock::WinAPIDock(QWidget* parent)
     initializeUi();
     initializeEventProjection();
     initializeConnections();
+    // 完整信息流开关：默认关，构造时只连接信号，不读取也不保存设置。
+    initializeFullEventStreamToggle();
     updateActionState();
     updateStatusLabel();
 
@@ -518,6 +520,12 @@ void WinAPIDock::updateStatusLabel()
     {
         m_sessionStatusLabel->setText(m_sessionStatusLabel->text() + QStringLiteral(" | API 定义不匹配或缺失"));
         ks::ui::ApplyStatusRole(m_sessionStatusLabel, ks::ui::StatusRole::Warning);
+    }
+    // 完整信息流开启期间在状态文字末尾另起一行常驻提示；未开启时返回空串，不改变原文字。
+    const QString fullStreamText = fullEventStreamStatusText();
+    if (!fullStreamText.isEmpty())
+    {
+        m_sessionStatusLabel->setText(m_sessionStatusLabel->text() + fullStreamText);
     }
 }
 

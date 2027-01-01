@@ -1612,6 +1612,8 @@ void WinAPIDock::startMonitoring()
     config.useR0Injection = m_r0InjectCheck && m_r0InjectCheck->isChecked();
     auto backend = std::make_shared<WinAPISessionBackend>(std::move(config));
     backend->eventRules = m_eventRules;
+    // 新会话沿用当前完整信息流开关：开启时后台积压不再因队列上限丢弃。
+    backend->keepAllPending.store(m_fullEventStream, std::memory_order_release);
     backend->setEventsPaused(m_pauseEventsCheck && m_pauseEventsCheck->isChecked());
     auto cleanup = ks::ui::RetainedCleanupJob::create([backend]() { return backend->cleanup(); }, 0,
         [backend]() { backend->requestStop(); });

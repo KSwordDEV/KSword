@@ -578,7 +578,10 @@ void ProcessTraceMonitorWidget::enqueueEventFromRecord(CaptureState& state, cons
 
     {
         std::lock_guard<std::mutex> lock(state.m_pendingMutex);
-        if (state.m_pendingRows.size() >= kPendingRowCapacity)
+        // 完整信息流开启时不再丢弃最旧事件。这里和界面线程都只在锁内做常数级操作
+        // （这里追加一条，界面线程每个节拍整体换走队列），采集线程不会被长时间阻塞。
+        if (!state.m_fullEventStream.load(std::memory_order_relaxed)
+            && state.m_pendingRows.size() >= kPendingRowCapacity)
         {
             state.m_pendingRows.pop_front();
             ++state.m_pendingDroppedRows;
