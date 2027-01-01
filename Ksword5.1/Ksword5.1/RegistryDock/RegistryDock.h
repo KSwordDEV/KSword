@@ -48,6 +48,7 @@ class QTabBar;
 class QScrollArea;
 struct RegistryDocument;
 struct RegistryAccessContext;
+struct RegistryAccessFailure;
 struct RegistryKeyListing;
 struct RegistryApplyResult;
 struct RegistryValueState;
@@ -168,6 +169,20 @@ private:
     void filterValueRows(int firstRow, int endRow, bool replaceFilter = false);
     void appendValueRows(const std::shared_ptr<const RegistryKeyListing>& listing,
         int offset, quint64 generation, const QString& selectedName);
+    // ===================== 值列表状态（实现见 RegistryValueListState.cpp） =====================
+    // showValueListFailure：
+    // - 作用：值列表读取失败时，在值列表区域本身显示原因、怎么办、末尾错误码和“重试”按钮；
+    // - 调用方式：refreshValueTable 的后台读取失败、结果仍属于当前键时调用；
+    // - 入参 path：读取失败的键路径（写日志用）；failure：结构化错误码；rawError：原始诊断文本；
+    // - 返回：无。
+    void showValueListFailure(const QString& path, const RegistryAccessFailure& failure, const QString& rawError);
+    // showValueListEmpty：
+    // - 作用：读取成功但没有任何值时，在值列表区域显示空态，与读取失败区分开；
+    // - 入参 complete：本次读取结果是否完整；warning：不完整时的原因（原始诊断文本）；
+    // - 返回：无。
+    void showValueListEmpty(bool complete, const QString& warning);
+    // clearValueListState：开始重新读取或已有值时，隐藏值列表上的状态说明。
+    void clearValueListState();
     void showNavigationMenu();
     void addLocationTab(const QString& path);
     void backupCurrentKey();

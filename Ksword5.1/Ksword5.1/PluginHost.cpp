@@ -74,6 +74,7 @@
 #include <QTableWidgetItem>
 #include <QTabWidget>
 #include "UI/ThemeBinding.h"
+#include "UI/ThemedMessageBox.h" // ks::ui::OpenThemedTextMessage：安装完成提示使用的共享纯文本消息框
 #include <QTextDocument>
 #include <QTimer>
 #include <QUrl>
@@ -2964,12 +2965,14 @@ namespace
         }
     }
 
+    // installedTargetsOut：可选，安装成功后输出实际插件清单声明的 targets，用于提示“装好后去哪里调用”。
     bool promoteExtractedPlugin(
         const MarketplacePlugin& plugin,
         const QString& pluginRoot,
         const QString& stagingDirectory,
         QString* errorOut,
-        QStringList* cleanupRoots = nullptr)
+        QStringList* cleanupRoots = nullptr,
+        QStringList* installedTargetsOut = nullptr)
     {
         if (errorOut == nullptr)
         {
@@ -3040,6 +3043,11 @@ namespace
             if (cleanupRoots) cleanupRoots->append(rootDirectory.filePath(backupName));
             else QDir(rootDirectory.filePath(backupName)).removeRecursively();
         }
+        // 安装成功：交出已验证清单里的 targets，安装完成提示据此写明各个调用入口。
+        if (installedTargetsOut != nullptr)
+        {
+            *installedTargetsOut = extractedDescriptor.targets;
+        }
         return true;
     }
 
@@ -3055,7 +3063,16 @@ namespace
         QString archivePath, stagingPath; // Generated paths only, published by physicallyFinished.
         QStringList backupPaths;
     };
-    struct PluginInstallResult { bool installed = false; QString root, error; };
+    // PluginInstallResult：后台安装事务的结果。
+    // - installed：是否已安装成功；root：插件根目录；error：失败原因；
+    // - targets：已安装插件清单实际声明的 targets（成功时填写），用于安装完成提示写明调用入口。
+    struct PluginInstallResult
+    {
+        bool installed = false;
+        QString root;
+        QString error;
+        QStringList targets;
+    };
     PluginInstallResult installDownloadedPlugin(const MarketplacePlugin& plugin,
         const std::shared_ptr<PluginDownloadValue>& value)
     {
@@ -3127,8 +3144,61 @@ namespace
         if (extractor.exitStatus() != QProcess::NormalExit || extractor.exitCode() != 0)
         { result.error = QStringLiteral("插件包解压失败（退出码 %1）。").arg(extractor.exitCode())
             + QString::fromLocal8Bit(extractor.readAllStandardError()); return result; }
-        result.installed = promoteExtractedPlugin(plugin, result.root, value->stagingPath, &result.error, &value->backupPaths);
+        result.installed = promoteExtractedPlugin(plugin, result.root, value->stagingPath, &result.error,
+            &value->backupPaths, &result.targets);
         return result;
+    }
+
+    // pluginInvocationPlacesText：
+    // - 作用：按插件实际声明的 targets 写出“装好后在哪里调用”的具体入口，每个入口一行；
+    // - 调用：商城安装完成提示（ZIP 包与上游分发两条路径）；
+    // - 传入 targets：插件清单中已校验的目标（file / process / network / tab / decompiler / memory-forensics）；
+    // - 返回：已按当前界面语言翻译、以换行分隔的入口列表；没有可识别目标时返回去插件管理查看的提示。
+    // 入口与实际界面的对应关系（标题栏没有“插件”菜单，入口分散在各页）：
+    // - file：文件页右键菜单的“插件”子菜单（populateTargetMenu，目标类型 File）；
+    // - process：进程详细信息窗口的“插件”页签（populateTargetMenu，目标类型 Process）；
+    // - network：网络 › 流量监控页工具栏的“插件”按钮（populateTargetMenu，目标类型 Network）；
+    // - tab：杂项 › 插件页中的独立页签（populateTabPlugins）；
+    // - decompiler：内存 › 内存工作台 › C 伪代码页反编译时使用（Ghidra 后端）；
+    // - memory-forensics：进程 › 深度隐藏进程检测中需要内存转储的检测方法（Volatility 3 后端）。
+    QString pluginInvocationPlacesText(const QStringList& targets)
+    {
+        QStringList lines; // lines：每个支持目标对应的一行入口说明，按固定顺序排列。
+        if (targets.contains(QStringLiteral("file")))
+        {
+            lines << ks::i18n::sourceText(QStringLiteral("文件页：右键文件 › 插件"));
+        }
+        if (targets.contains(QStringLiteral("process")))
+        {
+            lines << ks::i18n::sourceText(QStringLiteral("进程页：双击进程打开详细信息，在“插件”页签里调用"));
+        }
+        if (targets.contains(QStringLiteral("network")))
+        {
+            lines << ks::i18n::sourceText(QStringLiteral("网络 › 流量监控页：点工具栏的“插件”按钮"));
+        }
+        if (targets.contains(QStringLiteral("tab")))
+        {
+            lines << ks::i18n::sourceText(QStringLiteral("杂项 › 插件页：作为单独的页签打开"));
+        }
+        if (targets.contains(QStringLiteral("decompiler")))
+        {
+            lines << ks::i18n::sourceText(QStringLiteral("内存 › 内存工作台 › C 伪代码：反编译时自动使用"));
+        }
+        if (targets.contains(QStringLiteral("memory-forensics")))
+        {
+            lines << ks::i18n::sourceText(QStringLiteral("进程 › 深度隐藏进程检测：运行需要内存转储的检测方法时自动使用"));
+        }
+
+        // 理论上商城与清单校验保证 targets 非空；兜底时引导去插件管理查看。
+        if (lines.isEmpty())
+        {
+            return ks::i18n::sourceText(QStringLiteral("在“选项 › 插件管理”中查看这个插件。"));
+        }
+        for (QString& line : lines)
+        {
+            line.prepend(QStringLiteral("· "));
+        }
+        return lines.join(QLatin1Char('\n'));
     }
 
     class PluginManagerDialog final : public QDialog
@@ -3949,8 +4019,18 @@ namespace
                         m_status->setText(message);
                         updateInstallProgress(QStringLiteral("%1 安装完成").arg(plugin.name), 100);
                         const QPointer<PluginManagerDialog> self(this);
-                        if (!completion) QMessageBox::information(this, QStringLiteral("插件商城"),
-                            QStringLiteral("%1 已安装，可立即从“插件”菜单调用。").arg(plugin.name));
+                        if (!completion)
+                        {
+                            // 安装完成提示：按插件实际声明的目标逐行写明调用入口（标题栏没有“插件”菜单）。
+                            // installedTargets：优先用已安装清单的 targets，缺失时退回商城条目声明。
+                            const QStringList installedTargets = result.targets.isEmpty() ? plugin.targets : result.targets;
+                            // 共享纯文本消息框：窗口模态、关闭即销毁，插件名里的尖括号不会被当成富文本。
+                            ks::ui::OpenThemedTextMessage(this, QMessageBox::Information,
+                                ks::i18n::sourceText(QStringLiteral("插件商城")),
+                                ks::i18n::sourceText(QStringLiteral("%1 已安装，可在以下位置使用：")).arg(plugin.name)
+                                    + QLatin1Char('\n')
+                                    + pluginInvocationPlacesText(installedTargets));
+                        }
                         if (self) completeMarketplaceInstall(completion, true, message);
                     });
                     return true;
@@ -4078,7 +4158,7 @@ namespace
                     }} finished{request};
                     PluginInstallResult result; result.root = request.root;
                     result.installed = promoteExtractedPlugin(request.plugin, request.root,
-                        request.value->stagingPath, &result.error, &request.value->backupPaths);
+                        request.value->stagingPath, &result.error, &request.value->backupPaths, &result.targets);
                     return result;
                 }, [this, plugin, completion](const PluginInstallResult& result, std::uint64_t) {
                     QTimer::singleShot(0, this, [this, plugin, completion, result]() {
@@ -4088,7 +4168,23 @@ namespace
                             QDir::toNativeSeparators(QDir(result.root).filePath(plugin.installDirectory)));
                         m_status->setText(message); updateInstallProgress(QStringLiteral("上游插件安装完成"), 100);
                         const QPointer<PluginManagerDialog> self(this);
-                        if (!completion) QMessageBox::information(this, QStringLiteral("插件商城"), message);
+                        if (!completion)
+                        {
+                            // 安装完成提示：保留安装位置，并按插件实际声明的目标逐行写明使用入口。
+                            // installedTargets：优先用已安装清单的 targets，缺失时退回商城条目声明。
+                            const QStringList installedTargets = result.targets.isEmpty() ? plugin.targets : result.targets;
+                            const QString installedText = ks::i18n::sourceText(QStringLiteral("上游插件 %1 已安装到：%2")).arg(
+                                plugin.name,
+                                QDir::toNativeSeparators(QDir(result.root).filePath(plugin.installDirectory)));
+                            // 共享纯文本消息框：窗口模态、关闭即销毁，安装路径按原样显示。
+                            ks::ui::OpenThemedTextMessage(this, QMessageBox::Information,
+                                ks::i18n::sourceText(QStringLiteral("插件商城")),
+                                installedText
+                                    + QStringLiteral("\n\n")
+                                    + ks::i18n::sourceText(QStringLiteral("可在以下位置使用："))
+                                    + QLatin1Char('\n')
+                                    + pluginInvocationPlacesText(installedTargets));
+                        }
                         if (self) completeMarketplaceInstall(completion, true, message);
                     }); return true;
                 }, [this, completion](std::exception_ptr) {

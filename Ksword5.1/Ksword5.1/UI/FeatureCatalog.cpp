@@ -76,7 +76,8 @@ namespace ks::ui
             {FeatureGroup::Network, "network", "alive-hosts", "存活主机", "扫描局域网内在线的设备", "", kNone},
             {FeatureGroup::Network, "network", "https", "HTTPS解析", "用本地代理解密 HTTPS 流量，需信任根证书", "", kRisk},
             // ---- 文件、注册表与系统 ----
-            {FeatureGroup::FileSystem, "file", "file.tab.manager", "文件管理", "浏览和管理文件，查看占用与属性", "", kNone},
+            // 文件解锁、强制删除、重启后删除与哈希计算都在文件管理的右键菜单里，按用户常搜的说法给别名。
+            {FeatureGroup::FileSystem, "file", "file.tab.manager", "文件管理", "浏览和管理文件，查看占用与属性", "解锁|文件解锁|强制删除|删不掉|文件占用|重启后删除|哈希|MD5|SHA256", kNone},
             {FeatureGroup::FileSystem, "file", "file.tab.ntfs_index", "快速文件搜索", "读取 NTFS 索引，按文件名快速搜索", "", kNone},
             {FeatureGroup::FileSystem, "file", "file.tab.disk_space", "空间分布", "查看各文件夹占用的磁盘空间", "", kNone},
             {FeatureGroup::FileSystem, "file", "file.tab.recovery", "文件恢复", "扫描并找回 NTFS 磁盘上误删的文件", "", kNone},

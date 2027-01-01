@@ -1323,6 +1323,8 @@ void RegistryDock::refreshValueTable()
     m_editorReady = false;
     m_valueEditor->hide();
     { QSignalBlocker blocked(m_valueTable); m_valueTable->setRowCount(0); }
+    // 重新读取期间不保留上一次的失败 / 空态说明，避免把旧结论当成这次的结果。
+    clearValueListState();
     updateStatusBar(QStringLiteral("正在读取值列表…"));
     // 值列表读取进度行：与文档操作共用编辑页命令行下方的进度行（槽位同 RegistryDock.Documents.cpp），
     // 只在进度行空闲或属于值列表读取时显示，不打断正在进行的备份、导出或导入；读取为单次枚举，不提供取消。
@@ -1344,13 +1346,19 @@ void RegistryDock::refreshValueTable()
     QThreadPool::globalInstance()->start([guarded, dispatcher, path, context, selectedName, generation, valueStripGuard, valueRun]() {
         auto listing = std::make_shared<RegistryKeyListing>();
         QString error;
-        const bool ok = RegistryWorkbenchAccess::enumerate(path, context, listing.get(), &error, false);
-        dispatcher->post([guarded, listing, path, context, selectedName, generation, error, ok, valueStripGuard, valueRun]() {
+        RegistryAccessFailure failure; // failure：读取失败时的结构化错误码，供值列表失败态翻译原因。
+        const bool ok = RegistryWorkbenchAccess::enumerate(path, context, listing.get(), &error, false, &failure);
+        dispatcher->post([guarded, listing, path, context, selectedName, generation, error, failure, ok, valueStripGuard, valueRun]() {
             // 枚举已结束：收起本轮进度行（新的读取或文档操作已接管、进度行已销毁时不受影响）。
             ks::ui::FinishInlineProgressRun(valueStripGuard.data(), valueRun);
             if (!guarded || guarded->m_valueLoadGeneration != generation || guarded->m_currentPath != path
                 || guarded->m_viewBits != context.viewBits) return;
-            if (!ok) { guarded->updateStatusBar(error); return; }
+            if (!ok)
+            {
+                // 读取失败：在值列表区域本身显示原因、怎么办和重试按钮，不再只写状态栏。
+                guarded->showValueListFailure(path, failure, error);
+                return;
+            }
             guarded->appendValueRows(listing, 0, generation, selectedName);
         });
     });

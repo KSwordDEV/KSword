@@ -922,6 +922,16 @@ void RegistryDock::appendValueRows(const std::shared_ptr<const RegistryKeyListin
         });
         return;
     }
+    // 值列表状态：一个值也没有时在列表区域写明（完整读取为“没有值”，不完整则写明结果不完整），
+    // 与读取失败区分开；有值时隐藏状态说明。
+    if (count == 0)
+    {
+        showValueListEmpty(listing->complete, listing->warning);
+    }
+    else
+    {
+        clearValueListState();
+    }
     updateStatusBar(listing->complete ? QStringLiteral("已加载 %1 个值。选择后读取完整数据。").arg(count)
         : QStringLiteral("已加载 %1 个值，结果不完整：%2").arg(count).arg(listing->warning));
     int selectedRow = -1;

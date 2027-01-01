@@ -57,7 +57,8 @@ namespace
     {
         HDESK desktopHandle = nullptr; // desktopHandle：成功打开时返回的桌面句柄。
         QString methodText;            // methodText：成功打开的方法描述。
-        QString detailText;            // detailText：失败链或补充说明。
+        QString detailText;            // detailText：失败链或补充说明（只写日志）。
+        DWORD errorCode = ERROR_SUCCESS; // errorCode：两轮都失败时最能说明原因的错误码（优先“拒绝访问”）。
     };
 
     // tryOpenDesktopForSwitch：
@@ -90,7 +91,13 @@ namespace
                 openResult.detailText = QStringLiteral("OpenDesktopW 成功");
                 return true;
             }
-            detailTextList << QStringLiteral("%1=错误码%2").arg(tag).arg(::GetLastError());
+            const DWORD openErrorCode = ::GetLastError(); // openErrorCode：本轮打开失败的错误码。
+            detailTextList << QStringLiteral("%1=错误码%2").arg(tag).arg(openErrorCode);
+            // “拒绝访问”比“找不到”更能说明原因：任何一轮拿到它就以它为准，否则保留第一轮的错误码。
+            if (openResult.errorCode == ERROR_SUCCESS || openErrorCode == ERROR_ACCESS_DENIED)
+            {
+                openResult.errorCode = openErrorCode;
+            }
             return false;
         };
 
@@ -206,6 +213,72 @@ namespace
         return messageText
             + QLatin1Char('\n')
             + ks::i18n::sourceText(QStringLiteral("Windows 错误码：%1。")).arg(errorCode);
+    }
+
+    // desktopOpenFailureText：
+    // - 作用：打开目标桌面失败时，按错误码写出“原因 + 怎么办”，末尾附错误码；
+    // - 调用：switchToSelectedDesktop 中两轮打开都失败、且本进程没有保留该桌面句柄时；
+    // - 传入 errorCode：tryOpenDesktopForSwitch 选出的错误码，0 表示系统没有给出；
+    // - 返回：已翻译、可直接写入桌面管理页状态标签的文字。
+    QString desktopOpenFailureText(const DWORD errorCode)
+    {
+        QString reasonText; // reasonText：按错误码选出的原因与处理建议。
+        switch (errorCode)
+        {
+        case ERROR_ACCESS_DENIED:
+            // 拒绝访问：Winlogon 等系统桌面只允许系统账户打开；其他程序建的桌面可能限制了访问权限。
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：当前账户没有打开这个桌面的权限。Winlogon 等系统桌面不能从这里切换；其他程序建的桌面可以用管理员身份运行 KSword 后重试。"));
+            break;
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+        case ERROR_INVALID_NAME:
+            // 找不到：桌面已关闭，或不在本程序所在的窗口站里（按名称只能打开同一窗口站的桌面）。
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：找不到这个桌面，它可能已经关闭，或不在 KSword 所在的窗口站里。刷新桌面列表后重试。"));
+            break;
+        case ERROR_NOT_ENOUGH_MEMORY:
+        case ERROR_OUTOFMEMORY:
+        case ERROR_NO_SYSTEM_RESOURCES:
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：系统资源不足。关闭一些程序后重试。"));
+            break;
+        default:
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：打不开这个桌面，切换没有进行。刷新桌面列表后重试。"));
+            break;
+        }
+        return appendWindowsErrorCode(reasonText, errorCode);
+    }
+
+    // desktopSwitchFailureText：
+    // - 作用：已拿到桌面句柄、但切换本身失败时，按错误码写出“原因 + 怎么办”，末尾附错误码；
+    // - 调用：switchToSelectedDesktop 中 SwitchDesktop 失败（含本进程保留句柄的回退路径）时；
+    // - 传入 errorCode：SwitchDesktop 失败后的错误码，0 表示系统没有给出；
+    // - 返回：已翻译、可直接写入桌面管理页状态标签的文字。
+    QString desktopSwitchFailureText(const DWORD errorCode)
+    {
+        QString reasonText; // reasonText：按错误码选出的原因与处理建议。
+        switch (errorCode)
+        {
+        case ERROR_INVALID_HANDLE:
+            // 句柄失效：本进程保存的桌面句柄对应的桌面已不存在。
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：KSword 保存的桌面句柄已经失效。刷新桌面列表后重试。"));
+            break;
+        case ERROR_NOT_ENOUGH_MEMORY:
+        case ERROR_OUTOFMEMORY:
+        case ERROR_NO_SYSTEM_RESOURCES:
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：系统资源不足。关闭一些程序后重试。"));
+            break;
+        default:
+            // 拒绝访问或没有错误码：Windows 只允许切换到交互窗口站里的桌面，安全桌面显示期间也不允许切换。
+            reasonText = ks::i18n::sourceText(QStringLiteral(
+                "无法切换桌面：Windows 拒绝了这次切换。只有交互窗口站（WinSta0）里的桌面能切换；锁屏或 UAC 提示显示时也不能切换，回到正常桌面后重试。"));
+            break;
+        }
+        return appendWindowsErrorCode(reasonText, errorCode);
     }
 }
 
@@ -511,6 +584,8 @@ void OtherDock::switchToSelectedDesktop()
             << desktopName.toStdString()
             << ", detail="
             << openResult.detailText.toStdString()
+            << ", code="
+            << openResult.errorCode
             << eol;
         HDESK retainedDesktopHandle = findRetainedDesktopHandle(
             m_createdDesktopHandles,
@@ -518,11 +593,13 @@ void OtherDock::switchToSelectedDesktop()
             desktopName);
         if (retainedDesktopHandle == nullptr)
         {
-            m_desktopStatusLabel->setText(
-                QStringLiteral("切换失败：OpenDesktopW 详情=%1").arg(openResult.detailText));
+            // 两轮打开都失败、也没有保留句柄：页面写原因与怎么办，打开细节只留在日志里。
+            m_desktopStatusLabel->setText(desktopOpenFailureText(openResult.errorCode));
             return;
         }
 
+        // 先清零错误码：SwitchDesktop 失败时不一定会设置它，避免显示上一步的旧错误码。
+        ::SetLastError(ERROR_SUCCESS);
         const BOOL retainedSwitchOk = ::SwitchDesktop(retainedDesktopHandle);
         const DWORD retainedSwitchErrorCode = retainedSwitchOk ? ERROR_SUCCESS : ::GetLastError();
         if (retainedSwitchOk == FALSE)
@@ -535,9 +612,8 @@ void OtherDock::switchToSelectedDesktop()
                 << ", code="
                 << retainedSwitchErrorCode
                 << eol;
-            m_desktopStatusLabel->setText(
-                QStringLiteral("切换失败：OpenDesktopW 失败且保留句柄 SwitchDesktop 错误码=%1")
-                .arg(retainedSwitchErrorCode));
+            // 保留句柄也切换失败：按切换阶段的错误码写原因与怎么办。
+            m_desktopStatusLabel->setText(desktopSwitchFailureText(retainedSwitchErrorCode));
             return;
         }
 
@@ -555,6 +631,8 @@ void OtherDock::switchToSelectedDesktop()
         return;
     }
 
+    // 先清零错误码：SwitchDesktop 失败时不一定会设置它，避免显示打开阶段留下的旧错误码。
+    ::SetLastError(ERROR_SUCCESS);
     const BOOL switchOk = ::SwitchDesktop(openResult.desktopHandle);
     const DWORD switchErrorCode = switchOk ? ERROR_SUCCESS : ::GetLastError();
     ::CloseDesktop(openResult.desktopHandle);
@@ -571,7 +649,8 @@ void OtherDock::switchToSelectedDesktop()
             << ", code="
             << switchErrorCode
             << eol;
-        m_desktopStatusLabel->setText(QStringLiteral("切换失败：SwitchDesktop 错误码=%1").arg(switchErrorCode));
+        // 切换失败：页面写原因与怎么办，接口名与打开方式只留在日志里。
+        m_desktopStatusLabel->setText(desktopSwitchFailureText(switchErrorCode));
         return;
     }
 

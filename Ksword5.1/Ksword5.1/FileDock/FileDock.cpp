@@ -38,6 +38,7 @@
 #include "IrpFileSystemParser.h"
 #include "IrpDirectoryComparison.h"
 #include "FileHandleUsageScanner.h"
+#include "FileAnalysisResultWindow.h" // ks::fileui::ShowFileAnalysisResultWindow：右键哈希/熵值的逐文件结果窗口
 #include "../Internationalization/LanguageManager.h"
 #include "../MainWindow.h"
 #include "../MiscDock/DiskEditor/StorageControllerResearchDialog.h"
@@ -2136,13 +2137,13 @@ namespace
         return (fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U;
     }
 
-    QString formatWin32ErrorText(const std::uint32_t errorCode)
+    // win32SystemMessageText 作用：取 Win32 错误码对应的系统说明文字（随系统语言），不带错误码本身。
+    // 调用方式：formatWin32ErrorText 与删除/哈希失败说明共用，例如 win32SystemMessageText(GetLastError())。
+    // 传入 errorCode：Win32 错误码。
+    // 传出：去掉首尾空白的系统说明；系统没有对应文字时返回空串。
+    QString win32SystemMessageText(const std::uint32_t errorCode)
     {
-        if (errorCode == ERROR_SUCCESS)
-        {
-            return QStringLiteral("0");
-        }
-
+        // messageBuffer：FormatMessageW 分配的系统说明缓冲区，用完立即释放。
         wchar_t* messageBuffer = nullptr;
         const DWORD chars = ::FormatMessageW(
             FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -2161,6 +2162,35 @@ namespace
         {
             ::LocalFree(messageBuffer);
         }
+        return messageText;
+    }
+
+    // win32SystemReasonText 作用：取系统说明并去掉末尾句号，便于后面接“怎么办”和错误码括号。
+    // 调用方式：删除、登记重启后删除、哈希/熵值读取失败的说明文字共用。
+    // 传入 errorCode：Win32 错误码；传出：去掉末尾“。”或“.”的系统说明，可能为空串。
+    QString win32SystemReasonText(const std::uint32_t errorCode)
+    {
+        // reasonText：系统说明，逐个去掉末尾的中英文句号。
+        QString reasonText = win32SystemMessageText(errorCode);
+        while (reasonText.endsWith(QChar(0x3002)) || reasonText.endsWith(QLatin1Char('.')))
+        {
+            reasonText.chop(1);
+        }
+        return reasonText;
+    }
+
+    // formatWin32ErrorText 作用：把 Win32 错误码格式化为“错误码 (系统说明)”，供日志与详情字段使用。
+    // 调用方式：formatWin32ErrorText(GetLastError())。
+    // 传入 errorCode：Win32 错误码；传出：ERROR_SUCCESS 返回 "0"，取不到说明时只返回数字。
+    QString formatWin32ErrorText(const std::uint32_t errorCode)
+    {
+        if (errorCode == ERROR_SUCCESS)
+        {
+            return QStringLiteral("0");
+        }
+
+        // messageText：系统说明文字，为空时退回只显示数字。
+        const QString messageText = win32SystemMessageText(errorCode);
         return messageText.isEmpty()
             ? QString::number(errorCode)
             : QStringLiteral("%1 (%2)").arg(errorCode).arg(messageText);
@@ -4161,6 +4191,8 @@ namespace
         bool driverRecursionUnsupported = false;     // R0 档：旧驱动不支持内核递归，已回退 R3 展开。
         QStringList errors;                          // 失败明细，用于日志与提示。
         QStringList permanentlyDeleted;              // 回收站档中被降级为永久删除的项。
+        QStringList blockedPaths;                    // 因被占用或拒绝访问而删不掉的项（按删除顺序），收尾弹窗据此提供“查看占用并解锁”。
+        QStringList remainingPaths;                  // 删完后仍然存在的选中项，收尾弹窗的“重启后删除”作用于它们。
     };
 
     // clearDeleteBlockingAttributes：
@@ -4345,15 +4377,133 @@ namespace
         return false;
     }
 
+    // isDeleteBlockedByUseOrAccess 作用：判断一次删除失败是否属于“被占用 / 拒绝访问”。
+    // 调用方式：各删除档记录失败时调用；为 true 的路径进入 blockedPaths，
+    //           收尾弹窗据此提供“查看占用并解锁”和“重启后删除”。
+    // 传入 errorCode：Win32 错误码；传出：true 表示解锁占用或重启后删除可能解决。
+    bool isDeleteBlockedByUseOrAccess(const DWORD errorCode)
+    {
+        return errorCode == ERROR_SHARING_VIOLATION
+            || errorCode == ERROR_LOCK_VIOLATION
+            || errorCode == ERROR_USER_MAPPED_FILE
+            || errorCode == ERROR_ACCESS_DENIED;
+    }
+
+    // describeDeleteFailure 作用：把一次删除失败写成“路径：原因，怎么办（错误 N）”。
+    // 调用方式：回收站档的永久删除降级、永久删除档、强制删除档记录失败时调用（后台线程可用）。
+    // 传入 path：删不掉的那一项；errorCode：Win32 错误码。
+    // 传出：中文原文，界面线程显示前按模板翻译；原因和办法都是独立词条。
+    QString describeDeleteFailure(const QString& path, const DWORD errorCode)
+    {
+        QString reasonText; // reasonText：发生了什么。
+        QString adviceText; // adviceText：用户接下来可以怎么做。
+
+        // 第一步：常见错误给出固定说法，其余错误使用系统说明。
+        switch (errorCode)
+        {
+        case ERROR_SHARING_VIOLATION:
+        case ERROR_LOCK_VIOLATION:
+        case ERROR_USER_MAPPED_FILE:
+            reasonText = QStringLiteral("文件正被其他程序占用");
+            adviceText = QStringLiteral("关闭占用它的程序后重试");
+            break;
+        case ERROR_ACCESS_DENIED:
+            reasonText = QStringLiteral("没有删除权限，或文件是正在运行的程序");
+            adviceText = QStringLiteral("结束该程序或取得权限后重试");
+            break;
+        case ERROR_DIR_NOT_EMPTY:
+            reasonText = QStringLiteral("文件夹里还有删不掉的内容");
+            adviceText = QStringLiteral("先处理其中删除失败的文件");
+            break;
+        case ERROR_WRITE_PROTECT:
+            reasonText = QStringLiteral("磁盘处于写保护状态");
+            adviceText = QStringLiteral("解除写保护后重试");
+            break;
+        default:
+            // 其余错误用系统说明（已去掉末尾句号），后面再接“怎么办”和错误码括号。
+            reasonText = win32SystemReasonText(errorCode);
+            if (reasonText.isEmpty())
+            {
+                reasonText = QStringLiteral("删除失败");
+            }
+            adviceText = QStringLiteral("确认路径和权限后重试");
+            break;
+        }
+
+        // 第二步：一次性替换全部占位符，避免路径里的 % 字符被后续替换误伤。
+        return QStringLiteral("%1：%2，%3（错误 %4）").arg(
+            QDir::toNativeSeparators(path),
+            reasonText,
+            adviceText,
+            QString::number(errorCode));
+    }
+
+    // retryRemoveToFindBlocker 作用：文件夹递归删除失败后，找出卡在哪一项、为什么。
+    // 处理：按“子项先删、文件夹后删”的顺序把剩下的内容再删一遍（不跟进符号链接/联接点，
+    //       展开规则与永久删除档相同），遇到第一个删不掉的项就停下并记下错误码。
+    // 调用方式：回收站档降级为永久删除且 removeRecursively 失败时调用（后台线程）。
+    // 传入 rootPath：删除失败的文件夹；传出 blockerPathOut / errorCodeOut：第一个删不掉的项及其错误码。
+    // 返回：true 表示找到了删不掉的项；false 表示这次重试已经删干净。
+    bool retryRemoveToFindBlocker(const QString& rootPath, QString* const blockerPathOut, DWORD* const errorCodeOut)
+    {
+        // 第一步：重新展开剩余内容；子项在展开途中消失时只用已收集到的部分。
+        std::vector<DriverDeleteTarget> targets; // targets：剩余内容的后序删除序列。
+        QString expandErrorText;                 // expandErrorText：展开中断的说明，这里只需继续用已收集部分。
+        (void)appendDriverDeleteTargetsPostOrder(rootPath, targets, expandErrorText);
+
+        // 第二步：逐项重删；后序保证先遇到的失败就是真正卡住的项，而不是“文件夹非空”。
+        for (const DriverDeleteTarget& target : targets)
+        {
+            (void)clearDeleteBlockingAttributes(target.path);
+            DWORD removeError = ERROR_SUCCESS; // removeError：本项删除失败时的 Win32 错误码。
+            if (removeSinglePathByWin32(target.path, target.isDirectory, &removeError))
+            {
+                continue;
+            }
+            if (blockerPathOut != nullptr)
+            {
+                *blockerPathOut = target.path;
+            }
+            if (errorCodeOut != nullptr)
+            {
+                *errorCodeOut = removeError;
+            }
+            return true;
+        }
+
+        // 第三步：已收集的项都删掉了；文件夹若仍在，再删一次文件夹本身取得错误码。
+        const QFileInfo rootInfo(rootPath);
+        if (!rootInfo.exists() && !rootInfo.isSymLink())
+        {
+            return false;
+        }
+        DWORD rootError = ERROR_SUCCESS; // rootError：文件夹本身删除失败时的 Win32 错误码。
+        if (removeSinglePathByWin32(rootPath, true, &rootError))
+        {
+            return false;
+        }
+        if (blockerPathOut != nullptr)
+        {
+            *blockerPathOut = rootPath;
+        }
+        if (errorCodeOut != nullptr)
+        {
+            *errorCodeOut = rootError;
+        }
+        return true;
+    }
+
     // deleteExpandedTargetByR3：
     // - 输入：单个后序展开目标、是否允许提权修复；
     // - 处理：先清属性直删，失败且允许提权时接管所有权并授权后重试；
-    // - 返回：true 表示已删除，失败时把可诊断的错误文本写入 errorTextOut。
+    // - 返回：true 表示已删除；失败时把“原因 + 怎么办 + 错误码”写入 errorTextOut，
+    //   并把最终的 Win32 错误码写入 errorCodeOut（供收尾弹窗判断是否提供解锁/重启后删除）。
     bool deleteExpandedTargetByR3(
         const DriverDeleteTarget& target,
         const bool allowPermissionRepair,
         bool* const permissionRepairedOut,
-        QString* const errorTextOut)
+        QString* const errorTextOut,
+        DWORD* const errorCodeOut)
     {
         if (permissionRepairedOut != nullptr)
         {
@@ -4372,9 +4522,11 @@ namespace
         {
             if (errorTextOut != nullptr)
             {
-                *errorTextOut = QStringLiteral("删除失败：%1（error=%2）")
-                    .arg(QDir::toNativeSeparators(target.path))
-                    .arg(lastError);
+                *errorTextOut = describeDeleteFailure(target.path, lastError);
+            }
+            if (errorCodeOut != nullptr)
+            {
+                *errorCodeOut = lastError;
             }
             return false;
         }
@@ -4394,14 +4546,25 @@ namespace
             return true;
         }
 
+        // 接管所有权的过程细节（首次错误码、接管结果）只写日志；界面只说明最终原因与办法。
+        {
+            kLogEvent forceFailureEvent;
+            warn << forceFailureEvent
+                << "[FileDock] 强制删除失败, path="
+                << QDir::toNativeSeparators(target.path).toStdString()
+                << ", firstError=" << lastError
+                << ", takeOwnership=" << repairResult
+                << ", repairDetail=" << repairDetailText.toStdString()
+                << ", retryError=" << retryError
+                << eol;
+        }
         if (errorTextOut != nullptr)
         {
-            *errorTextOut = QStringLiteral("强制删除失败：%1（首次 error=%2，接管所有权=%3[%4]，重试 error=%5）")
-                .arg(QDir::toNativeSeparators(target.path))
-                .arg(lastError)
-                .arg(repairResult)
-                .arg(repairDetailText)
-                .arg(retryError);
+            *errorTextOut = describeDeleteFailure(target.path, retryError);
+        }
+        if (errorCodeOut != nullptr)
+        {
+            *errorCodeOut = retryError;
         }
         return false;
     }
@@ -4440,23 +4603,23 @@ namespace
     }
 
     // appendDriverDeleteFailureDetail：
-    // - 作用：立即保存 R0 失败回执及现有解锁器入口提示；
+    // - 作用：立即保存 R0 失败回执；删不掉的文件记入 blockedPaths，
+    //   收尾弹窗据此统一提供“查看占用并解锁”“重启后删除”按钮（原先逐行附加的文字提示改由弹窗给出）；
     // - 说明：全系统占用诊断由用户按需触发，不能阻塞失败结果展示。
+    // - 传入 path：删除失败的路径；isDirectory：是否为目录；baseDetailText：R0 回执说明；statsInOut：本批统计。
     void appendDriverDeleteFailureDetail(
+        const QString& path,
         const bool isDirectory,
         const QString& baseDetailText,
         FileDeleteBatchStats& statsInOut)
     {
-        QStringList errorLines;
-        errorLines.push_back(baseDetailText);
+        statsInOut.errors.push_back(baseDetailText);
 
+        // 文件删除失败时，占用与权限是最常见原因，交给收尾弹窗的解锁/重启后删除入口处理。
         if (!isDirectory)
         {
-            errorLines.push_back(
-                QStringLiteral("可使用“文件解锁器”检查占用，或另行选择“重启后删除”；不会自动结束进程或关闭句柄。"));
+            statsInOut.blockedPaths.push_back(QDir::toNativeSeparators(path));
         }
-
-        statsInOut.errors.push_back(errorLines.join(QStringLiteral(" | ")));
     }
 
     // deleteTreeByDriverPerNode：
@@ -4494,6 +4657,7 @@ namespace
 
             statsInOut.failedCount += 1U;
             appendDriverDeleteFailureDetail(
+                target.path,
                 target.isDirectory,
                 QString::fromStdString(detailText),
                 statsInOut);
@@ -4637,6 +4801,7 @@ namespace
                 {
                     stats.failedCount += 1U;
                     appendDriverDeleteFailureDetail(
+                        path,
                         isDirectory,
                         QStringLiteral("驱动删除失败：%1（%2）")
                             .arg(QDir::toNativeSeparators(path))
@@ -4665,6 +4830,7 @@ namespace
                             stats.failedCount += 1U;
                         }
                         appendDriverDeleteFailureDetail(
+                            path,
                             isDirectory,
                             describeDriverDeleteResponse(path, driverResult),
                             stats);
@@ -4748,12 +4914,13 @@ namespace
                     // 回收站不可用（网络位置、可移动磁盘、回收站停用等）时降级为永久删除，
                     // 这一步会改变可逆性，所以必须单独记账并在收尾时如实告诉用户。
                     const QFileInfo pathInfo(path);
+                    DWORD removeError = ERROR_SUCCESS; // removeError：永久删除失败时的 Win32 错误码，用来说明原因。
+                    QString failedPath = path;         // failedPath：真正删不掉的那一项（文件夹时为其中第一个删不掉的子项）。
                     if (pathInfo.isDir())
                     {
                         if (isPathReparsePoint(path))
                         {
-                            removeOk = (::RemoveDirectoryW(
-                                QDir::toNativeSeparators(path).toStdWString().c_str()) != FALSE);
+                            removeOk = removeSinglePathByWin32(path, true, &removeError);
                             if (removeOk)
                             {
                                 stats.skippedReparseCount += 1U;
@@ -4762,6 +4929,12 @@ namespace
                         else
                         {
                             removeOk = QDir(path).removeRecursively();
+                            if (!removeOk)
+                            {
+                                // removeRecursively 只返回成败：把剩下的内容按子项优先再删一遍，
+                                // 找出卡住的项和错误码；重试期间删干净了也算删除成功。
+                                removeOk = !retryRemoveToFindBlocker(path, &failedPath, &removeError);
+                            }
                         }
                         if (removeOk)
                         {
@@ -4771,6 +4944,11 @@ namespace
                     else
                     {
                         removeOk = QFile::remove(path);
+                        if (!removeOk)
+                        {
+                            // QFile::remove 不给错误码：用同样的 Win32 删除再试一次，取得失败原因。
+                            removeOk = removeSinglePathByWin32(path, false, &removeError);
+                        }
                         if (removeOk)
                         {
                             stats.deletedFileCount += 1U;
@@ -4784,8 +4962,11 @@ namespace
                     else
                     {
                         stats.failedCount += 1U;
-                        stats.errors.push_back(
-                            QStringLiteral("删除失败：%1").arg(QDir::toNativeSeparators(path)));
+                        stats.errors.push_back(describeDeleteFailure(failedPath, removeError));
+                        if (isDeleteBlockedByUseOrAccess(removeError))
+                        {
+                            stats.blockedPaths.push_back(QDir::toNativeSeparators(failedPath));
+                        }
                     }
                 }
 
@@ -4829,18 +5010,26 @@ namespace
                 }
                 else
                 {
+                    // scheduleReasonText：登记失败的系统说明（已去掉末尾句号），后面接错误码括号。
+                    QString scheduleReasonText = win32SystemReasonText(scheduleError);
+                    if (scheduleReasonText.isEmpty())
+                    {
+                        scheduleReasonText = QStringLiteral("系统拒绝登记");
+                    }
                     stats.failedCount += 1U;
                     stats.errors.push_back(
-                        QStringLiteral("登记重启后删除失败：%1（error=%2）")
-                            .arg(QDir::toNativeSeparators(target.path))
-                            .arg(scheduleError));
+                        QStringLiteral("%1：无法登记重启后删除，%2（错误 %3）").arg(
+                            QDir::toNativeSeparators(target.path),
+                            scheduleReasonText,
+                            QString::number(scheduleError)));
                 }
             }
             else
             {
                 bool permissionRepaired = false;
                 QString errorText;
-                if (deleteExpandedTargetByR3(target, forceMode, &permissionRepaired, &errorText))
+                DWORD deleteError = ERROR_SUCCESS; // deleteError：本项最终删除失败的 Win32 错误码。
+                if (deleteExpandedTargetByR3(target, forceMode, &permissionRepaired, &errorText, &deleteError))
                 {
                     if (target.isDirectory)
                     {
@@ -4859,6 +5048,10 @@ namespace
                 {
                     stats.failedCount += 1U;
                     stats.errors.push_back(errorText);
+                    if (isDeleteBlockedByUseOrAccess(deleteError))
+                    {
+                        stats.blockedPaths.push_back(QDir::toNativeSeparators(target.path));
+                    }
                 }
 
                 if (permissionRepaired)
@@ -14756,7 +14949,44 @@ namespace
         int successes = 0;
         int failures = 0;
         bool canceled = false;
+        int skipped = 0; // skipped：跳过的文件夹或已不存在的项目数，结果窗口摘要里说明。
+        std::vector<ks::fileui::FileAnalysisRecord> records; // records：逐文件结果（含失败原因），完成回调交给结果窗口。
     };
+
+    // presentFileAnalysisResult 作用：右键哈希/熵值计算结束（完成或中途停止）后，把结果交给用户。
+    // 处理：有已算完或已确认失败的文件时打开结果窗口；一个都没有时在面板状态栏说明原因。
+    // 调用方式：只在界面线程的完成回调里调用。
+    // 传入 owner：结果窗口的父窗口（文件页）；statusBar：所在面板的状态栏（可能已销毁）；
+    //      hash：true 为哈希值、false 为熵值；requestedCount：本轮选中的项目总数；result：后台计算结果。
+    // 传出：无。
+    void presentFileAnalysisResult(
+        QWidget* const owner,
+        const QPointer<QStatusBar>& statusBar,
+        const bool hash,
+        const int requestedCount,
+        const FileAnalysisResult& result)
+    {
+        if (result.records.empty())
+        {
+            // 没有任何结果可列：停止得太早，或选中的都是文件夹/已不存在的项目。
+            if (!statusBar.isNull())
+            {
+                statusBar->showMessage(ks::i18n::displayText(result.canceled
+                    ? QStringLiteral("已停止计算，还没有算完的文件。")
+                    : QStringLiteral("没有可计算的文件：所选项目都是文件夹或已不存在。")), 8000);
+            }
+            return;
+        }
+
+        // outcome：交给结果窗口的一轮完整结果，只含值，不引用后台对象。
+        ks::fileui::FileAnalysisOutcome outcome;
+        outcome.hash = hash;
+        outcome.canceled = result.canceled;
+        outcome.requestedCount = requestedCount;
+        outcome.skippedCount = result.skipped;
+        outcome.records = result.records;
+        ks::fileui::ShowFileAnalysisResultWindow(owner, outcome);
+    }
 
     // pollFileAnalysisPercent 作用：在 UI 线程按 100ms 读取后台写入的百分比并更新页内进度行。
     // 调用方式：右键哈希/熵值与新建/重命名/完整性写入提交后调用一次；
@@ -14797,17 +15027,24 @@ namespace
 
     // Only value requests/tokens cross the worker boundary. Complete results go to the
     // thread-safe log directly; a large selection cannot become a GUI logging loop.
+    // 逐文件结果同时按值收进 result.records，完成回调一次性交给结果窗口（共享快照模型，不逐行投递界面）。
     FileAnalysisResult analyzeMenuFiles(const FileAnalysisRequest& request,
         const ks::ui::AsyncOperationToken& token)
     {
         FileAnalysisResult result;
+        result.records.reserve(request.paths.size());
         const auto canceled = [&]() { return token.isCanceled() || request.progress->cancel.load(); };
         kLogEvent event;
         for (std::size_t index = 0; index < request.paths.size(); ++index)
         {
             if (canceled()) { result.canceled = true; break; }
             const QString& path = request.paths[index];
-            if (!QFileInfo(path).isFile()) continue; // Preserve directory skipping.
+            if (!QFileInfo(path).isFile())
+            {
+                // 文件夹（以及已不存在的项目）不参与计算，计数后跳过。
+                ++result.skipped;
+                continue;
+            }
             HANDLE handle = ::CreateFileW(path.toStdWString().c_str(), GENERIC_READ,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                 FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -14847,26 +15084,43 @@ namespace
             }
             closeWin32Handle(handle);
             if (canceled()) { result.canceled = true; break; }
+            // record：本文件的结果（路径原样保留原生分隔符），成功与失败都进入结果窗口。
+            ks::fileui::FileAnalysisRecord record;
+            record.path = QDir::toNativeSeparators(path);
             if (failure != ERROR_SUCCESS)
             {
                 ++result.failures;
-                warn << event << "[FileDock] file analysis failed, filePath=" << QDir::toNativeSeparators(path).toStdString()
+                warn << event << "[FileDock] file analysis failed, filePath=" << record.path.toStdString()
                     << ", error=" << formatWin32ErrorText(failure).toStdString() << eol;
+                record.succeeded = false;
+                record.errorCode = static_cast<std::uint32_t>(failure);
+                record.systemMessage = win32SystemReasonText(failure);
+                result.records.push_back(std::move(record));
                 continue;
             }
             ++result.successes;
+            record.succeeded = true;
             if (request.hash)
             {
-                info << event << "[FileDock] 哈希计算结果, filePath=" << QDir::toNativeSeparators(path).toStdString()
-                    << ", md5=" << QString::fromLatin1(values.md5.result().toHex()).toStdString()
-                    << ", sha1=" << QString::fromLatin1(values.sha1.result().toHex()).toStdString()
-                    << ", sha256=" << QString::fromLatin1(values.sha256.result().toHex()).toStdString() << eol;
+                // 三种摘要各算一次十六进制文本，日志与结果窗口共用。
+                const QString md5Text = QString::fromLatin1(values.md5.result().toHex());
+                const QString sha1Text = QString::fromLatin1(values.sha1.result().toHex());
+                const QString sha256Text = QString::fromLatin1(values.sha256.result().toHex());
+                info << event << "[FileDock] 哈希计算结果, filePath=" << record.path.toStdString()
+                    << ", md5=" << md5Text.toStdString()
+                    << ", sha1=" << sha1Text.toStdString()
+                    << ", sha256=" << sha256Text.toStdString() << eol;
+                record.values = QStringList{ md5Text, sha1Text, sha256Text };
             }
             else
             {
-                info << event << "[FileDock] 熵值计算结果, filePath=" << QDir::toNativeSeparators(path).toStdString()
-                    << ", entropy=" << QString::number(values.entropy(), 'f', 4).toStdString() << eol;
+                // entropyText：每字节信息熵（0~8 位），保留 4 位小数，日志与结果窗口共用。
+                const QString entropyText = QString::number(values.entropy(), 'f', 4);
+                info << event << "[FileDock] 熵值计算结果, filePath=" << record.path.toStdString()
+                    << ", entropy=" << entropyText.toStdString() << eol;
+                record.values = QStringList{ entropyText };
             }
+            result.records.push_back(std::move(record));
         }
         info << event << (request.hash ? "[FileDock] 哈希计算完成, panel=" : "[FileDock] 熵值计算完成, panel=")
             << request.panelName.toStdString() << ", successCount=" << result.successes
@@ -15119,6 +15373,69 @@ namespace
     // - 入参：无（作为 QObject::property/setProperty 的键使用）；
     // - 返回：无。语义与 m_transferInProgress 一致，同样只用于防重入。
     constexpr const char* const kFileDeleteInProgressProperty = "ks_file_delete_in_progress";
+
+    // kFileDeleteRetryPathsProperty 作用：
+    // - 用途：删除收尾弹窗点“重启后删除”时，把删除失败、仍然存在的路径（QStringList）
+    //   交给同一个 deleteSelectedItemsWithMode 流程（沿用其提权检查、确认框与后台执行）；
+    // - 入参：无（作为 QObject::property/setProperty 的键使用）；
+    // - 返回：无。deleteSelectedItemsWithMode 开头取用并立即清除；与上面的属性一样，
+    //   为了不改动 FileDock.h 而以动态属性挂在 FileDock 上。
+    constexpr const char* const kFileDeleteRetryPathsProperty = "ks_file_delete_retry_paths";
+
+    // chooseDeleteUnlockTarget 作用：给删除收尾弹窗的“查看占用并解锁”选一个扫描目标。
+    // 处理：文件解锁器一次扫描一个目标。只有一项时直接扫它；多项时扫它们共同所在的文件夹
+    //       （文件夹按路径前缀匹配，一次就能找出占用其中任一文件的程序）；
+    //       共同文件夹是磁盘根目录时退回第一项，避免扫描整个磁盘。
+    // 调用方式：收尾弹窗按钮点击后调用。
+    // 传入 blockedPaths：因占用或拒绝访问而删不掉的路径；传出：扫描目标路径，列表为空时返回空串。
+    QString chooseDeleteUnlockTarget(const QStringList& blockedPaths)
+    {
+        if (blockedPaths.isEmpty())
+        {
+            return QString();
+        }
+        if (blockedPaths.size() == 1)
+        {
+            return blockedPaths.front();
+        }
+
+        // commonDirectory：所有路径的共同上级文件夹（Qt 风格分隔符），从第一项的上级开始逐级上收。
+        QString commonDirectory = QDir::cleanPath(QFileInfo(blockedPaths.front()).absolutePath());
+        // isUnderCommonDirectory：判断某个路径是否位于当前共同文件夹之内（不区分大小写）。
+        const auto isUnderCommonDirectory = [&commonDirectory](const QString& path)
+            {
+                const QString cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+                QString prefix = commonDirectory;
+                if (!prefix.endsWith(QLatin1Char('/')))
+                {
+                    prefix += QLatin1Char('/');
+                }
+                return cleanPath.startsWith(prefix, Qt::CaseInsensitive);
+            };
+        for (const QString& path : blockedPaths)
+        {
+            while (!isUnderCommonDirectory(path) && !QDir(commonDirectory).isRoot())
+            {
+                // parentDirectory：上一级文件夹；已无法再上收（网络路径根等）时停止。
+                const QString parentDirectory = QDir::cleanPath(QFileInfo(commonDirectory).absolutePath());
+                if (parentDirectory == commonDirectory)
+                {
+                    break;
+                }
+                commonDirectory = parentDirectory;
+            }
+            if (!isUnderCommonDirectory(path))
+            {
+                // 找不到不含磁盘根的共同文件夹：只扫第一项。
+                return blockedPaths.front();
+            }
+        }
+        if (QDir(commonDirectory).isRoot())
+        {
+            return blockedPaths.front();
+        }
+        return QDir::toNativeSeparators(commonDirectory);
+    }
 
     // collectNtfsVolumeRootList 作用：
     // - 用途：枚举当前可用于误删扫描的 NTFS 卷根，必须在后台线程调用；
@@ -20618,7 +20935,7 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
         const bool hash = selectedAction == hashAction;
         const auto progress = std::make_shared<FileAnalysisProgress>();
         // analysisStrip / analysisRun：面板状态栏上方的页内进度行与本轮轮次号，替代原先的弹出进度窗口；
-        // 只读计算，取消在读块之间生效，已算完的文件结果照常写入日志。
+        // 只读计算，取消在读块之间生效；结束后（含中途停止）在结果窗口列出已算完的文件，日志照写。
         const QPointer<ks::ui::InlineProgressStrip> analysisStrip(
             ensurePanelOperationStrip(panel.rootWidget, panel.rootLayout));
         quint64 analysisRun = 0;
@@ -20627,17 +20944,28 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
             analysisStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
             analysisRun = ks::ui::BeginInlineProgressRun(analysisStrip.data(), QStringLiteral("file_analysis"),
                 hash ? QStringLiteral("正在计算哈希值") : QStringLiteral("正在计算熵值"), 100);
-            analysisStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止计算，已算完的结果保留在日志中")));
+            analysisStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止计算，并列出已算完的文件")));
             analysisStrip->setCancelHandler([progress]()
                 {
                     progress->cancel.store(true);
                 });
         }
+        // analysisOwner：结果窗口的父窗口；analysisStatusBar：没有结果可列时用来说明原因；
+        // analysisRequestedCount：本轮选中的项目总数，结果摘要据此算出“未计算”的数量。
+        const QPointer<FileDock> analysisOwner(this);
+        const QPointer<QStatusBar> analysisStatusBar(panel.statusBar);
+        const int analysisRequestedCount = static_cast<int>(menuPaths.size());
         const std::uint64_t analysisTicket = m_fileAnalysisOperation->submit<FileAnalysisRequest, FileAnalysisResult>(
             { menuPaths, panel.panelNameText, hash, progress }, analyzeMenuFiles,
-            [analysisStrip, analysisRun](const FileAnalysisResult&, std::uint64_t)
+            [analysisStrip, analysisRun, analysisOwner, analysisStatusBar, hash, analysisRequestedCount](
+                const FileAnalysisResult& analysisResult, std::uint64_t)
             {
                 finishInlineRun(analysisStrip, analysisRun);
+                if (!analysisOwner.isNull())
+                {
+                    presentFileAnalysisResult(analysisOwner.data(), analysisStatusBar, hash,
+                        analysisRequestedCount, analysisResult);
+                }
                 return true;
             },
             [analysisStrip, analysisRun](std::exception_ptr)
@@ -21414,6 +21742,11 @@ void FileDock::deleteSelectedItemByDriver(FilePanelWidgets& panel)
 
 void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDeleteMode mode)
 {
+    // retryPaths：删除收尾弹窗“重启后删除”交来的路径；先取出并清除，
+    // 无论本次是否因防重入提前返回，都不会影响下一次普通删除。
+    const QStringList retryPaths = property(kFileDeleteRetryPathsProperty).toStringList();
+    setProperty(kFileDeleteRetryPathsProperty, QVariant());
+
     // 防重入：删除和跨面板传输一样是整批文件系统写操作，收尾还要刷新面板，
     // 期间不能再接受第二次删除请求（否则两批任务会互相刷掉对方的结果）。
     if (property(kFileDeleteInProgressProperty).toBool())
@@ -21421,7 +21754,10 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
         return;
     }
 
-    const std::vector<QString> paths = selectedPaths(panel);
+    // paths：本次要删除的路径；收尾弹窗交来路径时用它们，否则用面板当前选择。
+    const std::vector<QString> paths = retryPaths.isEmpty()
+        ? selectedPaths(panel)
+        : std::vector<QString>(retryPaths.cbegin(), retryPaths.cend());
     if (paths.empty())
     {
         return;
@@ -21593,6 +21929,19 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
                 };
 
             FileDeleteBatchStats stats = runFileDeleteBatch(paths, mode, progressReporter);
+            // 有失败项时记下仍然存在的选中项，收尾弹窗的“重启后删除”只作用于它们；
+            // 存在性检查放在后台线程，选中项很多时也不占用界面线程。
+            if (stats.failedCount > 0U && mode != FileDeleteMode::PendingReboot)
+            {
+                for (const QString& path : paths)
+                {
+                    const QFileInfo remainingInfo(path); // remainingInfo：删除结束后该选中项的现状。
+                    if (remainingInfo.exists() || remainingInfo.isSymLink())
+                    {
+                        stats.remainingPaths.push_back(QDir::toNativeSeparators(path));
+                    }
+                }
+            }
             dispatcher->post(
                 [guardedSelf,
                     stats = std::move(stats),
@@ -21705,21 +22054,109 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
 
                     if (stats.failedCount > 0U)
                     {
-                        QMessageBox::warning(
-                            dock,
-                            modeNameText,
-                            QStringLiteral("%1 未全部完成。\n\n%2\n\n失败明细（最多显示前若干条）：\n%3")
-                                .arg(modeNameText)
-                                .arg(summaryLines.join(QStringLiteral("\n")))
-                                .arg(buildLogPreviewText(stats.errors)));
-                        // 模态弹窗运行嵌套事件循环；关闭时 Dock 可能已销毁，须重新校验 QPointer。
-                        if (!guardedSelf.isNull())
+                        // 上面的提示框同样运行嵌套事件循环，关闭时 Dock 可能已销毁，先重新校验。
+                        if (guardedSelf.isNull())
                         {
-                            FileDock* const completedDock = guardedSelf.data();
-                            FilePanelWidgets& failedPanel = sourceWasLeftPanel
-                                ? completedDock->m_leftPanel
-                                : completedDock->m_rightPanel;
-                            completedDock->refreshPanel(failedPanel);
+                            return;
+                        }
+                        FileDock* const failedDock = guardedSelf.data();
+
+                        // offerFollowUp：失败里有“被占用 / 拒绝访问”且仍有选中项存在时，
+                        // 直接提供“查看占用并解锁”“重启后删除”；本次已经是“重启后删除”时不再重复提供。
+                        const bool offerFollowUp = mode != FileDeleteMode::PendingReboot
+                            && !stats.blockedPaths.isEmpty()
+                            && !stats.remainingPaths.isEmpty();
+
+                        // failureLines：逐条失败说明（原因 + 怎么办 + 错误码），显示前逐条翻译，
+                        // 避免整段长文无法按模板翻译；超过上限的条目只给出省略数量。
+                        constexpr int kFailurePreviewLimit = 8;
+                        const int failurePreviewCount =
+                            std::min(kFailurePreviewLimit, static_cast<int>(stats.errors.size()));
+                        QStringList failureLines;
+                        for (int index = 0; index < failurePreviewCount; ++index)
+                        {
+                            failureLines.push_back(ks::i18n::displayText(stats.errors.at(index)));
+                        }
+                        if (stats.errors.size() > failurePreviewCount)
+                        {
+                            failureLines.push_back(ks::i18n::sourceText(QStringLiteral("... 其余 %1 行省略"))
+                                .arg(stats.errors.size() - failurePreviewCount));
+                        }
+
+                        // translatedSummaryLines：结果统计逐行翻译。
+                        QStringList translatedSummaryLines;
+                        for (const QString& summaryLine : summaryLines)
+                        {
+                            translatedSummaryLines.push_back(ks::i18n::displayText(summaryLine));
+                        }
+
+                        // messageText：先说哪一步没做完和各类数量，再逐条列出失败原因与办法。
+                        QString messageText = ks::i18n::sourceText(QStringLiteral("%1 未全部完成。"))
+                            .arg(ks::i18n::displayText(modeNameText));
+                        messageText += QStringLiteral("\n\n") + translatedSummaryLines.join(QLatin1Char('\n'));
+                        messageText += QStringLiteral("\n\n") + ks::i18n::sourceText(QStringLiteral("失败原因："));
+                        messageText += QLatin1Char('\n') + failureLines.join(QLatin1Char('\n'));
+                        if (offerFollowUp)
+                        {
+                            messageText += QStringLiteral("\n\n") + ks::i18n::sourceText(QStringLiteral(
+                                "可点“查看占用并解锁”找到占用它们的程序，或点“重启后删除”让系统在下次开机时删除。"));
+                        }
+
+                        // failureBox：失败汇总框；按钮直接作用于本次失败的路径。
+                        QPointer<QMessageBox> failureBox = new QMessageBox(failedDock);
+                        failureBox->setIcon(QMessageBox::Warning);
+                        failureBox->setWindowTitle(ks::i18n::displayText(modeNameText));
+                        failureBox->setTextFormat(Qt::PlainText);
+                        failureBox->setText(messageText);
+                        QPushButton* unlockButton = nullptr; // unlockButton：查看占用并解锁（复用文件解锁器）。
+                        QPushButton* rebootButton = nullptr; // rebootButton：对仍然存在的项目登记重启后删除。
+                        if (offerFollowUp)
+                        {
+                            unlockButton = failureBox->addButton(
+                                ks::i18n::sourceText(QStringLiteral("查看占用并解锁")),
+                                QMessageBox::ActionRole);
+                            unlockButton->setIcon(QIcon(QStringLiteral(":/Icon/handle_close.svg")));
+                            unlockButton->setToolTip(ks::i18n::sourceText(QStringLiteral(
+                                "扫描占用这些文件的程序，可关闭句柄或结束进程")));
+                            rebootButton = failureBox->addButton(
+                                ks::i18n::sourceText(QStringLiteral("重启后删除")),
+                                QMessageBox::ActionRole);
+                            rebootButton->setIcon(QIcon(QStringLiteral(":/Icon/process_resume.svg")));
+                            rebootButton->setToolTip(ks::i18n::sourceText(QStringLiteral(
+                                "让系统在下次开机时删除仍然存在的项目，需要管理员权限")));
+                        }
+                        QPushButton* const closeButton = failureBox->addButton(QMessageBox::Close);
+                        failureBox->setDefaultButton(closeButton);
+                        failureBox->setEscapeButton(closeButton);
+                        failureBox->exec();
+
+                        // 模态弹窗运行嵌套事件循环；关闭时 Dock 可能已销毁，须重新校验 QPointer。
+                        if (guardedSelf.isNull() || failureBox.isNull())
+                        {
+                            return;
+                        }
+                        const QAbstractButton* const clickedButton = failureBox->clickedButton();
+                        failureBox->deleteLater();
+
+                        FileDock* const completedDock = guardedSelf.data();
+                        FilePanelWidgets& failedPanel = sourceWasLeftPanel
+                            ? completedDock->m_leftPanel
+                            : completedDock->m_rightPanel;
+                        completedDock->refreshPanel(failedPanel);
+                        if (unlockButton != nullptr && clickedButton == unlockButton)
+                        {
+                            // 复用右键“文件解锁器”的同一入口（文件属性的“文件占用与解锁”页）。
+                            const QString unlockTarget = chooseDeleteUnlockTarget(stats.blockedPaths);
+                            completedDock->unlockPathsByDriver(
+                                std::vector<QString>{ unlockTarget },
+                                QStringLiteral("delete_failure_dialog"),
+                                &failedPanel);
+                        }
+                        else if (rebootButton != nullptr && clickedButton == rebootButton)
+                        {
+                            // 复用右键“删除方式 → 重启后删除”的同一流程：提权检查、确认框、后台登记与结果汇总。
+                            completedDock->setProperty(kFileDeleteRetryPathsProperty, stats.remainingPaths);
+                            completedDock->deleteSelectedItemsWithMode(failedPanel, FileDeleteMode::PendingReboot);
                         }
                         return;
                     }

@@ -33,6 +33,7 @@ namespace ks::minidump
         UserMinidump, // UserMinidump：用户态 MDMP 小型转储（MiniDumpWriteDump 产物）。
         KernelDump64, // KernelDump64：64 位内核转储（签名 PAGEDU64，蓝屏产物）。
         KernelDump32, // KernelDump32：32 位内核转储（签名 PAGEDUMP，旧系统蓝屏产物）。
+        KswordProcessMemory, // KswordProcessMemory：KSword 内存页“Dump内存到文件”导出的进程内存转储（签名 KMDUMP1，.kmdump）。
     };
 
     // DumpProperty：概览/详情表里的一行“属性-值”。

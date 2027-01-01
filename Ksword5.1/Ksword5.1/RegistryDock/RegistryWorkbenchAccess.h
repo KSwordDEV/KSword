@@ -32,13 +32,28 @@ struct RegistryKeyListing
     QString warning;
 };
 
+// RegistryAccessFailure：
+// - 作用：读取失败的结构化原因，供界面把错误码翻译成“原因 + 怎么办”；
+// - 原始诊断文本仍通过 error 参数返回，本结构只补充可判断的错误码；
+// - 全部字段为 0 / false 表示没有可用错误码（例如路径校验失败）。
+struct RegistryAccessFailure
+{
+    quint32 win32Error = 0;         // win32Error：Win32 错误码；0 表示没有。
+    qint32 ntStatus = 0;            // ntStatus：R0 通道返回的 NTSTATUS；0 表示没有。
+    bool viaDriver = false;         // viaDriver：失败发生在 R0（驱动）通道。
+    bool driverUnavailable = false; // driverUnavailable：R0 通道打不开驱动设备。
+};
+
 class RegistryWorkbenchAccess final
 {
 public:
     static bool read(const QString& path, const QString& name,
         const RegistryAccessContext& context, RegistryValueState* state, QString* error);
+    // enumerate：读取键下的值（及可选的子键）。
+    // - failure：可选，失败时输出结构化错误码；成功时被清零；传 nullptr 表示不需要。
     static bool enumerate(const QString& path, const RegistryAccessContext& context,
-        RegistryKeyListing* listing, QString* error, bool includeSubKeys = true);
+        RegistryKeyListing* listing, QString* error, bool includeSubKeys = true,
+        RegistryAccessFailure* failure = nullptr);
     static bool write(const QString& path, const RegistryValueState& state,
         const RegistryAccessContext& context, QString* error);
     static bool removeValue(const QString& path, const QString& name,

@@ -5,6 +5,7 @@
 
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h" // 页内进度行：取证时在采集工具行下方显示忙碌滑块。
 #include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
@@ -152,6 +153,10 @@ void KernelSlatIommuAuditTab::initializeUi()
     toolbar->addWidget(m_includeMmioCheck);
     toolbar->addStretch(1);
     toolbar->addWidget(m_statusLabel);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口；驱动启动后自动重新取证。
+    // 按钮是本页子控件，回调里的 this 与按钮同生命周期。
+    auto* driverStartButton = new ks::ui::DriverStartButton(this, [this]() { refreshAsync(); });
+    toolbar->addWidget(driverStartButton);
     ks::ui::NormalizeToolbarRow(toolbar);
     headerLayout->addLayout(toolbar);
 
@@ -295,12 +300,23 @@ void KernelSlatIommuAuditTab::applyResult(
     m_queryRunning = false;
     m_refreshButton->setEnabled(true);
     m_includeMmioCheck->setEnabled(true);
+    // 驱动没有运行时显示“加载驱动”入口，其它结果（含成功）隐藏。
+    if (ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(this))
+    {
+        driverStartButton->showForResult(result.io);
+    }
     if (!result.io.ok)
     {
         m_probeTable->setRowCount(0);
         m_iommuTable->setRowCount(0);
         m_detailEdit->setDocument({});
-        if (result.unsupported)
+        // driverIssueText：打不开驱动设备时的用户说明；空串表示失败与打开设备无关，沿用原有失败文字。
+        const QString driverIssueText = ks::ui::DriverAccessIssueStatusText(result.io);
+        if (!driverIssueText.isEmpty())
+        {
+            m_statusLabel->setText(driverIssueText);
+        }
+        else if (result.unsupported)
         {
             m_statusLabel->setText(
                 kernelText(

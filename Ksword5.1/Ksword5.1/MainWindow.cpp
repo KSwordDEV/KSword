@@ -9828,6 +9828,16 @@ void MainWindow::enableR0ForUserRequest()
     }
 }
 
+void MainWindow::requestR0DriverStartFromPage()
+{
+    // 作用：
+    // - 输入：无；
+    // - 处理：页面状态区“加载驱动”按钮由用户明确点击，与首页“加载驱动”一样直接走启用流程；
+    //         不受“本次不再提醒”影响（那只屏蔽自动弹出的提示），重复点击由 startR0DriverService 内部去重；
+    // - 返回：无返回值。
+    enableR0ForUserRequest();
+}
+
 void MainWindow::applyDdmaButtonState()
 {
     if (m_ddmaStatusButton == nullptr)
