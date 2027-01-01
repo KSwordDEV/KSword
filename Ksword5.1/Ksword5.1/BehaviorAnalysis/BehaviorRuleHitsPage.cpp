@@ -4,6 +4,7 @@
 #include "BehaviorPresetReplay.h"
 #include "BehaviorRuleHitsModel.h"
 #include "BehaviorRuleText.h"
+#include "BehaviorReportEntry.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/DetailLayoutHost.h"
@@ -127,6 +128,7 @@ namespace
         QPushButton* m_showRuleButton = nullptr; // 在规则管理中查看。
         QPushButton* m_openUrl = nullptr; // 查看原规则。
         QPushButton* m_showAll = nullptr; // 显示全部记录。
+        QPushButton* m_exportReport = nullptr; // 把当前结果对应的采样导出为报告。
         ks::ui::TableActionTableView* m_statsTable = nullptr; // 命中统计。
         ks::ui::TableActionTableView* m_hitsTable = nullptr; // 命中明细。
         rule_hits::StatsModel* m_statsModel = nullptr; // 统计模型。
@@ -220,9 +222,17 @@ namespace
         m_showRuleButton = new QPushButton(m_resultArea);
         m_openUrl = new QPushButton(m_resultArea);
         m_showAll = new QPushButton(m_resultArea);
+        // 导出报告：对当前结果对应的采样做完整导出（API、ETW、网络都包含，不复用本页只含 API 的结果）。
+        m_exportReport = report::CreateReportExportButton(m_resultArea, [this]()
+        {
+            return report::ReportTargetForSample(m_result ? m_publishedRequest.sample : std::nullopt, QString(),
+                sourceText(QStringLiteral("先分析一个项目里的采样")));
+        }, report::ReportStripAfter(this, m_progress));
+        m_exportReport->setObjectName(QStringLiteral("ks_behavior_rule_hits_export_report"));
         actions->addWidget(m_openRecord);
         actions->addWidget(m_showRuleButton);
         actions->addWidget(m_openUrl);
+        actions->addWidget(m_exportReport);
         actions->addStretch(1);
         actions->addWidget(m_showAll);
         ks::ui::NormalizeToolbarRow(actions);
@@ -478,6 +488,7 @@ namespace
         m_openUrl->setToolTip(hasUrl ? sourceText(QStringLiteral("用浏览器打开原作者发布的规则页面"))
             : sourceText(QStringLiteral("所选规则不是来源规则，没有原规则页面")));
         m_showAll->setVisible(m_filterStat >= 0);
+        report::RefreshReportExportButton(m_exportReport);
     }
 
     // 分析下拉框选中的采样。

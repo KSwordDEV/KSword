@@ -29,9 +29,11 @@ namespace ks::behavior_analysis
         {
             return false;
         }
-        if (m_apiCaptureToggle->isChecked())
+        if (m_apiCaptureToggle->isChecked() || captureViewPending())
         {
-            return true; // 显式实时入口不把项目目录中保留的旧行误作正在查看的历史结果。
+            // 显式实时入口不把项目目录中保留的旧行误作正在查看的历史结果；
+            // 运行屏在本次监控第一批记录到达前显示的是监控状态（不显示旧结果），同样视为查看当前监控。
+            return true;
         }
         if (m_reading && m_lastSampleRequest &&
             (m_lastSampleRequest->projectId != projectId || m_lastSampleRequest->sample.id != sampleId))
@@ -204,9 +206,11 @@ namespace ks::behavior_analysis
             ? sourceText(QStringLiteral("恢复被“暂停全部”挂起的进程。"))
             : mismatch ? mismatchText : !busy ? idleText
             : sourceText(QStringLiteral("没有被“暂停全部”挂起的进程。")));
+        const bool apiRecovery = !busy && m_apiCapture->currentReceipt().captureRecoveryPending; // 上次 API 监控等待重试收尾。
         m_endCapture->setToolTip(etwCanStop
             ? (m_liveRecovery ? sourceText(QStringLiteral("重试结束上次的 ETW 监控。"))
                 : sourceText(QStringLiteral("停止记录 ETW 事件并保存已记录的内容。")))
+            : m_endCapture->isEnabled() && apiRecovery ? sourceText(QStringLiteral("上次监控没有正常收尾，点这里重试收尾。"))
             : m_endCapture->isEnabled() ? sourceText(QStringLiteral("结束监控并保存记录；被暂停的进程会恢复运行。"))
             : etwSession ? sourceText(QStringLiteral("正在结束监控，请稍候。")) : idleText);
 

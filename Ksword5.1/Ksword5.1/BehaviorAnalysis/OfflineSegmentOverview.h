@@ -4,6 +4,7 @@
 #include "OfflineSegmentReader.h"
 #include "OfflineObjectEvidence.h"
 #include "SegmentEventPresentation.h"
+#include "ToolbarCapabilities.h" // OverviewScreen：三屏判定结果，作为成员保存最近一次应用的屏。
 
 #include <QSet>
 #include <QList>
@@ -178,6 +179,33 @@ namespace ks::behavior_analysis
         QStringList captureMemberLabels(int* suspended = nullptr) const;
         // 高危会话动作的统一确认；返回用户是否确认。action 是按钮文字，risk 写后果与恢复方法。
         bool confirmSessionAction(const QString& action, const QString& headline, const QString& risk);
+        // —— 三屏切换（OfflineSegmentOverview.Screens.cpp）——
+        // 创建三屏专用的会话行按钮（“返回结果”“导出报告”）并接上导出器通知；bar 为会话行控件。
+        void createScreenActions(QWidget* bar);
+        // 收集当前状态量并调用 EvaluateOverviewScreen；只读成员，不修改界面。
+        OverviewScreen currentScreen() const;
+        // 按当前屏设置工具行、会话行与正文的显隐；所有状态变化经 updateLiveControls 末尾调用，可重复调用。
+        void applyScreen();
+        // 是否有监控正在准备、启动、运行、停止或等待重试收尾（API 与“仅 ETW”合计）。
+        bool captureSessionActive() const;
+        // 是否有 API 监控在进行（含准备目标与收尾待重试）；为 false 时进行中的是“仅 ETW”监控。
+        bool apiSessionActive() const;
+        // 运行屏里当前监控还没有可显示的事件（启动中或等第一批记录），正文改为显示监控状态。
+        bool captureViewPending() const;
+        // 当前监控的一行状态：API 监控取控制器摘要，否则取“仅 ETW”会话回执。
+        QString captureSessionStatus() const;
+        // 非运行屏里浮动调试工具条是否仍有用：断点调试或进程集合正在控制目标。
+        bool debugToolbarRelevant() const;
+        // 当前显示的结果是否就是最近一次 API 监控的采样（结果屏据此显示“会话详情”）。
+        bool resultIsLatestCapture() const;
+        // 当前显示结果对应的项目采样身份；单独打开的文件或没有保存到项目的实时结果返回空。
+        std::optional<SampleRequest> reportSample() const;
+        // 刷新“导出报告”的可用性与悬停说明；状态更新与导出器忙碌变化共用。
+        void updateReportAction();
+        // 点击“导出报告”：冻结当前采样身份与项目标题，交给共用的报告导出器。
+        void exportReport();
+        // 只把 visible 中的控件按顺序留在会话行布局里；隐藏控件移出布局，避免流式布局留下空隙。
+        void syncSessionRow(const QList<QWidget*>& visible);
         // —— 事件跳转（OfflineSegmentOverview.Navigation.cpp）——
         // 向菜单追加“转到进程 / 文件页定位 / 注册表 / 服务 / 内存工作台”等动作；返回追加的动作数。
         int addEventNavigationActions(QMenu& menu, const SegmentRow& row);
@@ -282,11 +310,21 @@ namespace ks::behavior_analysis
         BehaviorAnalysisPropagationGraph* m_propagation = nullptr; // 同采样全部保留关系的传播图，与原包详情联动。
         QPointer<QDialog> m_propagationWindow; // 总览拥有的独立图窗，隐藏时保留相机和选择。
         QPushButton* m_fullscreenGraph = nullptr; // 会话行里的“关系图”入口，打开独立关系图窗口。
-        QWidget* m_sessionBar = nullptr; // 页内常用会话动作行：开始、添加、暂停、继续、结束、恢复实时、关系图、会话详情。
+        QWidget* m_sessionBar = nullptr; // 页内会话动作行：按三屏只显示所属按钮（返回结果 / 添加、暂停、继续、结束… / 导出报告、新的监控…）。
         QPushButton* m_sessionDetails = nullptr; // “会话详情”：查看当前监控状态与目标进程。
         QPushButton* m_debugToolbarToggle = nullptr; // “调试工具条”：手动显示或隐藏浮动调试工具条。
         QShortcut* m_debugToolbarShortcut = nullptr; // 登记到快捷键目录的“聚焦调试工具条”快捷键。
         QLabel* m_suspendedStatus = nullptr; // 会话行末尾的挂起状态，如“已挂起 2 个进程”。
+        QWidget* m_header = nullptr; // 顶部归档与筛选工具行；开始表单屏整行隐藏。
+        QPushButton* m_returnToResults = nullptr; // 开始表单屏的“返回结果”，有可返回的结果时显示。
+        QPushButton* m_exportReport = nullptr; // 结果屏的“导出报告”，调用共用报告导出器。
+        QList<QWidget*> m_sessionRowManaged; // 会话行里由三屏控制显隐的按钮，按显示顺序排列。
+        OverviewScreen m_screen = OverviewScreen::Setup; // 最近一次应用的屏。
+        bool m_screenApplied = false; // 是否已应用过一次屏；首次应用不做离开运行屏的收尾。
+        bool m_applyingScreen = false; // 应用屏期间为 true，防止控件信号重入。
+        quint64 m_snapshotRevision = 0; // 每发布一次结果加一，用来判断这次监控有没有产生结果。
+        quint64 m_monitoringEntryRevision = 0; // 进入运行屏时的结果版本。
+        QString m_projectTitle; // 当前项目标题，导出报告时写进请求。
         QWidget* m_emptyState = nullptr; // 没有打开采样时替代事件区的空态面板。
         QLabel* m_emptyTitle = nullptr; // 空态标题。
         QLabel* m_emptyText = nullptr; // 空态说明（下一步做什么）。
@@ -403,7 +441,7 @@ namespace ks::behavior_analysis
         QList<QPushButton*> m_nativeWatchButtons; // 继续、三种步进、取消与脱离的既有工具条动作。
         std::shared_ptr<ProcessGroupToolbarPort> m_processGroupToolbar; // 集合页已有控制器的纯UI端口。
         QList<QPushButton*> m_processGroupButtons; // 全部/所选暂停继续、原票据恢复与清退。
-        QPushButton* m_apiCaptureToggle = nullptr; // 切换总览正文到被动 API 跟随参数。
+        QPushButton* m_apiCaptureToggle = nullptr; // 勾选 = 用户要看开始表单；只在结果屏显示为“新的监控”。
         QPushButton* m_pauseCapture = nullptr; // 全局暂停本次采样真实接管成员。
         QPushButton* m_continueCapture = nullptr; // 恢复同次采样的原暂停意图。
         QPushButton* m_endCapture = nullptr; // 结束当前采样并沿原控制器收尾。

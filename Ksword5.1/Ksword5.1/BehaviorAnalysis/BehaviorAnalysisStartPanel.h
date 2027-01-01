@@ -95,7 +95,7 @@ namespace ks::behavior_analysis
         void setSubmissionEnabled(bool enabled, QString reason = {});
         // 在结果区显示一行状态摘要；空文案隐藏标签，不留下空白占位。
         void setStatusText(QString text);
-        // 是否已打开项目；未打开时在开始按钮旁显示“打开项目”入口。
+        // 是否已打开项目；未打开时在表单顶部写明先到“项目”页新建或打开，并给“转到项目页”按钮。
         void setProjectAvailable(bool available);
         // 设置收尾未完成时的恢复入口；None 隐藏。
         void setRecoveryAction(StartRecoveryAction action);
@@ -174,7 +174,9 @@ namespace ks::behavior_analysis
         QWidget* m_captureOptions = nullptr; // 采集选项分区（借自采样控制器），跟随日志模式时禁用。
         QPushButton* m_start = nullptr; // 固定显式执行动作（带文字的主按钮）。
         QLabel* m_reason = nullptr; // 开始按钮旁的状态行：不可用原因或草稿缺项。
-        QPushButton* m_openProject = nullptr; // 未打开项目时的“打开项目”入口。
+        QPushButton* m_openProject = nullptr; // 未打开项目时的“转到项目页”入口，位于表单顶部的项目提示行。
+        QWidget* m_projectNotice = nullptr; // 表单顶部的项目提示区（参数工作区的固定页头），有项目时隐藏。
+        QLabel* m_projectNoticeText = nullptr; // 项目提示文字：先到“项目”页新建或打开项目。
         QPushButton* m_recovery = nullptr; // 收尾未完成时的“重试收尾/打开后台任务”入口。
         QLabel* m_status = nullptr; // 采样控制器发布的单行状态摘要。
         ks::ui::InlineProgressStrip* m_startupProgress = nullptr; // 启动阶段进度：第 k/9 步与取消。

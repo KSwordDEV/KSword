@@ -1114,6 +1114,17 @@
     <ClCompile Include="BehaviorAnalysis\WatchSiteSelector.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\ProcessModulePickerDialog.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Etw.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Screens.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportModel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportRowFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportIoc.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportFileFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportCollector.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportJson.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtml.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSections.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportEntry.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportExport.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3260,6 +3271,7 @@
     </ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="BehaviorAnalysis\RuleConditionEditor.h"><Filter>Header Files</Filter></QtMoc>
+    <QtMoc Include="BehaviorAnalysis\BehaviorReportExport.h"><Filter>Header Files</Filter></QtMoc>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\DataWriteWatchPage.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\CaptureExecutionSnapshot.h"><Filter>Header Files</Filter></ClInclude>
@@ -3437,6 +3449,16 @@
     <ClInclude Include="BehaviorAnalysis\DataWriteWatchActions.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\WatchSiteSelector.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineRowVisitorScope.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportModel.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportRowFacts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportIoc.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportFileFacts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportCollector.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportJson.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportHtml.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportHtmlParts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportEntry.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h">
       <Filter>Header Files</Filter>

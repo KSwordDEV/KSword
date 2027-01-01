@@ -2,6 +2,7 @@
 #include "BehaviorAnalysisWorkspace.h"
 #include "BehaviorAnalysisWorkspaceNavigation.h"
 #include "BehaviorAnalysisProjectProblem.h"
+#include "BehaviorReportEntry.h"
 #include "ExecutionGroupPage.h"
 #include "NetworkTrafficPane.h"
 #include "OfflineSegmentOverview.h"
@@ -9,6 +10,7 @@
 #include "SampleCatalogModel.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../MonitorDock/MonitorNavigationSchema.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/StructuredFieldView.h"
 #include "../theme.h"
 
@@ -182,6 +184,7 @@ void BehaviorAnalysisWorkspace::showSampleContextMenu(const QPoint& position)
     addButtonAction(m_sampleArchive, sourceText(QStringLiteral("查看记录")));
     addButtonAction(m_sampleReplay, sourceText(QStringLiteral("用规则分析")));
     addButtonAction(m_sampleMemory, sourceText(QStringLiteral("内存载荷")));
+    addButtonAction(m_sampleReport, sourceText(QStringLiteral("导出报告")));
     menu.addSeparator();
     addButtonAction(m_sampleNotes, sourceText(QStringLiteral("编辑备注")));
     addButtonAction(m_sampleDetailsAction, sourceText(QStringLiteral("采样详情")));
@@ -352,5 +355,34 @@ ks::ui::FieldDocument BehaviorAnalysisWorkspace::sampleDocument() const
     }
     document.nodes.last().initiallyExpanded = false;
     return document;
+}
+
+// 采样操作行的“导出报告”：点击时冻结已核验的采样；导出进行中、项目读取中或采样没读成时灰显并写明原因。
+// 进度显示在采样读取进度行下方的专用进度行里，与采样读取互不打断。
+QPushButton* BehaviorAnalysisWorkspace::createSampleReportAction(QWidget* parent)
+{
+    m_sampleReport = report::CreateReportExportButton(parent, [this]()
+    {
+        if (m_readingProject)
+        {
+            return report::ReportTargetForSample(std::nullopt, QString(), sourceText(QStringLiteral("请等待项目读取完成。")));
+        }
+        // 与“查看记录”同一资格；不可用时沿用它已写好的原因（读取中、读取失败或未选择）。
+        const bool eligible = sampleArchiveEligibility().enabled() && m_verifiedSample.has_value(); // 所选采样已核验。
+        return report::ReportTargetForSample(eligible ? m_verifiedSample : std::nullopt, m_project.title,
+            m_sampleArchive ? m_sampleArchive->toolTip() : QString());
+    }, [this]()
+    {
+        // 按钮创建时采样读取进度行还没建，点击时再取锚点，专用进度行插在它下面。
+        return report::ReportStripAfter(m_catalogPanel, m_sampleProgress)();
+    });
+    m_sampleReport->setObjectName(QStringLiteral("behavior_analysis_sample_report"));
+    return m_sampleReport;
+}
+
+// 采样读取状态变化后由 updateSampleReplayAction 调用。
+void BehaviorAnalysisWorkspace::refreshSampleReportAction()
+{
+    report::RefreshReportExportButton(m_sampleReport);
 }
 }

@@ -14,7 +14,8 @@
 
 namespace ks::behavior_analysis
 {
-    // 导航：行为分析→监控与事件→会话行“添加目标”；参数执行弹窗借用同一个ParameterWorkspace及模式草稿。
+    // 导航：行为分析→监控与事件→运行屏会话行“添加目标”；参数执行弹窗借用同一个ParameterWorkspace及模式草稿。
+    // 离开运行屏时 applyScreen 会排队关闭此弹窗，面板连同草稿归还页面。
     void OfflineSegmentOverview::showAddTarget()
     {
         if (!m_startPanel || !m_apiCapture || !m_apiCapture->targetSubmissionDisabledReason().isEmpty())
@@ -47,8 +48,7 @@ namespace ks::behavior_analysis
             m_startPanelWindow = nullptr;
             m_captureContent->addWidget(m_startPanel); // 在弹窗延迟删除前交回原宿主，保留唯一草稿。
             m_startPanel->setAddingTarget(false);
-            m_captureContent->setCurrentWidget(m_apiCaptureToggle->isChecked()
-                ? static_cast<QWidget*>(m_startPanel) : m_captureContent->widget(0)); // 归位遵循当前导航，不让旧参数页成为删除后的回退正文。
+            applyScreen(); // 归位遵循当前屏：开始表单屏显示面板，运行屏与结果屏显示事件区。
             updateApiSessionActions();
         });
         ks::ui::applyResponsiveWindowGeometry(dialog, this, QSize(920, 680), QSize(460, 360));

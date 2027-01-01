@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "OfflineSegmentOverview.h"
+#include "LiveEtwCapture.h"
 #include "PassiveApiCapturePane.h"
 
 #include "../Framework/DestructiveActionConfirmation.h"
@@ -29,13 +30,13 @@
 // ============================================================
 // OfflineSegmentOverview.SessionBar.cpp
 // 作用：
-// 1) 页内“会话行”：开始监控、添加目标、暂停全部、继续全部、结束监控、恢复实时、关系图、
-//    会话详情、调试工具条——常用动作留在页面里，主动作带文字；
+// 1) 页内“会话行”：返回结果、导出报告、新的监控、添加目标、暂停全部、继续全部、结束监控、恢复实时、
+//    关系图、会话详情、调试工具条——每个按钮只在所属的屏出现（见 OfflineSegmentOverview.Screens.cpp）；
 // 2) 浮动调试工具条改为用户手动打开（会话行按钮或 Ctrl+Shift+D），关掉后可从页内找回；
-// 3) 没有打开采样时的空态面板（没有项目 → 新建/打开项目；有项目 → 开始监控/查看采样）；
+// 3) 事件区的空态面板：运行屏里当前监控还没有事件时显示监控状态；读取失败时给出重新读取入口；
 // 4) 高危会话动作的统一确认，以及“已挂起 N 个进程”状态。
 // 调用方式：构造函数末尾 insertWidget(createSessionBar())、证据页加入 createEmptyState()；
-//          updateLiveControls/updateApiSessionActions 调 updateSessionBar；updateText 调 updateEmptyState。
+//          updateLiveControls/updateApiSessionActions 调 updateSessionBar；updateText 与 applyScreen 调 updateEmptyState。
 // ============================================================
 
 namespace ks::behavior_analysis
@@ -68,10 +69,14 @@ namespace ks::behavior_analysis
         m_suspendedStatus->setObjectName(QStringLiteral("aa_overview_suspended_status"));
         m_suspendedStatus->setTextFormat(Qt::PlainText);
         m_suspendedStatus->hide();
+        createScreenActions(m_sessionBar); // 三屏专用的“返回结果”“导出报告”。
 
-        // 按“开始 → 添加 → 暂停/继续 → 结束 → 查看”的顺序排列；addWidget 会把按钮移到会话行。
-        const QList<QPushButton*> buttons{m_apiCaptureToggle, m_addTarget, m_pauseCapture, m_continueCapture,
-            m_endCapture, m_followLive, m_fullscreenGraph, m_sessionDetails, m_debugToolbarToggle}; // 会话行按钮顺序。
+        // 按“返回/导出/新的监控 → 添加 → 暂停/继续 → 结束 → 查看”的顺序排列；addWidget 会把按钮移到会话行。
+        // 先全部加入再统一度量，之后由 applyScreen 按当前屏只保留要显示的按钮。
+        const QList<QPushButton*> buttons{m_returnToResults, m_exportReport, m_apiCaptureToggle, m_addTarget,
+            m_pauseCapture, m_continueCapture, m_endCapture, m_followLive, m_fullscreenGraph, m_sessionDetails,
+            m_debugToolbarToggle}; // 会话行按钮顺序。
+        m_sessionRowManaged.clear();
         for (auto* button : buttons)
         {
             if (!button)
@@ -80,8 +85,9 @@ namespace ks::behavior_analysis
             }
             button->setIconSize(KswordTheme::StandardIconSize());
             row->addWidget(button);
+            m_sessionRowManaged.append(button);
         }
-        row->addWidget(m_suspendedStatus);
+        row->addWidget(m_suspendedStatus); // 挂起状态始终留在行尾，显隐由 updateSessionBar 决定。
         ks::ui::NormalizeToolbarLayout(row);
 
         // 会话详情与调试工具条开关。
@@ -121,9 +127,10 @@ namespace ks::behavior_analysis
         m_debugToolbarToggle->setText(sourceText(QStringLiteral("调试工具条")));
         m_debugToolbarToggle->setAccessibleName(m_debugToolbarToggle->text());
 
-        // “暂停全部”之后显示挂起数量与恢复入口（“继续全部”就在同一行）。
+        // “暂停全部”之后显示挂起数量与恢复入口（“继续全部”就在同一行）；只在运行屏显示。
         const auto state = m_apiCapture->toolbarState(); // 原控制器的暂停/继续资格。
-        const bool paused = state.canContinue && apiSessionMatchesSelection(); // 存在可恢复的暂停。
+        const bool paused = state.canContinue && apiSessionMatchesSelection() &&
+            m_screen == OverviewScreen::Monitoring; // 存在可恢复的暂停。
         if (paused)
         {
             int suspended = 0; // 当前采样中已挂起的目标进程数。
@@ -209,20 +216,69 @@ namespace ks::behavior_analysis
         return m_emptyState;
     }
 
-    // 按项目与采样状态切换空态面板：没有打开采样且不在读取时显示空态，否则显示事件区。
+    // 切换事件区的空态面板：运行屏里当前监控还没有事件时显示监控状态；
+    // 没有结果且不在读取时显示空态（读取失败给重新读取）；其余显示事件区。
     void OfflineSegmentOverview::updateEmptyState()
     {
         if (!m_emptyState || !m_evidenceBody)
         {
             return;
         }
-        const bool empty = !m_snapshot && !m_reading; // 没有任何结果可显示。
+        const bool pending = captureViewPending(); // 运行屏：本次监控的事件还没到，不显示开始前的旧结果。
+        const bool empty = pending || (!m_snapshot && !m_reading); // 没有可显示的结果。
         m_emptyState->setVisible(empty);
         m_evidenceBody->setVisible(!empty);
         if (!empty)
         {
             return;
         }
+        if (pending)
+        {
+            // 标题写监控所处阶段，正文写当前监控状态与下一步；会话控制都在上方会话行。
+            bool starting = false; // 还在启动（准备目标、注入、等组件就绪）。
+            bool stopping = false; // 正在结束或等待重试收尾。
+            if (apiSessionActive())
+            {
+                const auto& receipt = m_apiCapture->currentReceipt(); // 本轮请求的启动与收尾回执。
+                stopping = receipt.cleanupInProgress || (!m_apiCapture->busy() && receipt.captureRecoveryPending);
+                starting = !stopping && (!m_apiCapture->busy() || (!receipt.agentReady && receipt.recordedRows == 0));
+            }
+            else
+            {
+                stopping = m_liveStopping || m_liveRecovery;
+                starting = !stopping && m_liveBusy && !(m_live && m_live->running());
+            }
+            QString hint; // 状态下方的下一步说明。
+            if (stopping)
+            {
+                m_emptyTitle->setText(sourceText(QStringLiteral("正在结束监控")));
+            }
+            else if (starting)
+            {
+                m_emptyTitle->setText(sourceText(QStringLiteral("正在启动监控…")));
+                hint = sourceText(QStringLiteral("启动完成后这里显示实时事件；点“结束监控”可以取消。"));
+            }
+            else
+            {
+                m_emptyTitle->setText(sourceText(QStringLiteral("正在等待第一批记录")));
+                hint = sourceText(QStringLiteral("记录到的事件会显示在这里。"));
+            }
+            QStringList lines; // 非空的状态与说明，各占一行。
+            const auto status = captureSessionStatus(); // 当前监控的一行状态。
+            if (!status.isEmpty())
+            {
+                lines << status;
+            }
+            if (!hint.isEmpty())
+            {
+                lines << hint;
+            }
+            m_emptyText->setText(lines.join(u'\n'));
+            m_emptyPrimary->hide();
+            m_emptySecondary->hide();
+            return;
+        }
+        m_emptyPrimary->show();
         const bool hasProject = !m_projectManifest.isEmpty(); // 是否已打开项目。
         if (!m_lastPath.isEmpty())
         {
@@ -234,6 +290,7 @@ namespace ks::behavior_analysis
             m_emptySecondary->setText(sourceText(QStringLiteral("查看采样")));
             m_emptySecondary->setVisible(hasProject && bool(requestShowSamples));
         }
+        // 以下两支只在开始表单被“添加目标”弹窗借走的短暂时刻可见；平时没有结果时显示的是开始表单屏。
         else if (hasProject)
         {
             m_emptyTitle->setText(sourceText(QStringLiteral("还没有打开采样")));
