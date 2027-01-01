@@ -124,6 +124,8 @@ namespace ks::behavior_analysis
             if (end.api)
             {
                 lines << sourceText(QStringLiteral("点“重试收尾”再试一次；完整说明见“会话详情”。"));
+                // 目标进程退出且管道断开即可结束 API 采集的收尾；组件不再响应时这是唯一的恢复办法。
+                lines << sourceText(QStringLiteral("多次重试仍没有变化时，可以先结束目标进程，再点“重试收尾”。"));
             }
         }
         if (feedback)
