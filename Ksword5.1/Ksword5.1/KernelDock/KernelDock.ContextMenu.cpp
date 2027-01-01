@@ -11,6 +11,7 @@
 // ============================================================
 
 #include "KernelDockAtomWorker.h"
+#include "KernelHvmTab.h"
 #include "KernelDockObjectNamespaceWorker.h"
 #include "../UI/StructuredFieldView.h"
 #include "../theme.h"
@@ -61,6 +62,9 @@ namespace
             QApplication::clipboard()->setText(contentText);
         }
     }
+
+    // 虚拟化功能窗口的创建已移到 KernelHvmTab::showFeatureDialog：
+    // 「虚拟化」页的硬件虚拟化证据页也要打开同样的 Nested VMX / eVMCS 窗口。
 
     // treeItemAsTsv：
     // - 作用：把树节点当前行序列化为 TSV。
@@ -185,8 +189,23 @@ void KernelDock::showObjectNamespaceContextMenu(const QPoint& localPosition)
     QAction* resolveSymbolicLinkAction = operationMenu->addAction(kernelText("kernel.context.object.resolve_symbolic_target", QStringLiteral("解析符号链接目标")));
     QAction* mapDosPathAction = operationMenu->addAction(kernelText("kernel.context.object.map_dos_path", QStringLiteral("尝试映射为 DOS 路径")));
 
-    // 虚拟化功能（EPT / Nested VMX / eVMCS）与对象命名空间无关，
-    // 统一从「虚拟化」Dock 的硬件虚拟化证据页打开，本菜单不放这些入口。
+    contextMenu.addSeparator();
+    QMenu* moreActionsMenu = contextMenu.addMenu(
+        kernelText(
+            "kernel.context.more_actions",
+            QStringLiteral("更多操作")));
+    QMenu* virtualizationMenu = moreActionsMenu->addMenu(
+        kernelText(
+            "kernel.context.virtualization",
+            QStringLiteral("虚拟化")));
+    QAction* eptAction = virtualizationMenu->addAction(
+        QStringLiteral("EPT"));
+    // "(partial)" 拿掉：vmcs02 合并、退出反射与影子 EPT 都已实现并验证过，
+    // 留着这个后缀会让人以为点进去的是个探测桩。eVMCS 那一项保留，它确实还是。
+    QAction* nestedVmxAction = virtualizationMenu->addAction(
+        QStringLiteral("Nested VMX"));
+    QAction* evmcsAction = virtualizationMenu->addAction(
+        QStringLiteral("Hyper-V eVMCS (partial)"));
 
     filterByRootAction->setEnabled(hasEntry);
     filterByDirectoryAction->setEnabled(hasEntry);
@@ -209,6 +228,28 @@ void KernelDock::showObjectNamespaceContextMenu(const QPoint& localPosition)
     if (selectedAction == refreshAction)
     {
         refreshObjectNamespaceAsync();
+        return;
+    }
+
+    if (selectedAction == eptAction)
+    {
+        KernelHvmTab::showFeatureDialog(
+            this,
+            KernelHvmTab::FeatureArea::Ept);
+        return;
+    }
+    if (selectedAction == nestedVmxAction)
+    {
+        KernelHvmTab::showFeatureDialog(
+            this,
+            KernelHvmTab::FeatureArea::NestedVmx);
+        return;
+    }
+    if (selectedAction == evmcsAction)
+    {
+        KernelHvmTab::showFeatureDialog(
+            this,
+            KernelHvmTab::FeatureArea::Evmcs);
         return;
     }
 

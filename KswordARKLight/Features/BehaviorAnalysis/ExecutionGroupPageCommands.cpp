@@ -262,7 +262,7 @@ void Command(Page& page, int id)
         return;
     }
     if (id == kAppendMembers) {
-        // 追加当前表单的进程到正在运行的执行组；确认后按值提交。
+        // 追加当前表单的进程到正在运行的执行组；按值提交。
         execution_native::ExecutionGroupSite site;
         if (page.retiring || page.shown.busy || page.shown.closing ||
             !execution_native::OwnedExecutionGroup::CanAppendMembers(page.shown.result) ||
@@ -274,7 +274,7 @@ void Command(Page& page, int id)
             request.sites.push_back(std::move(site));
             request.authorized = true;
             request.collectionId = page.shown.result.collectionId;
-            if (ConfirmCommand(page, id, request) && !page.session.Submit(std::move(request))) {
+            if (!page.session.Submit(std::move(request))) {
                 page.error = L"后台未受理追加请求，请刷新后重试";
             }
         }
@@ -296,7 +296,7 @@ void Command(Page& page, int id)
     } else if (id == kLoadDraft) {
         LoadDraft(page);
     } else if (id == kClose) {
-        if (ConfirmCommand(page, id, {})) page.session.Close();
+        page.session.Close();
     } else if (id == kCopy) {
         if (!Ui::CopyTextToClipboard(page.hwnd, page.document, L"执行组技术信息")) page.error = L"复制失败，剪贴板可能被占用，请重试";
     } else if (id == kExportText) {
@@ -402,9 +402,6 @@ void Command(Page& page, int id)
         } else {
             FreezeMembers(page, id, request, submit);
         }
-
-        // 高影响动作在提交前确认；取消时什么都不做。
-        if (submit && !ConfirmCommand(page, id, request)) submit = false;
         if (submit && !page.session.Submit(std::move(request))) page.error = L"后台正在处理上一个操作或正在收尾，草稿与结果已保留，请稍候重试";
     }
     Refresh(page);

@@ -83,26 +83,16 @@ namespace ks::behavior_analysis
             KswordTheme::ApplyStandardIconButtonMetrics(button);
             actions->addWidget(button);
         }
-        // 暂停全部：确认目标后挂起当前监控的全部目标进程，可用“继续全部”恢复。
+        // 暂停全部：挂起当前监控的全部目标进程，可用“继续全部”恢复。
         connect(m_pauseCapture, &QPushButton::clicked, this, [this]()
         {
-            if (!apiSessionMatchesSelection())
-            {
-                return;
-            }
-            if (!confirmSessionAction(sourceText(QStringLiteral("暂停全部")),
-                sourceText(QStringLiteral("暂停当前监控中的全部目标进程？")),
-                sourceText(QStringLiteral("这些进程会停止响应，直到点“继续全部”。"))))
-            {
-                return;
-            }
-            if (apiSessionMatchesSelection()) // 确认框期间会话可能已变化，执行前再核对一次。
+            if (apiSessionMatchesSelection())
             {
                 m_apiCapture->requestTransferPause(true);
             }
         });
         connect(m_addTarget, &QPushButton::clicked, this, &OfflineSegmentOverview::showAddTarget);
-        // 继续全部：只归还“暂停全部”造成的挂起，不需要确认。
+        // 继续全部：只归还“暂停全部”造成的挂起。
         connect(m_continueCapture, &QPushButton::clicked, this, [this]()
         {
             if (apiSessionMatchesSelection())
@@ -110,41 +100,23 @@ namespace ks::behavior_analysis
                 m_apiCapture->requestTransferPause(false);
             }
         });
-        // 结束监控：确认后停止监控并保存；启动阶段也可用它取消。“仅 ETW”监控走原 ETW 会话的停止入口。
-        // 收尾待重试时按钮显示“重试收尾”，点击直接重试，不再弹“结束当前监控？”确认（监控已经停止）。
+        // 结束监控：停止监控并保存；启动阶段也可用它取消。“仅 ETW”监控走原 ETW 会话的停止入口。
+        // 收尾待重试时按钮显示“重试收尾”，点击直接重试。
         // 不能执行时把原因写进会话行下方的说明区，不让点击静默无效。
         connect(m_endCapture, &QPushButton::clicked, this, [this]()
         {
             if ((m_liveBusy || m_liveRecovery) && !m_apiCapture->busy())
             {
-                // “仅 ETW”没有注入、也不会挂起进程，结束只是停止记录并保存，不需要确认；不能执行时 stopLive 写原因。
+                // “仅 ETW”没有注入、也不会挂起进程，结束只是停止记录并保存；不能执行时 stopLive 写原因。
                 stopLive();
                 return;
             }
-            const bool retryCleanup = m_apiCapture->endPhase() == CaptureEndPhase::CleanupPending; // 收尾待重试。
-            const bool canStop = m_apiCapture->toolbarState().canStop; // 不可执行时跳过确认，直接写原因。
-            if (!retryCleanup && canStop && !confirmSessionAction(sourceText(QStringLiteral("结束监控")),
-                sourceText(QStringLiteral("结束当前监控？")),
-                sourceText(QStringLiteral("监控停止并保存已记录的内容，被监控暂停的进程会恢复运行。这次采样结束后不能继续，需要重新开始监控。"))))
-            {
-                return;
-            }
-            // 停止原worker请求及清退，登记sample前也可取消；确认框期间状态可能已变化，返回值写出不能执行的原因。
+            // 停止原worker请求及清退，登记sample前也可取消；返回值写出不能执行的原因。
             showCaptureEndFeedback(m_apiCapture->stopCapture());
         });
-        // 断开网络：确认后阻止目标进程建立新连接，可用“恢复网络”撤销。
+        // 断开网络：阻止目标进程建立新连接，可用“恢复网络”撤销。
         connect(m_disconnectTargets, &QPushButton::clicked, this, [this]()
         {
-            if (!apiSessionMatchesSelection())
-            {
-                return;
-            }
-            if (!confirmSessionAction(sourceText(QStringLiteral("断开网络")),
-                sourceText(QStringLiteral("断开当前监控中全部目标进程的网络？")),
-                sourceText(QStringLiteral("这些进程的新网络连接会被阻止，已有连接可能中断；点“恢复网络”撤销。"))))
-            {
-                return;
-            }
             if (apiSessionMatchesSelection())
             {
                 m_apiCapture->requestNetworkIsolation(true);

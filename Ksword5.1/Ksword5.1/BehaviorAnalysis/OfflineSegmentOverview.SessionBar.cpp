@@ -3,7 +3,6 @@
 #include "LiveEtwCapture.h"
 #include "PassiveApiCapturePane.h"
 
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
@@ -34,7 +33,7 @@
 //    关系图、会话详情、调试工具条——每个按钮只在所属的屏出现（见 OfflineSegmentOverview.Screens.cpp）；
 // 2) 浮动调试工具条改为用户手动打开（会话行按钮或 Ctrl+Shift+D），关掉后可从页内找回；
 // 3) 事件区的空态面板：运行屏里当前监控还没有事件时显示监控状态；读取失败时给出重新读取入口；
-// 4) 高危会话动作的统一确认，以及“已挂起 N 个进程”状态。
+// 4) “已挂起 N 个进程”状态。
 // 调用方式：构造函数末尾 insertWidget(createSessionBar())、证据页加入 createEmptyState()；
 //          updateLiveControls/updateApiSessionActions 调 updateSessionBar；updateText 与 applyScreen 调 updateEmptyState。
 // ============================================================
@@ -429,30 +428,5 @@ namespace ks::behavior_analysis
             }
         }
         return labels;
-    }
-
-    // 高危会话动作的统一确认：写明作用于哪些进程、会发生什么、怎么恢复；默认按钮落在“取消”。
-    bool OfflineSegmentOverview::confirmSessionAction(const QString& action, const QString& headline, const QString& risk)
-    {
-        const auto members = captureMemberLabels(); // 作用对象清单。
-        constexpr qsizetype kShown = 8; // 确认框正文最多列出的进程数，其余放进详细信息。
-        QStringList lines = members.mid(0, kShown);
-        if (members.size() > kShown)
-        {
-            lines << sourceText(QStringLiteral("…共 %1 个进程")).arg(members.size());
-        }
-        ks::ui::DestructiveConfirmRequest request; // 共享确认框的全部文字。
-        request.windowTitle = action;
-        request.headline = headline;
-        request.actionTitle = action;
-        request.targetDescription = members.isEmpty()
-            ? sourceText(QStringLiteral("作用于当前监控中的全部目标进程。"))
-            : sourceText(QStringLiteral("作用于：\n%1")).arg(lines.join(u'\n'));
-        request.riskDescription = risk;
-        if (members.size() > kShown)
-        {
-            request.detailedText = members.join(u'\n');
-        }
-        return ks::ui::confirmDestructiveAction(this, request);
     }
 }

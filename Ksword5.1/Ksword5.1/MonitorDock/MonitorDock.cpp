@@ -18,7 +18,6 @@
 #include "MonitorDockFilterPanelLease.h"
 #include <QUuid>
 #include "../Framework/BackgroundTaskRegistry.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/CompleteExport.h"
 #include "MonitorNavigationSchema.h"
 #include "../BehaviorAnalysis/BehaviorAnalysisWorkspace.h"
@@ -6607,16 +6606,12 @@ QWidget* MonitorDock::createEtwSimpleFilterPanel(const EtwFilterStage stage, QWi
     QVBoxLayout* rootLayout = new QVBoxLayout(sectionGroup);
     rootLayout->setSpacing(6);
     ks::ui::StyleParameterSection(sectionGroup);
-    // semanticHintLabel：分区说明；前置筛选会永久丢弃未命中事件，用危险语气显示。
-    QLabel* semanticHintLabel = ks::ui::SetParameterSectionDescription(
+    // 分区说明：写明前置筛选与后置筛选各自对事件的影响，使用普通次级文字。
+    ks::ui::SetParameterSectionDescription(
         sectionGroup,
         stage == EtwFilterStage::Pre
             ? QStringLiteral("前置筛选会主动排除未命中事件；这些事件不会进入全量归档或表格。")
             : QStringLiteral("后置筛选只改变显示结果；完整事件仍保留在磁盘归档中。"));
-    if (stage == EtwFilterStage::Pre && semanticHintLabel != nullptr)
-    {
-        ks::ui::SetParameterSecondaryTextTone(semanticHintLabel, ks::ui::ParameterTextTone::Danger);
-    }
 
     // headerLayout：启用开关与清空按钮，作用于本分区全部条件。
     QHBoxLayout* headerLayout = new QHBoxLayout();
@@ -11560,28 +11555,6 @@ void MonitorDock::stopSelectedEtwSessions()
     {
         return;
     }
-
-    // 结束 ETW 会话会让依赖它的系统组件（事件日志、安全软件、诊断等）停止接收事件，执行前确认。
-    QStringList previewNameList = sessionNameList.mid(0, 10);
-    QString targetDescription = previewNameList.join(QStringLiteral("、"));
-    if (sessionNameList.size() > previewNameList.size())
-    {
-        targetDescription = ks::i18n::sourceText(QStringLiteral("%1 等共 %2 个会话"))
-            .arg(targetDescription)
-            .arg(sessionNameList.size());
-    }
-    if (!ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("etw-session-stop"),
-            ks::i18n::sourceText(QStringLiteral("结束 ETW 会话")),
-            targetDescription,
-            ks::i18n::sourceText(QStringLiteral(
-                "会话结束后，依赖它的程序或系统组件（如事件日志、安全软件、诊断服务）将停止接收这些事件，"
-                "直到对应程序或服务重新创建会话。部分系统会话要重启相关服务或重启电脑才会恢复。"))))
-    {
-        return;
-    }
-
     // 会话名称在活动会话中唯一；按名称从本轮枚举快照补齐 ControlTrace 的 GUID。
     QHash<QString, GUID> sessionGuidByName;
     for (const EtwSessionEntry& entry : m_etwSessions)

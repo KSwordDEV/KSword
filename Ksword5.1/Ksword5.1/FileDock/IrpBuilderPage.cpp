@@ -117,7 +117,7 @@ namespace ks::file
         m_workspace->useWideParameterLayout(58);
         pageLayout->addWidget(m_workspace);
 
-        // 2) 七个分区按阅读顺序加入；宽屏时左列放任务/目标/请求类型/打开方式，右列放随请求变化的参数。
+        // 2) 六个分区按阅读顺序加入；宽屏时左列放任务/目标/请求类型/打开方式，右列放随请求变化的参数。
         QVBoxLayout* parameters = m_workspace->parameters();
         QWidget* taskSection = buildTaskSection();
         QWidget* targetSection = buildTargetSection();
@@ -125,15 +125,14 @@ namespace ks::file
         QWidget* openSection = buildOpenSection();
         QWidget* parameterSection = buildParameterSection();
         QWidget* inputSection = buildInputSection();
-        QWidget* advancedSection = buildAdvancedSection();
         for (QWidget* section : { taskSection, targetSection, requestSection, openSection,
-                 parameterSection, inputSection, advancedSection })
+                 parameterSection, inputSection })
         {
             parameters->addWidget(section);
         }
         ks::ui::ArrangeParameterColumns(parameters,
             { taskSection, targetSection, requestSection, openSection },
-            { parameterSection, inputSection, advancedSection }, 300);
+            { parameterSection, inputSection }, 300);
         ks::ui::ParameterForm::alignLabelColumns(m_primaryForms);
         ks::ui::ParameterForm::alignLabelColumns(m_secondaryForms);
 
@@ -146,7 +145,6 @@ namespace ks::file
         connectSignals();
         m_constructed = true;
         handleMajorChanged(currentMajor());
-        refreshAdvancedSummary();
     }
 
     IrpBuilderPage::~IrpBuilderPage()
@@ -165,7 +163,6 @@ namespace ks::file
         if (event->type() == QEvent::LanguageChange && m_constructed)
         {
             refreshOpenSummary();
-            refreshAdvancedSummary();
             refreshControlCodeDecode();
             refreshInputByteCount();
         }
@@ -216,7 +213,7 @@ namespace ks::file
 
     QWidget* IrpBuilderPage::buildTargetSection()
     {
-        // 目标：路径（文件或目录均可选择）与目标栈层。
+        // 目标：路径（文件或目录均可选择）、目标栈层与等待超时。
         ks::ui::ParameterForm* form = nullptr;
         m_targetGroup = createSection(QStringLiteral("目标"),
             QStringLiteral("要打开的文件或目录，以及请求送到哪一层"), form);
@@ -245,6 +242,16 @@ namespace ks::file
         m_layerCombo->setValue(static_cast<qint64>(KSWORD_ARK_FILE_IRP_LAYER_BASE_FS));
         m_layerCombo->setToolTip(QStringLiteral("选择 IRP 送达设备栈的哪一层"));
         form->addField(QStringLiteral("目标栈层"), m_layerCombo);
+
+        // 3) 等待超时：1..60000 毫秒，默认 10000（等于驱动默认值），与原页面一样常显在目标分区末尾。
+        m_timeoutSpin = new QSpinBox(form);
+        m_timeoutSpin->setRange(1, irp::kMaxTimeoutMs);
+        m_timeoutSpin->setSingleStep(1000);
+        m_timeoutSpin->setSuffix(QStringLiteral(" ms"));
+        m_timeoutSpin->setValue(irp::kDefaultTimeoutMs);
+        m_timeoutSpin->setToolTip(QStringLiteral("等待完成的毫秒数，上限 60000；超时后 R0 会取消 IRP 并等待其排空。"));
+        form->addField(QStringLiteral("等待超时"), m_timeoutSpin,
+            QStringLiteral("超过这个时间驱动会取消请求"));
 
         m_primaryForms.append(form);
         return m_targetGroup;
@@ -389,12 +396,18 @@ namespace ks::file
         securityRow->setToolTip(QStringLiteral("SecurityInformation"));
         registerApplicableRow(irp::IrpField::SecurityInformation, securityRow);
 
-        // 6) 偏移与加锁长度：默认十进制，0x 前缀按十六进制。
+        // 6) 偏移、锁键值与加锁长度：默认十进制，0x 前缀按十六进制；顺序与原参数区一致。
         m_byteOffsetEdit = createNumberEdit(form, 10, ~quint64(0), QStringLiteral("字节"));
         ks::ui::ParameterFieldRow* offsetRow = form->addField(QStringLiteral("起始偏移"), m_byteOffsetEdit,
             QStringLiteral("从第几个字节开始，十进制，0x 开头按十六进制；读写需按扇区对齐"));
         offsetRow->setToolTip(QStringLiteral("ByteOffset"));
         registerApplicableRow(irp::IrpField::ByteOffset, offsetRow);
+        // 锁键值：读写与加锁请求使用，通常为 0；只在这些请求下显示。
+        m_lockKeyEdit = createNumberEdit(form, 10, 0xFFFFFFFFull);
+        m_lockKeyEdit->setToolTip(QStringLiteral("READ/WRITE 的 Key，或 LOCK_CONTROL 的锁 Key。"));
+        registerApplicableRow(irp::IrpField::LockKey,
+            form->addField(QStringLiteral("锁键值"), m_lockKeyEdit,
+                QStringLiteral("字节范围锁的键值，十进制，0x 开头按十六进制，通常填 0")));
         m_lockLengthEdit = createNumberEdit(form, 10, ~quint64(0), QStringLiteral("字节"));
         ks::ui::ParameterFieldRow* lockLengthRow = form->addField(QStringLiteral("加锁长度"), m_lockLengthEdit,
             QStringLiteral("加锁或解锁的字节数，十进制，0x 开头按十六进制"));
@@ -454,34 +467,6 @@ namespace ks::file
 
         m_secondaryForms.append(form);
         return m_inputGroup;
-    }
-
-    QWidget* IrpBuilderPage::buildAdvancedSection()
-    {
-        // 高级：等待超时与锁键值，默认折叠，收起时显示超时摘要。
-        ks::ui::ParameterForm* form = nullptr;
-        m_advancedGroup = createSection(QStringLiteral("高级"),
-            QStringLiteral("一般无需修改"), form);
-
-        // 1) 等待超时：1..60000 毫秒，默认 10000（等于驱动默认值）。
-        m_timeoutSpin = new QSpinBox(form);
-        m_timeoutSpin->setRange(1, irp::kMaxTimeoutMs);
-        m_timeoutSpin->setSingleStep(1000);
-        m_timeoutSpin->setSuffix(QStringLiteral(" ms"));
-        m_timeoutSpin->setValue(irp::kDefaultTimeoutMs);
-        m_timeoutSpin->setToolTip(QStringLiteral("等待完成的毫秒数，上限 60000；超时后 R0 会取消 IRP 并等待其排空。"));
-        form->addField(QStringLiteral("等待超时"), m_timeoutSpin,
-            QStringLiteral("超过这个时间驱动会取消请求"));
-
-        // 2) 锁键值：读写与加锁请求使用，通常为 0。
-        m_lockKeyEdit = createNumberEdit(form, 10, 0xFFFFFFFFull);
-        m_lockKeyEdit->setToolTip(QStringLiteral("READ/WRITE 的 Key，或 LOCK_CONTROL 的锁 Key。"));
-        registerApplicableRow(irp::IrpField::LockKey,
-            form->addField(QStringLiteral("锁键值"), m_lockKeyEdit,
-                QStringLiteral("字节范围锁的键值，十进制，0x 开头按十六进制，通常填 0")));
-
-        m_secondaryForms.append(form);
-        return ks::ui::FoldParameterSection(m_advancedGroup, false);
     }
 
     void IrpBuilderPage::buildActions()
@@ -637,10 +622,6 @@ namespace ks::file
         connect(m_controlCodeEdit, &QLineEdit::textChanged, this, [this](const QString&)
         {
             refreshControlCodeDecode();
-        });
-        connect(m_timeoutSpin, &QSpinBox::valueChanged, this, [this](int)
-        {
-            refreshAdvancedSummary();
         });
         connect(m_inputHexEdit, &QPlainTextEdit::textChanged, this, [this]()
         {

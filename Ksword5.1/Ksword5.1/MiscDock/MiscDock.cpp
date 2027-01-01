@@ -1,5 +1,4 @@
 ﻿#include "MiscDock.h"
-#include "../UI/FeatureRiskTabMarker.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -46,10 +45,8 @@
 #include <QWidget>
 
 namespace {
-// kMiscDockKey：杂项 Dock 在功能目录里的 Dock 键；页签的高危/实验标识按“Dock 键 + 页 id”查目录标签。
-constexpr char kMiscDockKey[] = "misc";
 const ks::ui::PageNavigationTabDefinition kMiscNavigation[] = {
-    {"misc.boot", "", "", "引导", false},
+    {"misc.boot", "", "", "引导", true},
     {"misc.sound", "", "", "声音来源", false},
     {"misc.time", "", "", "系统变速", false},
     {"misc.location", "", "misc.virtual_location.tab", "虚拟定位", false},
@@ -65,7 +62,7 @@ const ks::ui::PageNavigationTabDefinition kMiscNavigation[] = {
     {"misc.injection", "", "misc.window_injection.tab", "DWM / Win32k 注入", false},
     {"misc.hvci", "", "misc.hvci_bypass.tab", "HVCI 绕过", false},
     {"misc.rxpf", "", "misc.rxpf.tab", "RXPF 模拟", false},
-    {"misc.scanner", "", "misc.scanner.tab", "扫描器", true},
+    {"misc.scanner", "", "misc.scanner.tab", "扫描器", false},
     {"misc.minidump", "", "misc.minidump.tab", "转储分析", false},
     {"misc.plugin", "", "misc.plugin.tab", "插件", false},
     {"misc.theme", "", "misc.theme_check.tab", "主题检查", false},
@@ -303,14 +300,6 @@ void MiscDock::initializeUi(const bool initializeCurrentPage)
                  m_lastNonHotkeyTabIndex = tabIndex;
             ensureTabInitialized(tabIndex);
         });
-
-    // 默认选中“扫描器”：未选文件时不做任何操作。“引导”等高危页保持原顺序与位置，由用户主动打开。
-    if (m_scannerTabIndex >= 0)
-    {
-        const QSignalBlocker blocker(m_mainTabWidget);
-        m_mainTabWidget->setCurrentIndex(m_scannerTabIndex);
-        m_lastNonHotkeyTabIndex = m_scannerTabIndex;
-    }
 
     // 首屏页必须同步初始化：
     // - ADS 可能直接把“杂项”恢复为当前 Dock，此时不会再触发一次 currentChanged；
@@ -1204,13 +1193,7 @@ void MiscDock::initializePluginPage()
 int MiscDock::addNavigationTab(const int index, QWidget* host, const QIcon& icon)
 {
     const int tabIndex = m_mainTabWidget->count();
-    // pageId：本页签在页面目录与功能目录里共用的稳定 id。
-    const char* const pageId = kMiscNavigation[index].id;
-    // 功能目录标为高危/实验的页签换成统一标识图标；目录没标的保持原图标，顺序、标题与索引都不变。
-    const QIcon tabIcon = ks::ui::FeatureRiskTabIcon(kMiscDockKey, pageId, icon);
-    m_navigationTabs.add(kMiscNavigation[index], m_mainTabWidget, host, tabIcon);
-    // 同一批页签加悬停说明，写清后果（例如可能导致蓝屏）；目录没标的页签不加。
-    ks::ui::ApplyFeatureRiskTabToolTip(m_mainTabWidget, host, kMiscDockKey, pageId);
+    m_navigationTabs.add(kMiscNavigation[index], m_mainTabWidget, host, icon);
     if (index == 1 || index == 2 || index == 3 || index == 10 || index == 12 || index == 17 || index == 19)
         host->setProperty("ksword_search_body_page_id", QString::fromLatin1(kMiscNavigation[index].id));
     return tabIndex;

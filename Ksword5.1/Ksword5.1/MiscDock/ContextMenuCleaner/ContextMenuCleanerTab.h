@@ -185,13 +185,14 @@ namespace ks::misc
         void deleteSelectedEntries(MenuArea area);
 
         // runDeleteTransaction（实现在 ContextMenuCleanerTab.Delete.cpp）：
-        // - 调用：deleteSelectedEntries 确认后以 skipFileBackup=false 调用一次；备份文件导出失败、
-        //   用户在询问框里选择“不备份仍然删除”后，再以 skipFileBackup=true 调用一次；调用前须已 beginShellAction；
+        // - 调用：deleteSelectedEntries 确认后以 skipFileBackup=false 调用一次；备份文件导出失败时，
+        //   收尾回调再以 skipFileBackup=true 调用一次，照常删除；调用前须已 beginShellAction；
         // - 输入 area：目标分区；targets：确认前冻结的删除目标；backupScopes：目标对应的备份范围；
         //   skipFileBackup：true 时跳过整份备份文件，URL 绑定页的“恢复上次删除”备份照常建立且失败仍不删除；
+        //   fileBackupError：第一次导出备份文件时的失败文本，完成提示据此写明备份没有成功的原因；第一次提交传空串；
         // - 返回：无，结果由事务收尾回调弹窗反馈。
         void runDeleteTransaction(MenuArea area, const QVector<ContextMenuEntry>& targets,
-            const QVector<shell_transaction::Key>& backupScopes, bool skipFileBackup);
+            const QVector<shell_transaction::Key>& backupScopes, bool skipFileBackup, const QString& fileBackupError);
 
         // isUrlBindingDeletionAllowed：
         // - 输入 entry：准备删除的 URL 绑定快照；
@@ -287,7 +288,7 @@ namespace ks::misc
         // 异常退出，就可能留下"临时禁用"的覆盖项，用户会看到菜单残缺。
         // 所以：① 开始测量前自动整份导出；② 恢复备份前也先把当前状态整份导出（加时间戳），
         // 因为"恢复备份"本身也是遗弃当前状态；③ 七类删除前都自动整份导出（文件名带 -before-delete），
-        // 并把本次删除目标作为额外范围写进同一份备份；导出失败时先说明原因，用户确认后才不备份删除。
+        // 并把本次删除目标作为额外范围写进同一份备份；导出失败时照常删除，完成提示里写明备份没有成功。
 
         // contextMenuBackupDirectory：
         // - 输入：无；

@@ -8,7 +8,6 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/TablePresentation.h"
-#include "../UI/ThemeAccentIcon.h"     // 整机动作入口图标：按共享 Danger 语义色绘制。
 #include "ThreadAffinityMenu.h"
 #include "ThreadStackWindow.h"
 #include "KernelDumpStackWindow.h"
@@ -17,7 +16,6 @@
 #include "../Internationalization/LanguageManager.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../theme.h"
 
@@ -2067,7 +2065,11 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
         ks::i18n::contextText(
             QStringLiteral("process.thread.menu.driver_terminate.special_apc"),
             QStringLiteral("KeInsertQueueApc → Special Kernel APC → Normal Kernel APC → PsTerminateSystemThread（实验性）")));
-    // 整机重启不属于“结束线程”，从这个子菜单移出，改放到菜单最下方单独一组（见“整机动作”段）。
+    terminateDriverThreadMenu->addSeparator();
+    QAction* firmwareRebootAction = terminateDriverThreadMenu->addAction(
+        ks::i18n::contextText(
+            QStringLiteral("process.thread.menu.hal_return_to_firmware"),
+            QStringLiteral("HalReturnToFirmware(HalRebootRoutine)（实验性/整机动作）")));
     QAction* terminateAction = contextMenu.addAction(
         blueTintedIcon(":/Icon/process_terminate.svg"),
         "结束线程");
@@ -2214,22 +2216,6 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
         ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
     // 没有起始地址的行置灰，避免点了没反应。
     disassembleStartAction->setEnabled(disassembleStartAddress != 0ULL);
-
-    // ======== 整机动作（单独一组，排在最下方）========
-    // 原先挂在“结束驱动线程”子菜单末尾，点下去却是整台电脑重启；这里移出来单独分组：
-    // - 标题直接写后果“整机：立即重启”，入口图标使用共享 Danger 语义色（ErrorColor）；
-    // - 显示条件与原子菜单一致：只有 System 进程里可识别的驱动线程才出现；
-    // - 点击后仍走 executeExperimentalFirmwareRebootAction，两次确认框保持不变。
-    QAction* const firmwareRebootSeparator = contextMenu.addSeparator(); // firmwareRebootSeparator：整机动作组前的分隔线，随动作一起显隐。
-    QAction* firmwareRebootAction = contextMenu.addAction(
-        ks::ui::MakeThemeAccentIcon(
-            QIcon(QStringLiteral(":/Icon/rxpf_keep_modified.svg")),
-            KswordTheme::ErrorColor()),
-        ks::i18n::sourceText(QStringLiteral("整机：立即重启（实验性）"))); // firmwareRebootAction：整机重启入口。
-    firmwareRebootAction->setToolTip(ks::i18n::sourceText(
-        QStringLiteral("整台电脑立即重启，未保存的数据全部丢失。执行前会再确认两次。")));
-    firmwareRebootSeparator->setVisible(hasDriverThreadTarget);
-    firmwareRebootAction->setVisible(hasDriverThreadTarget);
 
     m_threadContextMenuVisible = true;
     QAction* selectedAction = contextMenu.exec(m_threadTable->viewport()->mapToGlobal(localPosition));
@@ -2657,22 +2643,6 @@ void ProcessDock::executeTerminateDriverThreadAction(const unsigned long termina
         return;
     }
 
-    // 取消时直接返回：线程右键菜单在动作返回后统一 clearThreadContextActionBinding()。
-    if (!ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("thread-termination-driver"),
-            ks::i18n::contextText(
-                QStringLiteral("process.thread.driver_terminate.result.title"),
-                QStringLiteral("强制结束驱动线程")),
-            ks::i18n::sourceText(QStringLiteral("System (PID 4) 的驱动线程 TID %1；起始地址 0x%2"))
-                .arg(threadRecord.threadId)
-                .arg(startAddress, 0, 16),
-            ks::i18n::sourceText(QStringLiteral(
-                "强制结束内核驱动线程不可逆且极其危险：可能使磁盘、网络或安全组件失效，导致系统死锁或立即蓝屏，所有未保存的数据都会丢失。仅在已保存工作且可强制重启时继续。"))))
-    {
-        return;
-    }
-
     kLogEvent actionEvent;
     const ksword::ark::DriverClient driverClient;
     const ksword::ark::IoResult result = driverClient.controlDriverThread(
@@ -2751,27 +2721,8 @@ void ProcessDock::executeExperimentalFirmwareRebootAction()
 
 void ProcessDock::executeTerminateThreadAction()
 {
-    const ks::process::SystemThreadRecord* selectedThread = selectedThreadRecord();
-    if (selectedThread == nullptr)
-    {
-        return;
-    }
-    // 确认框是模态的，期间线程列表可能刷新并重建缓存；先复制记录，避免确认后访问失效指针。
-    const ks::process::SystemThreadRecord threadRecordCopy = *selectedThread;
-    const ks::process::SystemThreadRecord* const threadRecord = &threadRecordCopy;
-
-    // 取消时直接返回：线程右键菜单在动作返回后统一 clearThreadContextActionBinding()。
-    const QString ownerProcessName = QString::fromStdString(threadRecord->ownerProcessName).trimmed();
-    if (!ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("thread-termination-r3"),
-            ks::i18n::sourceText(QStringLiteral("结束线程")),
-            ks::i18n::sourceText(QStringLiteral("线程 TID %1；所属进程 %2（PID %3）"))
-                .arg(QString::number(threadRecord->threadId),
-                     ownerProcessName.isEmpty() ? QStringLiteral("-") : ownerProcessName,
-                     QString::number(threadRecord->ownerPid)),
-            ks::i18n::sourceText(QStringLiteral(
-                "强制结束线程不可逆：线程持有的锁和资源不会被释放，所属进程可能卡死、崩溃或丢失未保存的数据。"))))
+    const ks::process::SystemThreadRecord* threadRecord = selectedThreadRecord();
+    if (threadRecord == nullptr)
     {
         return;
     }
@@ -2800,24 +2751,6 @@ void ProcessDock::executeR0TerminateThreadAction()
         return;
     }
     const ks::process::SystemThreadRecord threadRecord = *selectedThread;
-
-    // 取消时直接返回：线程右键菜单在动作返回后统一 clearThreadContextActionBinding()。
-    const QString ownerProcessName = QString::fromStdString(threadRecord.ownerProcessName).trimmed();
-    if (!ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("thread-termination-r0"),
-            ks::i18n::contextText(
-                QStringLiteral("process.thread.r0_terminate.result.title"),
-                QStringLiteral("R0结束线程")),
-            ks::i18n::sourceText(QStringLiteral("线程 TID %1；所属进程 %2（PID %3）"))
-                .arg(QString::number(threadRecord.threadId),
-                     ownerProcessName.isEmpty() ? QStringLiteral("-") : ownerProcessName,
-                     QString::number(threadRecord.ownerPid)),
-            ks::i18n::sourceText(QStringLiteral(
-                "通过 R0 驱动强制结束线程，操作不可逆且可绕过进程保护：线程持有的锁和资源不会被释放，所属进程可能卡死、崩溃或丢失未保存的数据；选错目标还可能导致系统不稳定或蓝屏。"))))
-    {
-        return;
-    }
 
     kLogEvent actionEvent;
     const ksword::ark::DriverClient driverClient;

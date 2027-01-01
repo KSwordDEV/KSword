@@ -3,7 +3,7 @@
 // ============================================================
 // IrpBuilderPage.h
 // 作用：文件 > “IRP 构造”页面。
-// 1) 参数按用途分区：任务（常用操作）/ 目标 / 请求类型 / 打开方式 / 请求参数 / 输入数据 / 高级；
+// 1) 参数按用途分区：任务（常用操作）/ 目标（含等待超时）/ 请求类型 / 打开方式 / 请求参数（含锁键值）/ 输入数据；
 // 2) 字段是否显示与提交时是否读取，统一由 IrpBuilderCatalog::fieldApplies 决定；
 // 3) 会修改磁盘或设备的请求，发送前必须勾选固定底栏里的确认项，电源/PnP 类再加一项允许；
 // 4) 结果区首次发送前显示说明，发送后列出目标路径、发送时间、各阶段状态与输出数据转储。
@@ -77,14 +77,13 @@ namespace ks::file
         // 输入：title 分区标题中文源文；description 分区说明中文源文；formOut 输出表单。
         // 输出：分区分组，调用方把它（或其折叠包装）加入参数布局。
         QGroupBox* createSection(const QString& title, const QString& description, ks::ui::ParameterForm*& formOut);
-        // buildTaskSection ~ buildAdvancedSection：分别构造七个参数分区，返回加入参数布局的控件。
+        // buildTaskSection ~ buildInputSection：分别构造六个参数分区，返回加入参数布局的控件。
         QWidget* buildTaskSection();
         QWidget* buildTargetSection();
         QWidget* buildRequestTypeSection();
         QWidget* buildOpenSection();
         QWidget* buildParameterSection();
         QWidget* buildInputSection();
-        QWidget* buildAdvancedSection();
         // buildActions：固定动作栏（确认项、允许项、发送按钮、进度条）。
         void buildActions();
         // buildResults：结果区（摘要、字段表、输出数据转储）与首次发送前的说明。
@@ -109,9 +108,8 @@ namespace ks::file
         void refreshApplicability();
         // refreshConfirmationControls：按当前选择显示或隐藏确认项与允许项；不再需要时同时取消勾选。
         void refreshConfirmationControls();
-        // refreshOpenSummary / refreshAdvancedSummary：刷新两个折叠分区收起时的摘要。
+        // refreshOpenSummary：刷新“打开方式”折叠分区收起时的摘要。
         void refreshOpenSummary();
-        void refreshAdvancedSummary();
         // refreshControlCodeDecode：在控制码下方显示设备类型、功能号、访问要求与缓冲方式。
         void refreshControlCodeDecode();
         // refreshOutputLabel：读取类请求把“输出缓冲大小”改称“读取长度”。
@@ -149,7 +147,6 @@ namespace ks::file
         QGroupBox* m_openGroup = nullptr;       // m_openGroup：“打开方式”折叠分区（原分组）。
         QGroupBox* m_parameterGroup = nullptr;  // m_parameterGroup：“请求参数”分区。
         QGroupBox* m_inputGroup = nullptr;      // m_inputGroup：“输入数据”分区，不发送数据的请求整块隐藏。
-        QGroupBox* m_advancedGroup = nullptr;   // m_advancedGroup：“高级”折叠分区（原分组）。
         QList<ks::ui::ParameterForm*> m_primaryForms;   // m_primaryForms：第一列表单，标签列等宽。
         QList<ks::ui::ParameterForm*> m_secondaryForms; // m_secondaryForms：第二列表单，标签列等宽。
 
@@ -191,11 +188,11 @@ namespace ks::file
         ks::ui::ParameterFieldRow* m_controlCodeRow = nullptr;   // m_controlCodeRow：控制码行，说明行显示解码。
         ks::ui::ParameterFieldRow* m_noParameterNote = nullptr;  // m_noParameterNote：“此请求没有额外参数”。
 
-        // ---------- 输入数据 / 高级 ----------
+        // ---------- 输入数据 / 超时与锁键值 ----------
         QPlainTextEdit* m_inputHexEdit = nullptr;           // m_inputHexEdit：十六进制输入数据。
         ks::ui::ParameterFieldRow* m_inputRow = nullptr;    // m_inputRow：输入数据行，说明行显示字节数。
-        QSpinBox* m_timeoutSpin = nullptr;                  // m_timeoutSpin：等待超时（毫秒）。
-        ks::ui::NumericValueEdit* m_lockKeyEdit = nullptr;  // m_lockKeyEdit：锁键值。
+        QSpinBox* m_timeoutSpin = nullptr;                  // m_timeoutSpin：等待超时（毫秒），位于“目标”分区。
+        ks::ui::NumericValueEdit* m_lockKeyEdit = nullptr;  // m_lockKeyEdit：锁键值，位于“请求参数”分区。
 
         // ---------- 固定动作栏 ----------
         QCheckBox* m_confirmCheck = nullptr;          // m_confirmCheck：确认修改磁盘或设备，仅在需要时显示。

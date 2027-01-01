@@ -51,7 +51,7 @@ namespace
 
     // openFilePropertiesByPath：
     // - 作用：打开 Windows 自带的文件属性对话框；
-    // - 调用：右键菜单“Windows 文件属性”动作触发（“KSword 文件属性”走主窗口跳转入口，不经过这里）；
+    // - 调用：右键菜单“转到文件属性”动作触发（“KSword 文件属性”走主窗口跳转入口，不经过这里）；
     // - 传入 filePathText：目标文件路径；
     // - 传入 errorTextOut：失败原因输出，可为空；
     // - 传出：返回 true 表示 ShellExecute 成功触发。

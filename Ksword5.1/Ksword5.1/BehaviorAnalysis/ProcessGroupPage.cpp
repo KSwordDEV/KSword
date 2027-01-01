@@ -20,6 +20,7 @@
 #include "../theme.h" // 刷新图标尺寸由主题统一提供，不能依赖其它UI头的间接包含。
 
 #include <QAbstractTableModel>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QEvent>
 #include <QGroupBox>
@@ -56,16 +57,16 @@ namespace
 
     private:
         void AddTarget(); // 从进程选择器取 PID + 启动时间加入待核验列表，不附加或暂停。
-        void Configure(); // 弹确认框，确认后固定目录并异步核验整个集合。
-        void Control(ProcessGroupCommand command, bool selected); // 弹确认框后按点击时的成员与停下记录提交操作。
-        void CloseGroup(); // 弹确认框后请求关闭集合。
+        void Configure(); // 固定目录并异步核验整个集合。
+        void Control(ProcessGroupCommand command, bool selected); // 按点击时的成员与停下记录提交操作。
+        void CloseGroup(); // 请求关闭集合。
         void Poll(); // 只复制后台已发布的值，不在 UI 线程查询进程。
         void Render(); // 状态、按钮资格与悬停原因统一来自最后一次结果。
         void Detail(); // 所选成员与操作记录写入同一字段文档。
         void ShowMemberMenu(const QPoint& position); // 成员表右键菜单。
         void changeEvent(QEvent* event) override; // 语言改变时保留待核验列表、选择和操作记录。
         std::vector<native::ProcessGroupTarget> Selected(bool selected) const; // 按行身份收集操作范围。
-        QStringList DescribeTargets(const std::vector<native::ProcessGroupTarget>& targets) const; // 确认框目标清单。
+        QStringList DescribeTargets(const std::vector<native::ProcessGroupTarget>& targets) const; // 工具条显示的目标清单。
 
         ProcessGroupMemberModel* m_model = nullptr; // 五列只读成员模型。
         ks::ui::TableActionTableView* m_members = nullptr; // 成员表，按行多选。
@@ -75,7 +76,8 @@ namespace
         ks::ui::ProcessSelector* m_selector = nullptr; // 选择要加入集合的进程（PID + 启动时间自动带出）。
         QPushButton* m_add = nullptr; // 加入集合。
         QPushButton* m_remove = nullptr; // 只移除尚未核验的选中成员。
-        QPushButton* m_configure = nullptr; // 核验集合（确认后授权控制），不暂停。
+        QCheckBox* m_authorized = nullptr; // 用户对本次显式集合的授权；勾选后才能核验集合。
+        QPushButton* m_configure = nullptr; // 核验集合并授权控制，不暂停。
         QPushButton* m_newDraft = nullptr; // 集合关闭并收尾后开始新集合。
         QPushButton* m_pauseAll = nullptr; // 暂停全部成员。
         QPushButton* m_pauseSelected = nullptr; // 暂停选中成员。
@@ -142,6 +144,11 @@ namespace
         targetLayout->addWidget(draft);
         ks::ui::StyleParameterSection(target);
         workspace->parameters()->addWidget(target);
+
+        // 授权勾选：勾选后才能核验集合，授权在核验请求时冻结。
+        m_authorized = new QCheckBox(sourceText(QStringLiteral("我明确授权控制列表中的全部进程实例")), workspace);
+        ks::i18n::LanguageManager::instance().bindText(m_authorized, {}, QStringLiteral("我明确授权控制列表中的全部进程实例"));
+        workspace->parameters()->addWidget(m_authorized);
 
         // 内存读取范围窗格：读取参数与集合成员分开，执行动作移到固定动作区。
         m_memory = new ProcessGroupMemoryPane(workspace);
@@ -292,6 +299,7 @@ namespace
         connect(m_query, &QPushButton::clicked, this, [this] { Control(ProcessGroupCommand::Query, false); });
         connect(m_recover, &QPushButton::clicked, this, [this] { Control(ProcessGroupCommand::Recover, false); });
         connect(m_close, &QPushButton::clicked, this, [this] { CloseGroup(); });
+        connect(m_authorized, &QCheckBox::toggled, this, [this] { Render(); }); // 授权变化只更新核验按钮资格。
         connect(m_history, &QComboBox::currentIndexChanged, this, [this] { Render(); Detail(); });
         connect(m_members->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { Render(); Detail(); });
         connect(m_members, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) {
@@ -309,8 +317,7 @@ namespace
             sourceText(QStringLiteral("监控")), this, std::move(external),
             sourceText(QStringLiteral("在“进程集合”页继续或停止集合控制；收尾完成前不能停止。")));
 
-        // 总览工具条：execute 直接调用本页的 Control/CloseGroup，高危确认框就在这条执行路径里；
-        // 页面按钮走同一函数，两个入口都只弹一次确认，总览不再另行确认。
+        // 总览工具条：execute 直接调用本页的 Control/CloseGroup，与页面按钮走同一函数。
         if (m_toolbar)
         {
             m_toolbar->execute = [page = QPointer<ProcessGroupPage>(this)](ProcessGroupToolbarAction action)
@@ -458,20 +465,7 @@ namespace
         {
             return;
         }
-        // 确认框代替原“我明确授权”勾选：写明目标、核验做什么、之后能做什么。
-        const auto frozenTargets = m_model->targets; // 点击时冻结的目录，确认期间编辑不影响本次请求。
-        GroupConfirmText confirm; // 确认框文字。
-        confirm.windowTitle = sourceText(QStringLiteral("核验进程集合"));
-        confirm.headline = sourceText(QStringLiteral("允许 KSword 控制这 %1 个进程？")).arg(frozenTargets.size());
-        confirm.actionTitle = sourceText(QStringLiteral("核验并允许控制"));
-        confirm.targets = DescribeTargets(frozenTargets);
-        confirm.risk = sourceText(QStringLiteral("核验只确认进程身份，不会暂停。之后可以暂停、继续这些进程并读取内存；暂停会让目标界面无响应。"));
-        const QPointer<ProcessGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-        const bool confirmed = ConfirmGroupAction(this, confirm);
-        if (!guard || !confirmed || m_session || frozenTargets != m_model->targets)
-        {
-            return;
-        }
+        const auto frozenTargets = m_model->targets; // 点击时冻结的目录，之后的编辑不影响本次请求。
 
         // 新会话身份：采样与后端标签都用新 UUID，不借用其它页面的身份。
         m_sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
@@ -479,10 +473,10 @@ namespace
         const auto backend = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(); // 后端实例标签。
         m_session = std::make_unique<ProcessGroupSession>(native::OwnerIdentity{
             sample, m_sessionId, m_sessionId, backend});
-        ProcessGroupRequest request; // 固定整张目录与本次确认，不读取之后的选择器内容。
+        ProcessGroupRequest request; // 固定整张目录与本次授权，不读取之后的选择器内容。
         request.command = ProcessGroupCommand::Configure;
         request.targets = frozenTargets;
-        request.authorized = true; // 用户已在确认框中允许控制。
+        request.authorized = m_authorized->isChecked(); // 核验时冻结授权勾选。
         request.newProjectDirectory = m_memory->ProjectDirectory(); // 保存内存的新项目目录在核验时固定。
         m_nextRequest = 0;
         m_shown = {};
@@ -516,49 +510,7 @@ namespace
             return;
         }
 
-        // 高危动作确认：暂停、继续、重试继续写明目标与后果；刷新不需要确认。
-        if (command != ProcessGroupCommand::Query)
-        {
-            GroupConfirmText confirm; // 确认框文字。
-            const auto count = static_cast<qulonglong>(request.targets.size()); // 目标数量。
-            confirm.targets = DescribeTargets(request.targets);
-            if (command == ProcessGroupCommand::Pause)
-            {
-                confirm.windowTitle = sourceText(QStringLiteral("暂停进程"));
-                confirm.headline = sourceText(QStringLiteral("暂停 %1 个进程？")).arg(count);
-                confirm.actionTitle = sourceText(QStringLiteral("暂停进程"));
-                confirm.risk = sourceText(QStringLiteral("这些进程的全部线程会停下，界面无响应，网络连接可能超时，直到继续或停止集合控制。"));
-            }
-            else if (command == ProcessGroupCommand::Continue)
-            {
-                confirm.windowTitle = sourceText(QStringLiteral("继续运行"));
-                confirm.headline = sourceText(QStringLiteral("继续 %1 个进程？")).arg(count);
-                confirm.actionTitle = sourceText(QStringLiteral("继续运行"));
-                confirm.risk = sourceText(QStringLiteral("进程从停下的位置接着运行，停下时的内存和寄存器现场会改变，不能撤销。"));
-            }
-            else
-            {
-                confirm.windowTitle = sourceText(QStringLiteral("重试继续"));
-                confirm.headline = sourceText(QStringLiteral("重试所选的继续操作？"));
-                confirm.actionTitle = sourceText(QStringLiteral("重试继续"));
-                confirm.targets = QStringList{m_history->currentText()};
-                confirm.risk = sourceText(QStringLiteral("对这次继续中恢复运行未确认的成员再次尝试恢复。"));
-            }
-            // 确认框是模态的，期间后台仍在刷新；确认后再按最新结果核对一次。
-            const QPointer<ProcessGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-            const bool confirmed = ConfirmGroupAction(this, confirm);
-            if (!guard || !confirmed)
-            {
-                return;
-            }
-            const bool closingBlocks = m_shown.closing && command != ProcessGroupCommand::Recover; // 关闭中仍允许重试继续。
-            if (!m_session || m_shown.busy || m_shown.retired || closingBlocks)
-            {
-                return;
-            }
-        }
-
-        // 继续：按确认后的最新结果复制停下记录；所选成员都已停下才提交。
+        // 继续：按当前显示的结果复制停下记录；所选成员都已停下才提交。
         if (command == ProcessGroupCommand::Continue)
         {
             for (const auto& target : request.targets)
@@ -567,16 +519,14 @@ namespace
                     [&](const auto& member) { return member.target == target; });
                 if (found == m_shown.result.members.end() || !found->stop)
                 {
-                    m_inputError = sourceText(QStringLiteral("确认期间有成员不再处于停下状态，没有执行。刷新状态后重新操作。"));
-                    Render();
-                    return;
+                    return; // 全部所选都有完整停下记录才提交。
                 }
                 request.stops.push_back(*found->stop); // 完整复制停下记录，含后端、事件、组和修订。
             }
         }
         if (command == ProcessGroupCommand::Pause || command == ProcessGroupCommand::Continue)
         {
-            request.requestId = "group/" + std::to_string(++m_nextRequest); // 确认后才占用新编号。
+            request.requestId = "group/" + std::to_string(++m_nextRequest); // 每次暂停/继续占用新编号。
         }
         m_inputError = m_session->Submit(std::move(request)) ? QString()
             : sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
@@ -589,19 +539,7 @@ namespace
         {
             return;
         }
-        // 关闭集合会恢复运行并解除调试，确认框写明后果与不可撤销。
-        GroupConfirmText confirm; // 确认框文字。
-        confirm.windowTitle = sourceText(QStringLiteral("停止集合控制"));
-        confirm.headline = sourceText(QStringLiteral("停止控制这个进程集合？"));
-        confirm.actionTitle = sourceText(QStringLiteral("停止集合控制"));
-        confirm.targets = DescribeTargets(m_model->targets);
-        confirm.risk = sourceText(QStringLiteral("暂停中的进程会恢复运行并解除调试。停止后不能再操作这些进程，需要新建集合。"));
-        const QPointer<ProcessGroupPage> guard(this); // 模态确认期间页面可能被关闭。
-        const bool confirmed = ConfirmGroupAction(this, confirm);
-        if (!guard || !confirmed || !m_session)
-        {
-            return;
-        }
+        // 关闭集合会恢复运行并解除调试。
         m_session->Close();
         Poll();
     }
@@ -666,7 +604,7 @@ namespace
         m_selector->setEnabled(editable);
         m_add->setEnabled(editable);
         m_remove->setEnabled(editable && !selected.empty());
-        m_configure->setEnabled(m_registered && editable && !m_model->targets.empty());
+        m_configure->setEnabled(m_registered && editable && !m_model->targets.empty() && m_authorized->isChecked());
         m_newDraft->setEnabled(ended);
         m_pauseAll->setEnabled(ready);
         m_pauseSelected->setEnabled(ready && !selected.empty());
@@ -699,20 +637,21 @@ namespace
         SetActionHint(m_configure, sourceText(QStringLiteral("核验集合")),
             sourceText(QStringLiteral("确认进程身份并允许控制这些进程；此操作不会暂停。")),
             !m_registered ? sourceText(QStringLiteral("另一个进程集合页正在运行，先关闭它。"))
-            : !editable ? lockedReason : sourceText(QStringLiteral("先选择进程加入集合。")));
+            : !editable ? lockedReason : m_model->targets.empty() ? sourceText(QStringLiteral("先选择进程加入集合。"))
+            : sourceText(QStringLiteral("先勾选授权选项。")));
         SetActionHint(m_newDraft, sourceText(QStringLiteral("新建集合")),
             sourceText(QStringLiteral("清空当前集合和操作记录，开始编辑新集合。")),
             sourceText(QStringLiteral("停止集合控制并等收尾完成后才能新建。")));
         SetActionHint(m_pauseAll, sourceText(QStringLiteral("暂停集合")),
-            sourceText(QStringLiteral("暂停集合中的全部进程，暂停前会确认。")), runReason());
+            sourceText(QStringLiteral("暂停集合中的全部进程。")), runReason());
         SetActionHint(m_pauseSelected, sourceText(QStringLiteral("暂停所选成员")),
-            sourceText(QStringLiteral("只暂停表中选中的进程，暂停前会确认。")),
+            sourceText(QStringLiteral("只暂停表中选中的进程。")),
             !runReason().isEmpty() ? runReason() : sourceText(QStringLiteral("先在列表中选中成员。")));
         SetActionHint(m_continueAll, sourceText(QStringLiteral("继续集合")),
-            sourceText(QStringLiteral("让全部已停下的进程接着运行，继续前会确认。")),
+            sourceText(QStringLiteral("让全部已停下的进程接着运行。")),
             !runReason().isEmpty() ? runReason() : sourceText(QStringLiteral("有成员没有停下，不能全部继续。")));
         SetActionHint(m_continueSelected, sourceText(QStringLiteral("继续所选成员")),
-            sourceText(QStringLiteral("让选中的已停下进程接着运行，继续前会确认。")),
+            sourceText(QStringLiteral("让选中的已停下进程接着运行。")),
             !runReason().isEmpty() ? runReason() : selected.empty() ? sourceText(QStringLiteral("先在列表中选中成员。"))
             : sourceText(QStringLiteral("所选成员中有没停下的。")));
         SetActionHint(m_query, sourceText(QStringLiteral("刷新状态")),
@@ -723,7 +662,7 @@ namespace
             !m_session ? notConfigured : m_shown.busy ? busyReason : ended ? closingReason
             : sourceText(QStringLiteral("先在“操作记录”中选择一次已执行的继续。")));
         SetActionHint(m_close, sourceText(QStringLiteral("停止集合控制")),
-            sourceText(QStringLiteral("恢复暂停的进程并解除调试，停止前会确认。")),
+            sourceText(QStringLiteral("恢复暂停的进程并解除调试。")),
             !m_session ? notConfigured : closingReason);
 
         // 总览工具条状态：只发布本页已有值，不调用查询或枚举进程。

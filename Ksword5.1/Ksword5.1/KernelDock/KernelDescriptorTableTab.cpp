@@ -6,7 +6,9 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/IntegrityRiskPresentation.h"
-// KernelAddressMenuActions.h：IDT 行右键“反汇编此处”“在驱动页定位模块”与双击反汇编的共享入口。
+// KernelDisassemblyDialog.h：IDT 行右键“高级分析 ▸ 指令视图…”打开的只读反汇编窗口。
+#include "../UI/KernelDisassemblyDialog.h"
+// KernelAddressMenuActions.h：IDT 行右键“在驱动页定位模块”与双击反汇编的共享入口。
 #include "../UI/KernelAddressMenuActions.h"
 // IDT/GDT 表项、它指向的代码、以及这张表所在页的 PTE，三条监视共用统一入口。
 #include "../UI/HvmWatchDialog.h"
@@ -1112,18 +1114,14 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyRow, ks::ui::TableContextActionRole::CopyRows);
     QAction* copyAll = menu.addAction(kernelText("kernel.descriptor.copy.all", QStringLiteral("复制全部行")));
+    menu.addSeparator();
+    QMenu* advancedAnalysis = menu.addMenu(
+        QStringLiteral("高级分析"));
+    QAction* instructionView = advancedAnalysis->addAction(
+        QStringLiteral("指令视图…"));
     copyCell->setEnabled(index.isValid());
     copyRow->setEnabled(row >= 0);
     copyAll->setEnabled(ks::ui::HasTableRowsPassingFilters(m_table));
-    // 反汇编与定位模块（仅 IDT 页，放在一级菜单）：弹菜单前从右键命中的那一行冻结目标；
-    // 点在空白处时不回退到旧选中行，两项保持禁用。点击后的跳转由共享动作自己完成。
-    // GDT 的段基址指向数据（如 TSS）且没有归属模块，不加这两项。
-    if (m_tableKind == KernelDescriptorTableKind::Idt)
-    {
-        // jumpTarget：右键命中行的 Handler 地址、来源说明与归属模块。
-        const ks::ui::KernelAddressJumpTarget jumpTarget = buildJumpTarget(index.isValid() ? index.row() : -1);
-        ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
-    }
     std::size_t sourceIndex = m_rows.size();
     if (row >= 0)
     {
@@ -1135,6 +1133,26 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
                 sourceItem->data(Qt::UserRole).toULongLong());
         }
     }
+    const bool canOpenInstructionView =
+        sourceIndex < m_rows.size()
+        && m_rows[sourceIndex].evidenceClass
+            == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_IDT_HANDLER
+        && m_rows[sourceIndex].descriptorBase != 0U;
+    instructionView->setEnabled(canOpenInstructionView);
+    // instructionViewAddress / instructionViewDescription：“指令视图…”要打开的 Handler 地址与来源说明，
+    // 在 menu.exec() 之前冻结，菜单开着时 m_rows 被刷新替换也不会打开别的行。
+    std::uint64_t instructionViewAddress = 0U;
+    QString instructionViewDescription;
+    if (canOpenInstructionView)
+    {
+        const auto& descriptor = m_rows[sourceIndex];
+        instructionViewAddress = descriptor.descriptorBase;
+        instructionViewDescription = QStringLiteral(
+            "IDT 向量 %1（CPU %2:%3）Handler")
+            .arg(descriptor.vector)
+            .arg(descriptor.processorGroup)
+            .arg(descriptor.processorNumber);
+    }
 
     /*
      * HVM 监视入口。
@@ -1144,7 +1162,7 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
      * std::thread(...).detach() 加 Qt::QueuedConnection 回投，而 menu.exec()
      * 本身是一个嵌套事件循环——菜单开着的那几秒里整张 m_rows 可以被换掉。
      * 那时按 sourceIndex 取到的是另一行，而后果不是报错，是悄悄监视了一页
-     * 毫不相干的内存。上面的反汇编目标同样在 exec 之前由 buildJumpTarget 冻结。
+     * 毫不相干的内存。上面“指令视图”的目标同样在 exec 之前冻结。
      */
     const WatchPlan watchPlan = buildWatchPlan(sourceIndex);
     menu.addSeparator();
@@ -1166,6 +1184,21 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
         "kernel.descriptor.menu.hvm_watch_pte.tip",
         QStringLiteral("盯的不是表本身，而是指向它的那一项页表项——回答的是「谁把这张表重映射到别处了」。表被整体搬走时，表内容一个字节都不用改。")));
 
+    // 在驱动页定位模块（仅 IDT 页）：排在原有各项之后；目标在弹菜单前从右键命中的那一行冻结，
+    // 点在空白处时不回退到旧选中行，菜单项保持禁用。点击后的跳转由共享动作自己完成。
+    // GDT 的段基址指向数据（如 TSS）且没有归属模块，不加这一项。
+    if (m_tableKind == KernelDescriptorTableKind::Idt)
+    {
+        // jumpTarget：右键命中行的 Handler 地址、来源说明与归属模块。
+        const ks::ui::KernelAddressJumpTarget jumpTarget = buildJumpTarget(index.isValid() ? index.row() : -1);
+        // addressActions：共享入口追加的两项；反汇编已由上面的“高级分析 ▸ 指令视图…”提供，隐藏重复的一级入口。
+        const ks::ui::KernelAddressMenuActions addressActions = ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
+        if (addressActions.disassembleAction != nullptr)
+        {
+            addressActions.disassembleAction->setVisible(false);
+        }
+    }
+
     QAction* selected = menu.exec(m_table->viewport()->mapToGlobal(position));
     if (selected == copyCell && index.isValid())
     {
@@ -1180,7 +1213,16 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
     {
         QApplication::clipboard()->setText(filteredClipboardText(m_table));
     }
-    // “反汇编此处”“在驱动页定位模块”已在 triggered 里用冻结目标完成跳转，这里不再处理。
+    else if (selected == instructionView
+        && canOpenInstructionView)
+    {
+        // 使用 exec 之前冻结的地址与说明，不再回头读 m_rows。
+        ks::ui::KernelDisassemblyDialog::openKernelAddress(
+            this,
+            instructionViewAddress,
+            instructionViewDescription);
+    }
+    // “在驱动页定位模块”已在 triggered 里用冻结目标完成跳转，这里不再处理。
     // 三条监视都用 exec 之前算好的 watchPlan，不再回头读 m_rows。
     else if (selected == watchEntry && watchPlan.entryValid)
     {

@@ -53,8 +53,8 @@ namespace ks::behavior_analysis
         quint32 pid = 0; // 所选目标进程 PID。
         quint32 tid = 0; // 所选或手输的线程 TID；后端再核对它属于所选进程。
         quint64 processCreation = 0; // 与 PID 配对的创建 FILETIME。
-        QString processName; // 所选进程的文件名，只用于确认框和标题。
-        QString processPath; // 所选进程的映像路径，只用于确认框。
+        QString processName; // 所选进程的文件名，用于采样标题。
+        QString processPath; // 所选进程的映像路径。
         QString jsonlPath; // 跟随模式选中的 API 日志文件。
         quint64 sessionId = 0; // 跟随模式的来源会话 ID。
         bool administrator = false; // 请求管理员权限。
@@ -102,7 +102,7 @@ namespace ks::behavior_analysis
         // 显示启动进度“第 step/total 步：stage”；total 为 0 时隐藏进度行。cancelable 控制是否显示取消。
         void setStartupProgress(int step, int total, const QString& stage, bool cancelable);
 
-        std::function<void(const AnalysisStartDraft&)> startRequested; // 用户显式启动的值快照回调（已确认风险）。
+        std::function<void(const AnalysisStartDraft&)> startRequested; // 用户显式启动的值快照回调。
         std::function<void()> retryCleanupRequested; // 点“重试收尾”时调用。
         std::function<void()> cancelStartRequested; // 启动过程中点取消时调用。
 
@@ -127,12 +127,10 @@ namespace ks::behavior_analysis
         void retranslate();
         // 读取所选进程的线程列表填入线程下拉框（实现见 .Target.cpp）。
         void refreshThreadCandidates();
-        // 点击开始：校验草稿、弹出风险确认，通过后调用 startRequested（实现见 .Target.cpp）。
+        // 点击开始：校验草稿，通过后调用 startRequested（实现见 .Target.cpp）。
         void submit();
         // 返回草稿缺什么；完整时返回空串（实现见 .Target.cpp）。
         QString draftProblem(const AnalysisStartDraft& value) const;
-        // 附加、Shellcode、已有线程开始前的确认；返回用户是否确认（实现见 .Target.cpp）。
-        bool confirmRisk(const AnalysisStartDraft& value);
         // 根据禁用原因、本地校验问题和项目状态刷新开始按钮旁的状态行（实现见 .Target.cpp）。
         void updateFooter();
         // 打开主窗口“后台任务”窗口（实现见 .Target.cpp）。

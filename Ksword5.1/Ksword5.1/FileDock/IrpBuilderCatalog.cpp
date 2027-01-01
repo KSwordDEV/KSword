@@ -48,12 +48,6 @@ namespace
         "IRP_MJ_PNP"
     };
 
-    // riskyMinorDescription：带风险子操作共用的一句说明（中文源文）。
-    QString riskyMinorDescription()
-    {
-        return QStringLiteral("可能让目标驱动进入异常状态");
-    }
-
     // option：构造一个命名取值，减少目录表里的重复样板。
     // 输入：value 数值；label/description 中文源文；risky 风险标记。输出：EnumValueOption。
     EnumValueOption option(const qint64 value, const QString& label,
@@ -77,13 +71,12 @@ namespace
         return result;
     }
 
-    // majorOption：构造请求类型选项，写入与危险请求自动带风险标记。
+    // majorOption：构造请求类型选项。
     // 输入：major 主功能码；labelWithName 通俗名称加 WDK 常量名（中文源文）；description 一句说明。
     // 输出：EnumValueOption，数值即主功能码。
     EnumValueOption majorOption(const int major, const QString& labelWithName, const QString& description)
     {
-        const bool risky = ks::file::irp::majorIsWriteLike(major) || ks::file::irp::majorIsDangerous(major);
-        return option(major, labelWithName, description, risky);
+        return option(major, labelWithName, description);
     }
 }
 
@@ -319,10 +312,10 @@ namespace ks::file::irp
             // 读写：除普通方式外都需要缓存管理器配套的上下文，单独发送可能导致蓝屏。
             return {
                 option(0x00, QStringLiteral("普通读写 · IRP_MN_NORMAL"), QStringLiteral("常规读写")),
-                option(0x01, QStringLiteral("DPC 完成 · IRP_MN_DPC"), riskyMinorDescription(), true),
-                option(0x02, QStringLiteral("MDL 方式 · IRP_MN_MDL"), riskyMinorDescription(), true),
-                option(0x04, QStringLiteral("完成 MDL · IRP_MN_COMPLETE"), riskyMinorDescription(), true),
-                option(0x08, QStringLiteral("压缩数据 · IRP_MN_COMPRESSED"), riskyMinorDescription(), true) };
+                option(0x01, QStringLiteral("DPC 完成 · IRP_MN_DPC")),
+                option(0x02, QStringLiteral("MDL 方式 · IRP_MN_MDL")),
+                option(0x04, QStringLiteral("完成 MDL · IRP_MN_COMPLETE")),
+                option(0x08, QStringLiteral("压缩数据 · IRP_MN_COMPRESSED")) };
         case kMajorFlushBuffers:
             return {
                 option(0x00, QStringLiteral("普通刷新"), QStringLiteral("刷新数据和元数据")),
@@ -339,9 +332,9 @@ namespace ks::file::irp
         case kMajorFileSystemControl:
             return {
                 option(0x00, QStringLiteral("用户请求 · IRP_MN_USER_FS_REQUEST"), QStringLiteral("常规 FSCTL 请求")),
-                option(0x01, QStringLiteral("挂载卷 · IRP_MN_MOUNT_VOLUME"), riskyMinorDescription(), true),
-                option(0x02, QStringLiteral("校验卷 · IRP_MN_VERIFY_VOLUME"), riskyMinorDescription(), true),
-                option(0x03, QStringLiteral("加载文件系统 · IRP_MN_LOAD_FILE_SYSTEM"), riskyMinorDescription(), true),
+                option(0x01, QStringLiteral("挂载卷 · IRP_MN_MOUNT_VOLUME")),
+                option(0x02, QStringLiteral("校验卷 · IRP_MN_VERIFY_VOLUME")),
+                option(0x03, QStringLiteral("加载文件系统 · IRP_MN_LOAD_FILE_SYSTEM")),
                 option(0x04, QStringLiteral("内核调用 · IRP_MN_KERNEL_CALL")) };
         case kMajorDeviceControl:
             // 设备控制：WDK 没有为它定义 IRP_MN_*，动作由控制码决定；
@@ -351,12 +344,12 @@ namespace ks::file::irp
                     QStringLiteral("按控制码区分动作；子操作由目标驱动自行解释，通常为 0")) };
         case kMajorInternalDeviceControl:
             // 内部设备控制（与 IRP_MJ_SCSI 同值）：存储类驱动发往端口驱动的 SCSI 请求带 IRP_MN_SCSI_CLASS，
-            // 端口驱动此时把参数区当作 SRB 指针读取；R0 只填写控制码参数，该指针无效，选项标记为风险。
+            // 端口驱动此时把参数区当作 SRB 指针读取；R0 只填写控制码参数，该指针无效，说明行写明这一点。
             return {
                 option(0x00, QStringLiteral("不指定"),
                     QStringLiteral("按控制码区分动作；子操作由目标驱动自行解释，通常为 0")),
                 option(0x01, QStringLiteral("SCSI 请求 · IRP_MN_SCSI_CLASS"),
-                    QStringLiteral("标记发往存储端口驱动的 SCSI 请求；参数会被当作 SRB 指针，可能蓝屏"), true) };
+                    QStringLiteral("标记发往存储端口驱动的 SCSI 请求；参数会被当作 SRB 指针，可能蓝屏")) };
         case kMajorLockControl:
             return {
                 option(0x01, QStringLiteral("加锁 · IRP_MN_LOCK"), QStringLiteral("锁定指定的字节范围")),
@@ -365,39 +358,39 @@ namespace ks::file::irp
                 option(0x04, QStringLiteral("按键值解锁 · IRP_MN_UNLOCK_ALL_BY_KEY"), QStringLiteral("解除同一键值的全部锁")) };
         case kMajorPower:
             return {
-                option(0x00, QStringLiteral("等待唤醒 · IRP_MN_WAIT_WAKE"), riskyMinorDescription(), true),
+                option(0x00, QStringLiteral("等待唤醒 · IRP_MN_WAIT_WAKE")),
                 option(0x01, QStringLiteral("电源序列 · IRP_MN_POWER_SEQUENCE")),
-                option(0x02, QStringLiteral("设置电源 · IRP_MN_SET_POWER"), riskyMinorDescription(), true),
+                option(0x02, QStringLiteral("设置电源 · IRP_MN_SET_POWER")),
                 option(0x03, QStringLiteral("查询电源 · IRP_MN_QUERY_POWER"), QStringLiteral("询问驱动能否切换电源状态")) };
         case kMajorSystemControl:
             return {
                 option(0x00, QStringLiteral("查询全部数据 · IRP_MN_QUERY_ALL_DATA")),
                 option(0x01, QStringLiteral("查询单个实例 · IRP_MN_QUERY_SINGLE_INSTANCE")),
-                option(0x02, QStringLiteral("修改单个实例 · IRP_MN_CHANGE_SINGLE_INSTANCE"), riskyMinorDescription(), true),
-                option(0x03, QStringLiteral("修改单项 · IRP_MN_CHANGE_SINGLE_ITEM"), riskyMinorDescription(), true),
+                option(0x02, QStringLiteral("修改单个实例 · IRP_MN_CHANGE_SINGLE_INSTANCE")),
+                option(0x03, QStringLiteral("修改单项 · IRP_MN_CHANGE_SINGLE_ITEM")),
                 option(0x04, QStringLiteral("启用事件 · IRP_MN_ENABLE_EVENTS")),
                 option(0x05, QStringLiteral("停用事件 · IRP_MN_DISABLE_EVENTS")),
                 option(0x06, QStringLiteral("启用收集 · IRP_MN_ENABLE_COLLECTION")),
                 option(0x07, QStringLiteral("停用收集 · IRP_MN_DISABLE_COLLECTION")),
                 option(0x08, QStringLiteral("注册信息 · IRP_MN_REGINFO")),
-                option(0x09, QStringLiteral("执行方法 · IRP_MN_EXECUTE_METHOD"), riskyMinorDescription(), true),
+                option(0x09, QStringLiteral("执行方法 · IRP_MN_EXECUTE_METHOD")),
                 option(0x0B, QStringLiteral("扩展注册信息 · IRP_MN_REGINFO_EX")) };
         case kMajorPnp:
             // PnP 子操作的参数联合体由目标驱动按 minor 解释，R0 不填写，带指针参数的子操作风险更高。
             return {
-                option(0x00, QStringLiteral("启动设备 · IRP_MN_START_DEVICE"), riskyMinorDescription(), true),
+                option(0x00, QStringLiteral("启动设备 · IRP_MN_START_DEVICE")),
                 option(0x01, QStringLiteral("询问能否移除 · IRP_MN_QUERY_REMOVE_DEVICE")),
-                option(0x02, QStringLiteral("移除设备 · IRP_MN_REMOVE_DEVICE"), riskyMinorDescription(), true),
+                option(0x02, QStringLiteral("移除设备 · IRP_MN_REMOVE_DEVICE")),
                 option(0x03, QStringLiteral("取消移除 · IRP_MN_CANCEL_REMOVE_DEVICE")),
-                option(0x04, QStringLiteral("停止设备 · IRP_MN_STOP_DEVICE"), riskyMinorDescription(), true),
+                option(0x04, QStringLiteral("停止设备 · IRP_MN_STOP_DEVICE")),
                 option(0x05, QStringLiteral("询问能否停止 · IRP_MN_QUERY_STOP_DEVICE")),
                 option(0x06, QStringLiteral("取消停止 · IRP_MN_CANCEL_STOP_DEVICE")),
                 option(0x07, QStringLiteral("查询设备关系 · IRP_MN_QUERY_DEVICE_RELATIONS")),
-                option(0x09, QStringLiteral("查询能力 · IRP_MN_QUERY_CAPABILITIES"), riskyMinorDescription(), true),
+                option(0x09, QStringLiteral("查询能力 · IRP_MN_QUERY_CAPABILITIES")),
                 option(0x13, QStringLiteral("查询 ID · IRP_MN_QUERY_ID")),
                 option(0x14, QStringLiteral("查询设备状态 · IRP_MN_QUERY_PNP_DEVICE_STATE"),
                     QStringLiteral("询问设备当前的 PnP 状态")),
-                option(0x17, QStringLiteral("意外移除 · IRP_MN_SURPRISE_REMOVAL"), riskyMinorDescription(), true) };
+                option(0x17, QStringLiteral("意外移除 · IRP_MN_SURPRISE_REMOVAL")) };
         default:
             return {};
         }
@@ -470,13 +463,13 @@ namespace ks::file::irp
             option(4, QStringLiteral("FileBasicInformation"), QStringLiteral("修改时间戳与属性")),
             option(10, QStringLiteral("FileRenameInformation"), QStringLiteral("重命名或移动")),
             option(11, QStringLiteral("FileLinkInformation"), QStringLiteral("创建硬链接")),
-            option(13, QStringLiteral("FileDispositionInformation"), QStringLiteral("标记删除，关闭后删除"), true),
+            option(13, QStringLiteral("FileDispositionInformation"), QStringLiteral("标记删除，关闭后删除")),
             option(14, QStringLiteral("FilePositionInformation"), QStringLiteral("设置当前读写位置")),
             option(19, QStringLiteral("FileAllocationInformation"), QStringLiteral("设置分配大小")),
             option(20, QStringLiteral("FileEndOfFileInformation"), QStringLiteral("设置文件大小，可截断")),
             option(39, QStringLiteral("FileValidDataLengthInformation"), QStringLiteral("设置有效数据长度")),
             option(40, QStringLiteral("FileShortNameInformation"), QStringLiteral("设置 8.3 短文件名")),
-            option(64, QStringLiteral("FileDispositionInformationEx"), QStringLiteral("按标志删除，支持 POSIX 方式"), true),
+            option(64, QStringLiteral("FileDispositionInformationEx"), QStringLiteral("按标志删除，支持 POSIX 方式")),
             option(65, QStringLiteral("FileRenameInformationEx"), QStringLiteral("按标志重命名")) };
     }
 
@@ -524,7 +517,7 @@ namespace ks::file::irp
             option(3, QStringLiteral("PowerSystemSleeping2"), QStringLiteral("S2 睡眠")),
             option(4, QStringLiteral("PowerSystemSleeping3"), QStringLiteral("S3 睡眠")),
             option(5, QStringLiteral("PowerSystemHibernate"), QStringLiteral("S4 休眠")),
-            option(6, QStringLiteral("PowerSystemShutdown"), QStringLiteral("S5 关机"), true) };
+            option(6, QStringLiteral("PowerSystemShutdown"), QStringLiteral("S5 关机")) };
     }
 
     QList<EnumValueOption> dispositionOptions()
@@ -532,10 +525,10 @@ namespace ks::file::irp
         // FILE_SUPERSEDE(0) 不列出：R0 把 0 当作 FILE_OPEN。会新建或覆盖的取值带风险标记。
         return {
             option(1, QStringLiteral("打开已有 · FILE_OPEN"), QStringLiteral("目标不存在时失败，不修改磁盘")),
-            option(2, QStringLiteral("新建 · FILE_CREATE"), QStringLiteral("目标已存在时失败，会创建对象"), true),
-            option(3, QStringLiteral("打开或新建 · FILE_OPEN_IF"), QStringLiteral("目标不存在时新建，会修改磁盘"), true),
-            option(4, QStringLiteral("覆盖已有 · FILE_OVERWRITE"), QStringLiteral("清空已有内容，目标不存在时失败"), true),
-            option(5, QStringLiteral("覆盖或新建 · FILE_OVERWRITE_IF"), QStringLiteral("清空已有内容或新建"), true) };
+            option(2, QStringLiteral("新建 · FILE_CREATE"), QStringLiteral("目标已存在时失败，会创建对象")),
+            option(3, QStringLiteral("打开或新建 · FILE_OPEN_IF"), QStringLiteral("目标不存在时新建，会修改磁盘")),
+            option(4, QStringLiteral("覆盖已有 · FILE_OVERWRITE"), QStringLiteral("清空已有内容，目标不存在时失败")),
+            option(5, QStringLiteral("覆盖或新建 · FILE_OVERWRITE_IF"), QStringLiteral("清空已有内容或新建")) };
     }
 
     QString dispositionShortName(const qint64 disposition)
@@ -708,7 +701,6 @@ namespace ks::file::irp
             write.id = IrpPresetWrite;
             write.label = QStringLiteral("写入文件（填写下方十六进制数据）");
             write.description = QStringLiteral("把输入数据写入文件开头，会修改文件");
-            write.risky = true;
             write.major = kMajorWrite;
             write.desiredAccess = 0x00100002u;
             list.append(write);
@@ -727,7 +719,6 @@ namespace ks::file::irp
             createFile.id = IrpPresetCreateFile;
             createFile.label = QStringLiteral("创建空文件");
             createFile.description = QStringLiteral("新建一个空文件，目标已存在时失败");
-            createFile.risky = true;
             createFile.major = kMajorCreate;
             createFile.desiredAccess = 0x00100182u;
             createFile.disposition = 2;
@@ -739,7 +730,6 @@ namespace ks::file::irp
             createDirectory.id = IrpPresetCreateDirectory;
             createDirectory.label = QStringLiteral("创建目录");
             createDirectory.description = QStringLiteral("新建一个目录，目标已存在时失败");
-            createDirectory.risky = true;
             createDirectory.major = kMajorCreate;
             createDirectory.desiredAccess = 0x00100181u;
             createDirectory.disposition = 2;
@@ -766,7 +756,6 @@ namespace ks::file::irp
             deleteLegacy.id = IrpPresetDeleteLegacy;
             deleteLegacy.label = QStringLiteral("删除（FileDispositionInformation）");
             deleteLegacy.description = QStringLiteral("传统方式删除，不进回收站；目录需改为按目录打开");
-            deleteLegacy.risky = true;
             deleteLegacy.major = kMajorSetInformation;
             deleteLegacy.desiredAccess = 0x00110000u;
             deleteLegacy.informationClass = 13;
@@ -778,7 +767,6 @@ namespace ks::file::irp
             deletePosix.id = IrpPresetDeletePosix;
             deletePosix.label = QStringLiteral("删除（POSIX / FileDispositionInformationEx）");
             deletePosix.description = QStringLiteral("POSIX 方式立即删除，不进回收站");
-            deletePosix.risky = true;
             deletePosix.major = kMajorSetInformation;
             deletePosix.desiredAccess = 0x00110000u;
             deletePosix.informationClass = 64;
@@ -790,7 +778,6 @@ namespace ks::file::irp
             truncate.id = IrpPresetTruncateZero;
             truncate.label = QStringLiteral("截断为 0 字节");
             truncate.description = QStringLiteral("清空文件内容，无法撤销");
-            truncate.risky = true;
             truncate.major = kMajorSetInformation;
             truncate.desiredAccess = 0x00100002u;
             truncate.informationClass = 20;
@@ -802,7 +789,6 @@ namespace ks::file::irp
             setNormal.id = IrpPresetSetNormalAttributes;
             setNormal.label = QStringLiteral("设置基本属性为 NORMAL");
             setNormal.description = QStringLiteral("清除只读、隐藏等属性，时间戳不变");
-            setNormal.risky = true;
             setNormal.major = kMajorSetInformation;
             setNormal.desiredAccess = 0x00100100u;
             setNormal.informationClass = 4;

@@ -597,12 +597,10 @@ void WinAPIDock::initializeUi()
         QStringLiteral("返回模板"),
         m_fakeReturnTypeCombo,
         QStringLiteral("只影响结果显示；只伪造返回值，不写输出参数"));
-    // 返回值替代原 API 的结果、直接改变目标程序看到的行为：标签用风险色标出。
-    ks::ui::ParameterFieldRow* const fakeReturnValueRow = fakeForm->addField(
+    fakeForm->addField(
         QStringLiteral("返回值"),
         m_fakeReturnValueEdit,
         QStringLiteral("十进制或 0x 十六进制，可填 -1；默认 0"));
-    fakeReturnValueRow->setRisky(true);
     fakeForm->addField(
         QStringLiteral("错误码类型"),
         m_fakeLastErrorKindCombo,

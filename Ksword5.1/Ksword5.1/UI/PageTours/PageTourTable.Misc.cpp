@@ -13,20 +13,21 @@ namespace ks::ui::page_tours
         // rows：本分组全部步骤；每行依次为 宿主键 / 页 id / 版本 / 目标 objectName / 标题 / 正文。
         static const QVector<PageTourRow> rows{
             // ---- 杂项 › 引导 ----
-            {"misc", "misc.boot", 1, "", "引导配置", "查看和修改系统启动配置（BCD）"},
-            {"misc", "misc.boot", 1, "ks_boot_entries", "引导项列表", "列出全部引导项，选中一项后在参数区编辑它的设置。"},
-            {"misc", "misc.boot", 1, "ks_boot_apply_entry", "应用当前条目", "把参数写入选中的引导项，会修改系统设置，需要重启才生效。"},
-            {"misc", "misc.boot", 1, "ks_boot_toolbar", "引导项操作", "可导出、导入、删除或设为默认，删除不可撤销，改错可能无法开机。"},
+            {"misc", "misc.boot", 2, "", "引导配置", "查看和修改系统启动配置（BCD）"},
+            {"misc", "misc.boot", 2, "ks_boot_entries", "引导项列表", "列出全部引导项，选中一项后在参数区编辑它的设置。"},
+            {"misc", "misc.boot", 2, "ks_boot_apply_entry", "应用当前条目", "把参数写入选中的引导项，会修改系统设置，需要重启才生效。"},
+            {"misc", "misc.boot", 2, "ks_boot_toolbar", "引导项操作", "可导出、导入、删除或设为默认，删除不可撤销。"},
             // ---- 杂项 › 声音来源 ----
             {"misc", "misc.sound", 1, "", "声音来源", "列出正在发出声音的程序，以及它们的音量和输出设备。"},
             {"misc", "misc.sound", 1, "ks_sound_source_table", "发声列表", "每行是一个音频会话，显示峰值、音量和所属程序。"},
             {"misc", "misc.sound", 1, "ks_sound_source_auto_refresh", "自动刷新", "勾选后页面打开期间每 1.5 秒自动采样一次。"},
             {"misc", "misc.sound", 1, "ks_sound_source_overview_preset", "切换列组", "用 A、B、C 切换要看的列，分别侧重概览、设备和来源。"},
             // ---- 杂项 › 系统变速 ----
-            {"misc", "misc.time", 1, "", "系统变速", "调快或调慢系统时间的流速"},
-            {"misc", "misc.time", 1, "ks_system_time_control", "设置倍率", "选择加速或减速，再填入 2 到 64 的整数倍率。"},
-            {"misc", "misc.time", 1, "ks_system_time_acknowledge", "风险确认", "勾选后才能应用变速，请先保存好手头的工作。"},
-            {"misc", "misc.time", 1, "ks_system_time_apply", "应用变速", "开始变速，可能导致系统卡死或蓝屏，用“恢复 1x”停回正常。"},
+            // 版本 2：“应用变速”一步去掉风险字样，看过旧版引导的用户再看一次。
+            {"misc", "misc.time", 2, "", "系统变速", "调快或调慢系统时间的流速"},
+            {"misc", "misc.time", 2, "ks_system_time_control", "设置倍率", "选择加速或减速，再填入 2 到 64 的整数倍率。"},
+            {"misc", "misc.time", 2, "ks_system_time_acknowledge", "风险确认", "勾选后才能应用变速，请先保存好手头的工作。"},
+            {"misc", "misc.time", 2, "ks_system_time_apply", "应用变速", "开始变速，用“恢复 1x”停回正常。"},
             // ---- 杂项 › 虚拟定位 ----
             {"misc", "misc.location", 1, "", "虚拟定位", "把指定坐标设为系统默认位置，只影响通过系统取位置的程序。"},
             {"misc", "misc.location", 1, "ks_virtual_location_input", "填写坐标", "先选坐标系，再填经纬度，也可以直接选预设地点。"},

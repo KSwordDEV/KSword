@@ -179,8 +179,6 @@ namespace ks::behavior_analysis
         void showSessionDetails();
         // 列出当前采样中由本次监控接管的进程（“名称（PID）”）；suspended 返回其中已挂起的数量。
         QStringList captureMemberLabels(int* suspended = nullptr) const;
-        // 高危会话动作的统一确认；返回用户是否确认。action 是按钮文字，risk 写后果与恢复方法。
-        bool confirmSessionAction(const QString& action, const QString& headline, const QString& risk);
         // —— 三屏切换（OfflineSegmentOverview.Screens.cpp）——
         // 创建三屏专用的会话行按钮（“返回结果”“导出报告”），接上导出器通知与启动进度通知；bar 为会话行控件。
         void createScreenActions(QWidget* bar);

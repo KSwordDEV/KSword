@@ -2,16 +2,12 @@
 
 #include "../Internationalization/LanguageManager.h"
 
-#include <QStringList>
-
 namespace ks::ui
 {
     namespace
     {
         // 标签组合的简写，只在本文件的表格里使用，便于一行看清一条目录。
         constexpr unsigned kNone = 0;
-        constexpr unsigned kRisk = FeatureHighRisk;
-        constexpr unsigned kExp = FeatureExperimental;
         constexpr unsigned kDrv = FeatureNeedsDriver;
     }
 
@@ -60,6 +56,8 @@ namespace ks::ui
             {FeatureGroup::KernelDriver, "kernel", "ipc", "IPC", "查看命名管道、ALPC 等进程通信对象", "", kDrv},
             {FeatureGroup::KernelDriver, "kernel", "audit.unified", "统一审计", "一键扫描各类内核钩子并按风险汇总", "", kDrv},
             {FeatureGroup::KernelDriver, "kernel", "audit.shadow", "Shadow 比较", "逐条对比服务表当前值与应属模块", "", kDrv},
+            // 虚拟化 Dock 没有其它目录条目，按用途归到内核与驱动组。
+            {FeatureGroup::KernelDriver, "hvm", "hvm.control", "虚拟化", "启用硬件虚拟化，在内核之下观察系统", "R-1|HVM", kDrv},
             // ---- 网络 ----
             {FeatureGroup::Network, "network", "traffic", "流量监控", "实时查看各进程的网络收发与数据包", "", kNone},
             // QoS 管理页用 Windows QoS 策略按程序限制上行带宽、加优先级标记；用户多半搜“限速”找它。
@@ -77,7 +75,7 @@ namespace ks::ui
             {FeatureGroup::Network, "network", "route", "路由表", "查看本机的网络路由规则", "", kNone},
             {FeatureGroup::Network, "network", "arp", "ARP缓存", "查看局域网地址与网卡地址的对应表", "", kNone},
             {FeatureGroup::Network, "network", "alive-hosts", "存活主机", "扫描局域网内在线的设备", "", kNone},
-            {FeatureGroup::Network, "network", "https", "HTTPS解析", "用本地代理解密 HTTPS 流量，需信任根证书", "", kRisk},
+            {FeatureGroup::Network, "network", "https", "HTTPS解析", "用本地代理解密 HTTPS 流量，需信任根证书", "", kNone},
             // ---- 文件、注册表与系统 ----
             // 文件解锁、强制删除、重启后删除与哈希计算都在文件管理的右键菜单里，按用户常搜的说法给别名。
             {FeatureGroup::FileSystem, "file", "file.tab.manager", "文件管理", "浏览和管理文件，查看占用与属性", "解锁|文件解锁|强制删除|删不掉|文件占用|重启后删除|哈希|MD5|SHA256", kNone},
@@ -103,15 +101,23 @@ namespace ks::ui
             {FeatureGroup::FileSystem, "misc", "misc.plugin", "插件", "显示已安装的页签插件，没有时可打开插件管理", "页签插件|扩展|plugin", kNone},
             {FeatureGroup::FileSystem, "kernel", "misc.vbs", "VBS/HVCI", "查看内存完整性等保护是否真正在运行", "", kDrv},
             {FeatureGroup::FileSystem, "kernel", "misc.integrity", "代码完整性", "比对模块代码与磁盘文件，找出被改写处", "", kDrv},
-            {FeatureGroup::FileSystem, "misc", "misc.boot", "引导", "查看和修改系统启动配置（BCD）", "BCD", kRisk},
-            {FeatureGroup::FileSystem, "misc", "misc.dse", "禁用签名验证", "关闭驱动签名检查，会降低系统安全性", "DSE", kRisk},
-            {FeatureGroup::FileSystem, "misc", "misc.disk", "磁盘编辑", "按扇区查看磁盘，解锁后才可写回", "", kRisk},
-            // 存储控制器页直接操作控制器硬件，写入可能损坏磁盘数据，标高危；依赖驱动的存储控制器接口。
-            {FeatureGroup::FileSystem, "file", "file.tab.storage_controller", "存储控制器", "直接查看磁盘控制器，写入可能损坏数据", "NVMe|AHCI|磁盘控制器", kRisk | kDrv},
-            {FeatureGroup::FileSystem, "misc", "misc.time", "系统变速", "调快或调慢系统时间的流速", "", kRisk | kDrv},
-            {FeatureGroup::FileSystem, "hardware", "hardware.tab.hwid", "硬件标识设置", "查看和调整磁盘与网卡的硬件标识", "HWID", kRisk},
-            {FeatureGroup::FileSystem, "file", "file.tab.irpbuilder", "IRP 构造", "手工构造请求直接发给驱动，用于调试", "", kRisk | kDrv},
-            {FeatureGroup::FileSystem, "driver", "operations", "驱动操作", "加载、卸载或修改驱动服务", "", kRisk},
+            {FeatureGroup::FileSystem, "misc", "misc.boot", "引导", "查看和修改系统启动配置（BCD）", "BCD", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.dse", "禁用签名验证", "关闭驱动签名检查", "DSE", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.disk", "磁盘编辑", "按扇区查看磁盘，解锁后才可写回", "", kNone},
+            // 存储控制器页依赖驱动的存储控制器接口。
+            {FeatureGroup::FileSystem, "file", "file.tab.storage_controller", "存储控制器", "直接查看磁盘控制器", "NVMe|AHCI|磁盘控制器", kDrv},
+            {FeatureGroup::FileSystem, "misc", "misc.time", "系统变速", "调快或调慢系统时间的流速", "", kDrv},
+            // 杂项 Dock 的其余页：与上面的杂项条目放在同一组。
+            {FeatureGroup::FileSystem, "misc", "misc.hvci", "HVCI 绕过", "验证内存完整性保护能否被绕过的实验", "", kDrv},
+            {FeatureGroup::FileSystem, "misc", "misc.rxpf", "RXPF 模拟", "在禁止执行的页面上模拟执行指令的实验", "", kDrv},
+            {FeatureGroup::FileSystem, "misc", "misc.bugcheck", "蓝屏诊断", "记录蓝屏前的现场，帮助查找原因", "", kDrv},
+            {FeatureGroup::FileSystem, "misc", "misc.cks", "CKS 管理", "让系统信任指定的内核签名证书", "", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.injection", "DWM / Win32k 注入", "向桌面合成或图形子系统注入代码的实验", "", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.render", "渲染基准", "测量界面重绘、拖动和合成的耗时", "", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.theme", "主题检查", "检查界面在各主题下的文字对比度", "", kNone},
+            {FeatureGroup::FileSystem, "hardware", "hardware.tab.hwid", "硬件标识设置", "查看和调整磁盘与网卡的硬件标识", "HWID", kNone},
+            {FeatureGroup::FileSystem, "file", "file.tab.irpbuilder", "IRP 构造", "手工构造请求直接发给驱动，用于调试", "", kDrv},
+            {FeatureGroup::FileSystem, "driver", "operations", "驱动操作", "加载、卸载或修改驱动服务", "", kNone},
             // ---- 监控与分析 ----
             {FeatureGroup::Monitor, "monitor", "ark-risk", "ARK 风险中心", "汇总各项内核检查发现的风险", "风险", kDrv},
             // 性能监控在硬件 Dock，按用途归到监控组。
@@ -139,19 +145,10 @@ namespace ks::ui
             {FeatureGroup::Monitor, "memory", "search", "内存搜索", "在进程内存中搜索数值或文本", "", kNone},
             {FeatureGroup::Monitor, "memory", "workbench", "内存工作台", "以十六进制和反汇编方式查看、修改内存", "", kNone},
             {FeatureGroup::Monitor, "memory", "system_audit", "系统内存审计", "查看内核池、大块分配和进程内存占用", "Pool 标签|Big Pool|内核池|内存泄漏", kNone},
+            // 内存 Dock 的 DDMA 与内存调试页：与上面的内存条目放在同一组。
+            {FeatureGroup::Monitor, "memory", "ddma", "DDMA", "借助磁盘 DMA 读写物理内存", "", kNone},
+            {FeatureGroup::Monitor, "memory", "memory_debug", "内存调试", "不附加调试器，控制进程运行并查看内存", "", kDrv},
             {FeatureGroup::Monitor, "kernel", "misc.knowledge", "内核知识", "查阅内核结构和机制的说明", "", kNone},
-            // ---- 实验室 ----
-            {FeatureGroup::Lab, "misc", "misc.hvci", "HVCI 绕过", "验证内存完整性保护能否被绕过的实验", "", kExp | kRisk | kDrv},
-            {FeatureGroup::Lab, "misc", "misc.rxpf", "RXPF 模拟", "在禁止执行的页面上模拟执行指令的实验", "", kExp | kRisk | kDrv},
-            {FeatureGroup::Lab, "misc", "misc.bugcheck", "蓝屏诊断", "记录蓝屏前的现场，帮助查找原因", "", kExp | kDrv},
-            {FeatureGroup::Lab, "misc", "misc.cks", "CKS 管理", "让系统信任指定的内核签名证书", "", kExp | kRisk},
-            {FeatureGroup::Lab, "misc", "misc.injection", "DWM / Win32k 注入", "向桌面合成或图形子系统注入代码的实验", "", kExp | kRisk},
-            {FeatureGroup::Lab, "misc", "misc.render", "渲染基准", "测量界面重绘、拖动和合成的耗时", "", kExp},
-            {FeatureGroup::Lab, "misc", "misc.theme", "主题检查", "检查界面在各主题下的文字对比度", "", kExp},
-            {FeatureGroup::Lab, "hvm", "hvm.control", "虚拟化", "启用硬件虚拟化，在内核之下观察系统", "R-1|HVM", kExp | kRisk | kDrv},
-            {FeatureGroup::Lab, "memory", "ddma", "DDMA", "借助磁盘 DMA 读写物理内存", "", kExp | kRisk},
-            {FeatureGroup::Lab, "memory", "memory_debug", "内存调试", "不附加调试器，控制进程运行并查看内存", "", kExp | kDrv},
-            {FeatureGroup::Lab, "", "ksMenuKernelHookWizardAction", "内核 Hook 向导", "分步完成内核挂钩实验的准备和清理", "", kExp | kRisk | kDrv},
             // ---- 工具与设置（标题栏菜单项）----
             {FeatureGroup::Tools, "", "ksMenuSettingsAction", "设置", "调整界面、启动和语言等选项", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuPluginManagerAction", "插件管理", "安装、启用或移除插件", "", kNone},
@@ -159,6 +156,8 @@ namespace ks::ui
             {FeatureGroup::Tools, "", "ksMenuShortcutManagerAction", "快捷键管理", "查看和修改 KSword 的快捷键", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuBackgroundTasksAction", "后台任务", "查看在后台运行的任务，可暂停或停止", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuPersistenceManagerAction", "KSword 留下的内容", "查看 KSword 写在本机的内容，可删除或退出时删除", "持久化|持久化内容管理|清理|残留|痕迹|cleanup|leftover|saved data", kNone},
+            // 内核 Hook 向导在标题栏“工具”菜单里排第一项，紧挨救援模式。
+            {FeatureGroup::Tools, "", "ksMenuKernelHookWizardAction", "内核 Hook 向导", "分步完成内核挂钩实验的准备和清理", "", kDrv},
             {FeatureGroup::Tools, "", "ksMenuRescueAction", "救援模式", "在独立桌面启动管理员实例，界面卡住时使用", "SOS", kNone},
             {FeatureGroup::Tools, "", "ksMenuSecureDeskAction", "KSword 安全桌面", "从系统安全桌面打开 KSword", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuTaskbarAction", "桌面状态条", "在桌面上随时看时间、CPU 占用、网速和通知", "Taskbar|任务栏|顶部状态条", kNone},
@@ -185,8 +184,6 @@ namespace ks::ui
             return ks::i18n::sourceText(QStringLiteral("文件、注册表与系统"));
         case FeatureGroup::Monitor:
             return ks::i18n::sourceText(QStringLiteral("监控与分析"));
-        case FeatureGroup::Lab:
-            return ks::i18n::sourceText(QStringLiteral("实验室"));
         case FeatureGroup::Tools:
             return ks::i18n::sourceText(QStringLiteral("工具与设置"));
         case FeatureGroup::Count:
@@ -212,8 +209,6 @@ namespace ks::ui
             return QStringLiteral(":/Icon/disk_storage.svg");
         case FeatureGroup::Monitor:
             return QStringLiteral(":/Icon/process_performance.svg");
-        case FeatureGroup::Lab:
-            return QStringLiteral(":/Icon/memwb_mode_immediate.svg");
         case FeatureGroup::Tools:
             return QStringLiteral(":/Icon/disk_tools.svg");
         case FeatureGroup::Count:
@@ -240,21 +235,12 @@ namespace ks::ui
 
     QString FeatureEntryTagText(const FeatureEntry& entry)
     {
-        // 标签按“高危 · 实验 · 需驱动”的固定顺序拼接。
-        QStringList tags;
-        if ((entry.flags & FeatureHighRisk) != 0)
-        {
-            tags << ks::i18n::sourceText(QStringLiteral("高危"));
-        }
-        if ((entry.flags & FeatureExperimental) != 0)
-        {
-            tags << ks::i18n::sourceText(QStringLiteral("实验"));
-        }
+        // 目前只有“需驱动”一种标签；没有标签时返回空串。
         if ((entry.flags & FeatureNeedsDriver) != 0)
         {
-            tags << ks::i18n::sourceText(QStringLiteral("需驱动"));
+            return ks::i18n::sourceText(QStringLiteral("需驱动"));
         }
-        return tags.join(QStringLiteral(" · "));
+        return QString();
     }
 
     QString FeatureCatalogPageKey(const QString& dockKey, const QString& pageId)

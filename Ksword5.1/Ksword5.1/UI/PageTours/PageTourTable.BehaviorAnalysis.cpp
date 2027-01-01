@@ -26,12 +26,13 @@ namespace ks::ui::page_tours
             {"monitor", "monitor.behavior_analysis.samples", 1, "behavior_analysis_new_scan", "开始监控", "转到监控与事件页，选择目标后开始新一次监控。"},
             // ---- 监控 › 行为分析 › 监控与事件 ----
             // 版本 2：页面改为按状态分三屏，第一步改指“监控方式”分区，看过旧版引导的用户再看一次。
-            {"monitor", "monitor.behavior_analysis.overview", 2, "", "监控与事件", "选择目标开始监控，事件和关系会实时显示在这里。"},
+            // 版本 3：开始监控不再先确认，“开始监控”一步去掉相应说明。
+            {"monitor", "monitor.behavior_analysis.overview", 3, "", "监控与事件", "选择目标开始监控，事件和关系会实时显示在这里。"},
             // 开始表单屏首次进入即可见：指向“监控方式”分区（原开关按钮在开始表单屏隐藏）。
-            {"monitor", "monitor.behavior_analysis.overview", 2, "behavior_analysis_start_modes", "开始监控", "先选启动程序、附加进程等方式，再填写目标；注入类方式会先确认。"},
-            {"monitor", "monitor.behavior_analysis.overview", 2, "aa_overview_session_bar", "会话操作", "监控进行中可在这里暂停、继续、结束，或打开会话详情。"},
-            {"monitor", "monitor.behavior_analysis.overview", 2, "aa_archive_event_table", "事件列表", "每行是一条记录，右键可转到进程、文件或注册表。"},
-            {"monitor", "monitor.behavior_analysis.overview", 2, "aa_propagation_fullscreen", "关系图", "查看进程之间的创建、写入和执行关系。"},
+            {"monitor", "monitor.behavior_analysis.overview", 3, "behavior_analysis_start_modes", "开始监控", "先选启动程序、附加进程等方式，再填写目标。"},
+            {"monitor", "monitor.behavior_analysis.overview", 3, "aa_overview_session_bar", "会话操作", "监控进行中可在这里暂停、继续、结束，或打开会话详情。"},
+            {"monitor", "monitor.behavior_analysis.overview", 3, "aa_archive_event_table", "事件列表", "每行是一条记录，右键可转到进程、文件或注册表。"},
+            {"monitor", "monitor.behavior_analysis.overview", 3, "aa_propagation_fullscreen", "关系图", "查看进程之间的创建、写入和执行关系。"},
             // ---- 监控 › 行为分析 › 断点 ----
             {"monitor", "monitor.behavior_analysis.breakpoints", 1, "", "断点", "在代码位置或内存写入时暂停目标，停下后查看现场。"},
             {"monitor", "monitor.behavior_analysis.breakpoints", 1, "behavior_analysis_breakpoint_steps", "操作步骤", "按顺序选进程或程序、选位置、启动，停下后查看或继续。"},

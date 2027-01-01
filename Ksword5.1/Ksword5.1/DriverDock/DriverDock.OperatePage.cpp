@@ -5,8 +5,7 @@
 // 作用：构建 DriverDock 的“驱动操作”页（原 DriverDock.Ui.cpp 中的裸网格表单）。
 // 1) 页面使用共享 ParameterWorkspace：参数正文独立滚动，执行动作固定在动作栏，日志占结果区；
 // 2) 参数按用途分两区：“服务标识”（服务名用于全部操作）与“驱动文件与启动方式”（仅注册/更新写入）；
-// 3) 启动类型、错误控制使用 EnumValueCombo：每个选项带一句说明，BOOT/SYSTEM 启动与
-//    SEVERE/CRITICAL 错误控制标为风险项（可能导致无法开机），字段标签随之变为危险色；
+// 3) 启动类型、错误控制使用 EnumValueCombo：每个选项带一句说明，选项均按普通项显示；
 // 4) 控件成员、对象层级与信号接线保持原样：提交仍读取 currentData()（Qt::UserRole 中的 SCM 数值），
 //    服务表回填仍用 findData()，五个按钮仍由 DriverDock.Ui.cpp 的原接线驱动。
 // ============================================================
@@ -144,7 +143,7 @@ void DriverDock::initializeOperateTab()
     ks::ui::ParameterForm* startForm = createOperateSection(
         driverText("driver.form.section.start", QStringLiteral("驱动文件与启动方式")),
         driverText("driver.form.section.start.description",
-            QStringLiteral("注册或更新时写入；引导或系统启动的驱动出错可能导致无法开机")),
+            QStringLiteral("注册或更新时写入")),
         m_operatePage,
         &startSection);
 
@@ -168,7 +167,7 @@ void DriverDock::initializeOperateTab()
         driverText("driver.form.help.binary_path",
             QStringLiteral("完整 .sys 路径，也可用 \\SystemRoot\\ 开头")));
 
-    // 启动类型：选项说明随选择显示在字段下方；引导/系统启动为风险项。
+    // 启动类型：选项说明随选择显示在字段下方。
     auto* startTypeCombo = new ks::ui::EnumValueCombo(startForm);
     // 逐页引导目标：启动类型下拉框。
     startTypeCombo->setProperty("ks_tour_target", QStringLiteral("ks_driver_operate_start_type"));
@@ -176,10 +175,10 @@ void DriverDock::initializeOperateTab()
     startTypeCombo->setValueDisplayRadix(0);
     addServiceEnumOption(startTypeCombo, SERVICE_BOOT_START,
         QStringLiteral("引导启动（BOOT）"),
-        QStringLiteral("由启动加载器加载；驱动出错可能导致无法开机"), true);
+        QStringLiteral("由启动加载器加载"), false);
     addServiceEnumOption(startTypeCombo, SERVICE_SYSTEM_START,
         QStringLiteral("系统启动（SYSTEM）"),
-        QStringLiteral("内核初始化时加载；驱动出错可能导致无法开机"), true);
+        QStringLiteral("内核初始化时加载"), false);
     addServiceEnumOption(startTypeCombo, SERVICE_AUTO_START,
         QStringLiteral("自动启动（AUTO）"),
         QStringLiteral("开机后由服务管理器自动加载"), false);
@@ -198,7 +197,7 @@ void DriverDock::initializeOperateTab()
     startTypeRow->setToolTip(driverText("driver.form.tooltip.start_type",
         QStringLiteral("决定 Windows 何时加载此驱动")));
 
-    // 错误控制：驱动加载失败时系统的处理方式；严重/致命为风险项。
+    // 错误控制：驱动加载失败时系统的处理方式。
     auto* errorControlCombo = new ks::ui::EnumValueCombo(startForm);
     errorControlCombo->setRawInputAllowed(false);
     errorControlCombo->setValueDisplayRadix(0);
@@ -210,10 +209,10 @@ void DriverDock::initializeOperateTab()
         QStringLiteral("加载失败时记录错误并继续开机"), false);
     addServiceEnumOption(errorControlCombo, SERVICE_ERROR_SEVERE,
         QStringLiteral("严重（SEVERE）"),
-        QStringLiteral("加载失败时重启并改用上次正确的配置"), true);
+        QStringLiteral("加载失败时重启并改用上次正确的配置"), false);
     addServiceEnumOption(errorControlCombo, SERVICE_ERROR_CRITICAL,
         QStringLiteral("致命（CRITICAL）"),
-        QStringLiteral("加载失败时重启回退；回退仍失败则无法开机"), true);
+        QStringLiteral("加载失败时重启回退；回退仍失败则无法开机"), false);
     // 默认值与旧表单相同：列表第一项“忽略”。
     errorControlCombo->setValue(static_cast<qint64>(SERVICE_ERROR_IGNORE));
     m_errorControlCombo = errorControlCombo;
@@ -230,7 +229,7 @@ void DriverDock::initializeOperateTab()
     ks::ui::ArrangeParameterColumns(workspace->parameters(), { identitySection }, { startSection }, 300);
 
     // ===================== 固定动作栏 =====================
-    // 顺序沿用旧页面：注册/更新、挂载、卸载、删除、刷新状态；注册为主动作，删除为危险动作。
+    // 顺序沿用旧页面：注册/更新、挂载、卸载、删除、刷新状态；注册为主动作，其余为普通动作。
     m_registerOrUpdateButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/codeeditor_save.svg"),
         driverText("driver.form.register_update", QStringLiteral("注册/更新")),
@@ -248,12 +247,11 @@ void DriverDock::initializeOperateTab()
         driverText("driver.form.unload", QStringLiteral("卸载")),
         driverText("driver.form.unload.tooltip", QStringLiteral("卸载（停止）驱动服务")),
         ks::ui::FlatButtonTone::Neutral);
-    // 与“清空调试输出”按钮区分；沿用项目中删除类操作（注册表值、引导项等）通用的图标。
     m_deleteServiceButton = createOperateActionButton(m_operatePage,
-        QStringLiteral(":/Icon/process_terminate.svg"),
+        QStringLiteral(":/Icon/log_clear.svg"),
         driverText("driver.form.delete", QStringLiteral("删除注册")),
         driverText("driver.form.delete.tooltip", QStringLiteral("删除驱动服务注册")),
-        ks::ui::FlatButtonTone::Danger);
+        ks::ui::FlatButtonTone::Neutral);
     m_refreshStateButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/process_refresh.svg"),
         driverText("driver.form.refresh_state", QStringLiteral("刷新状态")),

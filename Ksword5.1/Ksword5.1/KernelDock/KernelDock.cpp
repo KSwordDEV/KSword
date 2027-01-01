@@ -11,7 +11,6 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ThemeBinding.h"
 #include "../UI/ThemeAccentIcon.h"
-#include "../UI/FeatureRiskTabMarker.h" // 高危/实验页签的统一警告图标（按功能目录标签取）。
 #include "../UI/ThemeItemForeground.h"
 #include "../UI/InlineProgressStripHost.h" // 页内进度行登记：对象命名空间、原子表、历史 NtQuery 三页的刷新进度。
 
@@ -242,47 +241,6 @@ namespace
     QIcon selectedTabIcon(const QString& iconPath)
     {
         return ks::ui::MakeThemeTabAccentIcon(QIcon(iconPath), QColor());
-    }
-
-    // kVbsPostureTabIconPath：VBS/HVCI 只读体检页签图标（盾牌轮廓），与旁边两个高危实验页的警告图标区分开。
-    constexpr char kVbsPostureTabIconPath[] = ":/Icon/process_uncritical.svg";
-
-    // kHvciBypassFallbackIconPath / kRxpfFallbackIconPath：功能目录没给两个实验页标风险时沿用的原图标。
-    constexpr char kHvciBypassFallbackIconPath[] = ":/Icon/process_priority.svg";
-    constexpr char kRxpfFallbackIconPath[] = ":/Icon/development/terminal_line.svg";
-
-    // miscDuplicateRiskTabIcon：
-    // - 作用：内核 › 杂项里与杂项 Dock 同名的实验页（HVCI 绕过、RXPF 模拟）使用的页签图标；
-    //   按功能目录里杂项那一项的“高危 / 实验”标签取统一标识图标，两处入口看到的是同一个警告图标；
-    // - 调用方式：由下面的 hvciBypassTabIcon / rxpfTabIcon 调用；
-    // - 入参 miscPageId：功能目录里杂项 Dock 的页 id（如 "misc.hvci"）；fallbackIconPath：目录没标时使用的原图标；
-    // - 返回：已按当前主题校准的页签图标。
-    QIcon miscDuplicateRiskTabIcon(const char* miscPageId, const char* fallbackIconPath)
-    {
-        // riskIcon：目录标为高危时为警告图标，只标实验时为实验室图标，没标时为原图标。
-        const QIcon riskIcon = ks::ui::FeatureRiskTabIcon(
-            "misc",
-            miscPageId,
-            QIcon(QString::fromLatin1(fallbackIconPath)));
-        return ks::ui::MakeThemeTabAccentIcon(riskIcon, QColor());
-    }
-
-    // hvciBypassTabIcon：
-    // - 作用：内核 › 杂项 › HVCI 绕过 页签图标（与杂项 Dock 同名页同一标识）；
-    // - 调用方式：页签创建与 updateTabIconContrast 的普通态、选中态重绘都调用这一处；
-    // - 返回：已按当前主题校准的页签图标。
-    QIcon hvciBypassTabIcon()
-    {
-        return miscDuplicateRiskTabIcon("misc.hvci", kHvciBypassFallbackIconPath);
-    }
-
-    // rxpfTabIcon：
-    // - 作用：内核 › 杂项 › RXPF 模拟 页签图标（与杂项 Dock 同名页同一标识）；
-    // - 调用方式：同 hvciBypassTabIcon；
-    // - 返回：已按当前主题校准的页签图标。
-    QIcon rxpfTabIcon()
-    {
-        return miscDuplicateRiskTabIcon("misc.rxpf", kRxpfFallbackIconPath);
     }
 
 }
@@ -655,11 +613,9 @@ void KernelDock::initializeUi()
     m_miscTabIndex = ksword::kernel_navigation::addTab(m_tabWidget, m_miscPage,
         tabIcon(QStringLiteral(":/Icon/process_details.svg")),
         "misc");
-    // 悬停说明点明这里还有两个高危实验页（与杂项中的同名页相同），进入前心里有数。
     m_tabWidget->setTabToolTip(
         m_miscTabIndex,
-        ks::i18n::sourceText(QStringLiteral(
-            "历史 NtQuery、内核知识、代码完整性、VBS/HVCI，以及“HVCI 绕过”“RXPF 模拟”两个高危实验页")));
+        kernelText("kernel.main.tab.misc.tooltip", QStringLiteral("历史 NtQuery、内核知识、代码完整性与 VBS/HVCI")));
 
     // I/O 管理把原顶层 SSDT、SSSDT、IDT/GDT 收拢为横向子页，并追加 IOCTLS 解码器。
     m_ioManagementTabIndex = ksword::kernel_navigation::addTab(m_tabWidget, m_ioManagementPage,
@@ -675,7 +631,7 @@ void KernelDock::initializeUi()
     m_inlineHookTabIndex = ksword::kernel_navigation::addTab(m_kernelAuditInnerTabWidget, m_inlineHookPage,
         tabIcon(QStringLiteral(":/Icon/process_critical.svg")),
         "audit.inline");
-    m_kernelAuditInnerTabWidget->setTabToolTip(m_inlineHookTabIndex, kernelText("kernel.main.tab.inline_hook.tooltip", QStringLiteral("扫描内核模块导出函数开头的跳转补丁，可用 NOP 覆盖选中项")));
+    m_kernelAuditInnerTabWidget->setTabToolTip(m_inlineHookTabIndex, kernelText("kernel.main.tab.inline_hook.tooltip", QStringLiteral("扫描内核模块导出函数头部跳转补丁，并提供 force 后 NOP 摘除")));
 
     m_iatEatHookTabIndex = ksword::kernel_navigation::addTab(m_kernelAuditInnerTabWidget, m_iatEatHookPage,
         tabIcon(QStringLiteral(":/Icon/process_details.svg")),
@@ -770,9 +726,8 @@ void KernelDock::initializeUi()
             "kernel.main.tab.text_integrity.tooltip",
             QStringLiteral("把每个已加载模块的可执行节与重定位后的磁盘净映像全量逐字节比对，区分动态重定位位点与无法解释的代码改写")));
 
-    // VBS/HVCI 是只读体检：用盾牌轮廓图标，和紧挨着的两个高危实验页（警告图标）区分开。
     m_vbsPostureTabIndex = ksword::kernel_navigation::addTab(m_miscInnerTabWidget, new KernelVbsPostureTab(m_miscInnerTabWidget),
-        tabIcon(QString::fromLatin1(kVbsPostureTabIconPath)),
+        tabIcon(QStringLiteral(":/Icon/process_priority.svg")),
         "misc.vbs");
     m_miscInnerTabWidget->setTabToolTip(
         m_vbsPostureTabIndex,
@@ -781,26 +736,24 @@ void KernelDock::initializeUi()
             QStringLiteral("区分 HVCI 策略位与运行时证据，识别「策略说开着但实际没跑」，并列出审计模式/测试签名/CI 调试等降级项")));
 
     // HVCI W^X 绕过实验页：standalone 页面，自管理 showEvent 首刷。
-    // 与杂项中的“HVCI 绕过”是同一个页面：图标按功能目录里杂项那一项的高危/实验标签取（统一警告图标），
-    // 页签位置与标题不变，老用户的入口保持原样。
     m_hvciBypassTabIndex = ksword::kernel_navigation::addTab(m_miscInnerTabWidget, new ks::misc::HvciBypassPage(m_miscInnerTabWidget),
-        hvciBypassTabIcon(),
+        tabIcon(QStringLiteral(":/Icon/process_priority.svg")),
         "misc.hvci");
-    // 悬停说明先写后果，再说明与杂项中的同名页相同。
     m_miscInnerTabWidget->setTabToolTip(
         m_hvciBypassTabIndex,
-        ks::i18n::sourceText(QStringLiteral(
-            "高危 · 实验：验证内存完整性保护能否被绕过，可能导致蓝屏或系统无法启动，建议先在虚拟机中试用；与杂项中的“HVCI 绕过”是同一个页面")));
+        kernelText(
+            "kernel.main.tab.hvci_bypass.tooltip",
+            QStringLiteral("HVCI W^X 保护绕过实验：通过 MmChangeImageProtection 与 MDL 别名验证写入可执行内存")));
 
     // RXPF 页错误模拟页：standalone 页面，自管理 showEvent 首刷。
-    // 与杂项中的“RXPF 模拟”是同一个页面：图标同样按杂项那一项的目录标签取，位置与标题不变。
     m_rxpfTabIndex = ksword::kernel_navigation::addTab(m_miscInnerTabWidget, new ks::misc::RxpfPage(m_miscInnerTabWidget),
-        rxpfTabIcon(),
+        tabIcon(QStringLiteral(":/Icon/development/terminal_line.svg")),
         "misc.rxpf");
     m_miscInnerTabWidget->setTabToolTip(
         m_rxpfTabIndex,
-        ks::i18n::sourceText(QStringLiteral(
-            "高危 · 实验：在禁止执行的内存页上模拟执行指令，可能导致蓝屏或系统无法启动，建议先在虚拟机中试用；与杂项中的“RXPF 模拟”是同一个页面")));
+        kernelText(
+            "kernel.main.tab.rxpf.tooltip",
+            QStringLiteral("RX 页错误模拟：通过影子 IDT 与指令模拟器在 NX 页上截获并模拟执行")));
 
     m_timerDpcTabIndex = ksword::kernel_navigation::addTab(m_tabWidget, m_timerDpcPage,
         tabIcon(QStringLiteral(":/Icon/process_threads.svg")),
@@ -939,10 +892,9 @@ void KernelDock::updateTabIconContrast()
     {
         m_miscInnerTabWidget->setTabIcon(m_ntQueryTabIndex, tabIcon(QStringLiteral(":/Icon/process_details.svg")));
         m_miscInnerTabWidget->setTabIcon(m_textIntegrityTabIndex, tabIcon(QStringLiteral(":/Icon/process_details.svg")));
-        // VBS/HVCI 体检用盾牌图标；两个实验页与页签创建时一致，按功能目录标签取统一警告图标。
-        m_miscInnerTabWidget->setTabIcon(m_vbsPostureTabIndex, tabIcon(QString::fromLatin1(kVbsPostureTabIconPath)));
-        m_miscInnerTabWidget->setTabIcon(m_hvciBypassTabIndex, hvciBypassTabIcon());
-        m_miscInnerTabWidget->setTabIcon(m_rxpfTabIndex, rxpfTabIcon());
+        m_miscInnerTabWidget->setTabIcon(m_vbsPostureTabIndex, tabIcon(QStringLiteral(":/Icon/process_priority.svg")));
+        m_miscInnerTabWidget->setTabIcon(m_hvciBypassTabIndex, tabIcon(QStringLiteral(":/Icon/process_priority.svg")));
+        m_miscInnerTabWidget->setTabIcon(m_rxpfTabIndex, tabIcon(QStringLiteral(":/Icon/development/terminal_line.svg")));
         m_miscInnerTabWidget->setTabIcon(m_knowledgeTabIndex, tabIcon(QStringLiteral(":/Icon/knowledge_book.svg")));
     }
 
@@ -1000,7 +952,7 @@ void KernelDock::updateTabIconContrast()
         }
         else if (miscCurrentIndex == m_vbsPostureTabIndex)
         {
-            m_miscInnerTabWidget->setTabIcon(miscCurrentIndex, selectedTabIcon(QString::fromLatin1(kVbsPostureTabIconPath)));
+            m_miscInnerTabWidget->setTabIcon(miscCurrentIndex, selectedTabIcon(QStringLiteral(":/Icon/process_priority.svg")));
         }
         else if (miscCurrentIndex == m_knowledgeTabIndex)
         {
@@ -1008,12 +960,11 @@ void KernelDock::updateTabIconContrast()
         }
         else if (miscCurrentIndex == m_hvciBypassTabIndex)
         {
-            // 选中态同样保留统一警告图标，不能在选中时退回旧图标。
-            m_miscInnerTabWidget->setTabIcon(miscCurrentIndex, hvciBypassTabIcon());
+            m_miscInnerTabWidget->setTabIcon(miscCurrentIndex, selectedTabIcon(QStringLiteral(":/Icon/process_priority.svg")));
         }
         else if (miscCurrentIndex == m_rxpfTabIndex)
         {
-            m_miscInnerTabWidget->setTabIcon(miscCurrentIndex, rxpfTabIcon());
+            m_miscInnerTabWidget->setTabIcon(miscCurrentIndex, selectedTabIcon(QStringLiteral(":/Icon/development/terminal_line.svg")));
         }
     }
 }

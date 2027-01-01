@@ -219,7 +219,7 @@ void BootEditorTab::initializeParameterSections(ks::ui::ParameterWorkspace* work
     parameterLayout->addWidget(basicGroup);
 
     // ===================== 启动文件位置 =====================
-    // 四个位置元素填错都会让该条目无法启动，标签统一标为风险。
+    // 四个位置元素：启动设备、加载器路径、系统设备与系统目录，留空的不写入。
     ks::ui::ParameterForm* locationForm = nullptr;
     QGroupBox* locationGroup = createSection(
         sectionParent, BootSearchText::LocationSection, BootSearchText::LocationNote, &locationForm);
@@ -243,7 +243,6 @@ void BootEditorTab::initializeParameterSections(ks::ui::ParameterWorkspace* work
     {
         ks::ui::ParameterFieldRow* row = locationForm->addField(
             bootSearchSource(spec.caption), spec.edit, bootSearchSource(spec.help));
-        row->setRisky(true);
         tagRow(row, spec.caption, spec.help);
     }
     ks::ui::StyleParameterSection(locationGroup);
@@ -267,7 +266,7 @@ void BootEditorTab::initializeParameterSections(ks::ui::ParameterWorkspace* work
     parameterLayout->addWidget(bootMgrGroup);
 
     // ===================== 安全与调试（默认展开） =====================
-    // 这些开关会削弱系统防护，前两项标为风险。
+    // 测试签名、完整性检查、内核调试与 NX 策略。
     ks::ui::ParameterForm* flagsForm = nullptr;
     QGroupBox* flagGroup = createSection(
         sectionParent, BootSearchText::FlagsSection, BootSearchText::FlagsNote, &flagsForm);
@@ -279,11 +278,9 @@ void BootEditorTab::initializeParameterSections(ks::ui::ParameterWorkspace* work
     m_debugCheck->setObjectName(bootSearchTarget(BootSearchText::Debug));
     ks::ui::ParameterFieldRow* testSigningRow = flagsForm->addWideField(
         m_testSigningCheck, bootSearchSource(BootSearchText::TestSigningHelp));
-    testSigningRow->setRisky(true);
     tagRow(testSigningRow, BootSearchText::Count, BootSearchText::TestSigningHelp);
     ks::ui::ParameterFieldRow* noIntegrityRow = flagsForm->addWideField(
         m_noIntegrityCheck, bootSearchSource(BootSearchText::NoIntegrityHelp));
-    noIntegrityRow->setRisky(true);
     tagRow(noIntegrityRow, BootSearchText::Count, BootSearchText::NoIntegrityHelp);
     tagRow(flagsForm->addWideField(m_debugCheck, bootSearchSource(BootSearchText::DebugHelp)),
         BootSearchText::Count, BootSearchText::DebugHelp);
@@ -300,7 +297,7 @@ void BootEditorTab::initializeParameterSections(ks::ui::ParameterWorkspace* work
         addBcdOption(nxCombo, 3, BootSearchText::NxAlwaysOn,
             QStringLiteral("始终保护全部程序，不允许排除"), QStringLiteral("AlwaysOn"), false);
         addBcdOption(nxCombo, 4, BootSearchText::NxAlwaysOff,
-            QStringLiteral("关闭数据执行保护，降低系统防护"), QStringLiteral("AlwaysOff"), true);
+            QStringLiteral("关闭数据执行保护，降低系统防护"), QStringLiteral("AlwaysOff"), false);
         m_nxPolicyCombo = nxCombo;
     }
     tagRow(flagsForm->addField(bootSearchSource(BootSearchText::NxCaption), m_nxPolicyCombo),

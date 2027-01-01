@@ -11,7 +11,6 @@
 #include "UI/UI_All.h"
 #include "UI/ThemeBinding.h"
 #include "UI/PrimaryPageStyle.h"
-#include "UI/ThemeAccentIcon.h" // ks::ui::MakeThemeAccentIcon：搜索结果右键删除项按共享 Danger 语义色绘制图标
 #include <QScrollArea>
 #include <QTabBar>
 #include <QCompleter>
@@ -717,8 +716,8 @@ void RegistryDock::initializeConnections()
     connect(m_searchResultTable, &QTableWidget::customContextMenuRequested, this, [this, locateSearchResultInTree](const QPoint& pos) {
         // 搜索结果菜单：
         // - 输入：用户在搜索结果表中的右键位置；
-        // - 处理：同步当前行；第一项“在树中定位”，中间“复制当前行”，
-        //   分隔线后是两个删除（值命中可按行保存的原始目标删除值，键命中可删除键）。
+        // - 处理：同步当前行，支持复制；值命中还可按行保存的原始目标删除值，键命中可删除键；
+        //   最后一项“在树中定位”。
         // - 返回：无；删除走既有 R0 优先 / R3 回退路径。
         const QModelIndex hit = m_searchResultTable->indexAt(pos);
         if (hit.isValid()) m_searchResultTable->setCurrentCell(hit.row(), hit.column());
@@ -746,25 +745,17 @@ void RegistryDock::initializeConnections()
         QMenu menu(this);
         menu.setStyleSheet(KswordTheme::ContextMenuStyle());
 
-        // 第一组：定位与复制。
-        // locateAction：跳到该行对应的键，与双击行走同一个 locateSearchResultInTree。
-        QAction* locateAction = menu.addAction(QIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在树中定位"));
-        locateAction->setEnabled(pathItem != nullptr && !targetPath.isEmpty());
         QAction* copyRowAction = menu.addAction(QIcon(":/Icon/process_copy_row.svg"), QStringLiteral("复制当前行"));
         // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
         ks::ui::SetTableContextActionRole(copyRowAction, ks::ui::TableContextActionRole::CopyRows);
         copyRowAction->setEnabled(row >= 0);
-
-        // 第二组：删除，放在分隔线后面，与定位/复制分开，避免误点。
-        // deleteDangerIcon：两个删除项共用的危险语义图标，按共享 ErrorColor 绘制，不手写颜色。
-        const QIcon deleteDangerIcon = ks::ui::MakeThemeAccentIcon(
-            QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
-            KswordTheme::ErrorColor());
-        menu.addSeparator();
-        QAction* deleteValueAction = menu.addAction(deleteDangerIcon, QStringLiteral("删除该值"));
+        QAction* deleteValueAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), QStringLiteral("删除该值"));
         deleteValueAction->setEnabled(isValueResult && valueNameItem != nullptr);
-        QAction* deleteKeyAction = menu.addAction(deleteDangerIcon, QStringLiteral("删除该键（含子项）"));
+        QAction* deleteKeyAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), QStringLiteral("删除该键（含子项）"));
         deleteKeyAction->setEnabled(isKeyResult);
+        // locateAction：跳到该行对应的键，与双击行走同一个 locateSearchResultInTree；排在原有菜单项之后。
+        QAction* locateAction = menu.addAction(QIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在树中定位"));
+        locateAction->setEnabled(pathItem != nullptr && !targetPath.isEmpty());
 
         const QAction* action = menu.exec(m_searchResultTable->viewport()->mapToGlobal(pos));
         if (!guarded) return;

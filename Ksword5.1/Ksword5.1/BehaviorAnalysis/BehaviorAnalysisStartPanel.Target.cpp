@@ -1,7 +1,6 @@
 #include "../Framework.h"
 #include "BehaviorAnalysisStartPanel.h"
 
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/ProcessSelector.h"
@@ -11,16 +10,14 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
-#include <QDateTime>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
-#include <QTimeZone>
 #include <QUuid>
 
 // ============================================================
 // BehaviorAnalysisStartPanel.Target.cpp
-// 作用：开始面板里与“目标进程/线程选择、草稿校验、风险确认、开始按钮旁状态行”相关的实现。
+// 作用：开始面板里与“目标进程/线程选择、草稿校验、开始按钮旁状态行”相关的实现。
 // 构造与模式切换见 BehaviorAnalysisStartPanel.cpp。
 // ============================================================
 
@@ -29,19 +26,6 @@ namespace ks::behavior_analysis
 namespace
 {
     using ks::i18n::sourceText;
-
-    // LocalStartTime 作用：把进程创建 FILETIME（100ns，UTC）转成本地时间文字；0 返回空串。
-    QString LocalStartTime(quint64 creation)
-    {
-        if (creation == 0)
-        {
-            return {};
-        }
-        constexpr qint64 epochOffsetMillis = 11644473600000; // FILETIME 与 Unix 纪元的毫秒差。
-        const auto utc = QDateTime::fromMSecsSinceEpoch(
-            static_cast<qint64>(creation / 10000) - epochOffsetMillis, QTimeZone::utc());
-        return utc.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
 
     // ThreadRequest：线程列表读取请求，只含值。
     struct ThreadRequest
@@ -183,55 +167,7 @@ QString BehaviorAnalysisStartPanel::draftProblem(const AnalysisStartDraft& value
     return {};
 }
 
-// 附加、Shellcode、已有线程会向正在运行的进程注入监控组件，开始前写清目标、后果与能否撤销。
-bool BehaviorAnalysisStartPanel::confirmRisk(const AnalysisStartDraft& value)
-{
-    const bool attach = value.kind == AnalysisStartKind::AttachProcess; // 附加到进程。
-    const bool thread = value.kind == AnalysisStartKind::ExistingThread; // 附加到已有线程。
-    const bool shellcode = value.kind == AnalysisStartKind::Shellcode; // 执行用户字节。
-    if (!attach && !thread && !shellcode)
-    {
-        return true;
-    }
-    const QString name = value.processName.isEmpty() ? sourceText(QStringLiteral("未知进程")) : value.processName; // 确认框里的进程名。
-    QString target = sourceText(QStringLiteral("进程：%1（PID %2）")).arg(name).arg(value.pid); // 目标清单，逐行追加。
-    const QString started = LocalStartTime(value.processCreation); // 进程启动时间（本地）。
-    if (!started.isEmpty())
-    {
-        target += u'\n' + sourceText(QStringLiteral("启动于 %1")).arg(started);
-    }
-    if (!value.processPath.isEmpty())
-    {
-        target += u'\n' + sourceText(QStringLiteral("路径：%1")).arg(value.processPath);
-    }
-    if (thread)
-    {
-        target += u'\n' + sourceText(QStringLiteral("线程：TID %1")).arg(value.tid);
-    }
-    ks::ui::DestructiveConfirmRequest request; // 无“不再弹出”的确认，每次都问。
-    request.windowTitle = sourceText(QStringLiteral("确认注入监控组件"));
-    request.targetDescription = target;
-    if (shellcode)
-    {
-        request.headline = sourceText(QStringLiteral("即将在 %1（PID %2）中执行输入的字节。")).arg(name).arg(value.pid);
-        request.actionTitle = sourceText(QStringLiteral("注入并执行"));
-        request.riskDescription = sourceText(QStringLiteral(
-            "会注入监控组件，并在目标进程中新建线程执行这段字节；执行后无法撤销，字节有误可能让目标崩溃。"));
-    }
-    else
-    {
-        request.headline = thread
-            ? sourceText(QStringLiteral("即将附加到 %1（PID %2）的线程 %3。")).arg(name).arg(value.pid).arg(value.tid)
-            : sourceText(QStringLiteral("即将向 %1（PID %2）注入监控组件并开始记录。")).arg(name).arg(value.pid);
-        request.actionTitle = m_addingTarget ? sourceText(QStringLiteral("附加并添加目标"))
-            : sourceText(QStringLiteral("附加并开始监控"));
-        request.riskDescription = sourceText(QStringLiteral(
-            "会把监控组件 APIMonitor_x64.dll 装入目标进程并拦截 API 调用；停止监控后拦截会卸下，组件留在进程中直到它退出。少数程序注入后可能崩溃。"));
-    }
-    return ks::ui::confirmDestructiveAction(this, request);
-}
-
-// 点击开始：先查草稿缺项（写在按钮旁），再确认风险，最后把冻结的草稿交给宿主。
+// 点击开始：先查草稿缺项（写在按钮旁），再把冻结的草稿交给宿主；显式开始动作即为本次目标的授权。
 void BehaviorAnalysisStartPanel::submit()
 {
     saveCurrentDraft();
@@ -243,10 +179,6 @@ void BehaviorAnalysisStartPanel::submit()
         return;
     }
     updateFooter();
-    if (!confirmRisk(value))
-    {
-        return; // 用户取消：草稿原样保留。
-    }
     if (startRequested)
     {
         startRequested(value);

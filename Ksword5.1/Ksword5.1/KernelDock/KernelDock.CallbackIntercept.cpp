@@ -1,5 +1,4 @@
 #include "../Framework/BackgroundTaskRegistry.h"
-#include "../Framework/DestructiveActionConfirmation.h" // 应用会拒绝全部程序的规则前显示确认框。
 #include "KernelNavigationCatalog.h"
 #include "KernelDock.h"
 #include "../UI/TableContextMenu.h"
@@ -920,80 +919,6 @@ namespace
             return QString();
         }
         return rawPatternText;
-    }
-
-    // rulePatternMatchesAll 作用：判断一个匹配文本是否会命中全部对象。
-    // 入参 patternText：准备下发的匹配文本；matchMode：匹配模式。
-    // 返回：空文本，或通配符模式下的“*”“**”返回 true，其余返回 false。
-    bool rulePatternMatchesAll(const QString& patternText, const quint32 matchMode)
-    {
-        if (patternText.isEmpty())
-        {
-            return true;
-        }
-        return matchMode == KSWORD_ARK_MATCH_MODE_WILDCARD &&
-            normalizeMatchAllPattern(patternText).isEmpty();
-    }
-
-    // collectMatchAllDenyRules 作用：找出应用后会拒绝全部程序操作的规则。
-    // 入参 configDocument：准备下发的完整配置。
-    // 返回：全局开关、规则组和规则都启用，动作为“拒绝”，且发起程序与目标都匹配全部的规则；没有时为空。
-    QList<CallbackRuleModel> collectMatchAllDenyRules(const CallbackConfigDocument& configDocument)
-    {
-        QList<CallbackRuleModel> matchedRuleList; // matchedRuleList：需要用户确认的规则。
-        if (!configDocument.globalEnabled)
-        {
-            return matchedRuleList;
-        }
-
-        // enabledGroupById：规则组 ID 到启用状态，停用组里的规则不会进入驱动快照。
-        QHash<quint32, bool> enabledGroupById;
-        for (const CallbackRuleGroupModel& groupModel : configDocument.groups)
-        {
-            enabledGroupById.insert(groupModel.groupId, groupModel.enabled);
-        }
-
-        for (const CallbackRuleModel& ruleModel : configDocument.rules)
-        {
-            if (!ruleModel.enabled || ruleModel.action != KSWORD_ARK_RULE_ACTION_DENY)
-            {
-                continue;
-            }
-            if (!enabledGroupById.value(ruleModel.groupId, false))
-            {
-                continue;
-            }
-            if (rulePatternMatchesAll(ruleModel.initiatorPattern, ruleModel.matchMode) &&
-                rulePatternMatchesAll(ruleModel.targetPattern, ruleModel.matchMode))
-            {
-                matchedRuleList.push_back(ruleModel);
-            }
-        }
-        return matchedRuleList;
-    }
-
-    // operationMaskToNameText 作用：把操作掩码写成操作名称清单，供确认框展示。
-    // 入参 callbackType：回调类型；operationMask：规则的操作掩码。
-    // 返回：“创建键、删除键”形式的文本；没有名称的位以十六进制附在末尾。
-    QString operationMaskToNameText(const quint32 callbackType, const quint32 operationMask)
-    {
-        const QList<QPair<QString, quint32>> optionList = operationCheckboxListByType(callbackType); // optionList：该类型的操作名称与掩码位。
-        QStringList nameList;                  // nameList：已勾选的操作名称。
-        quint32 unnamedMask = operationMask;   // unnamedMask：还没有对应名称的掩码位。
-        for (const QPair<QString, quint32>& optionPair : optionList)
-        {
-            if ((operationMask & optionPair.second) == 0U)
-            {
-                continue;
-            }
-            nameList.push_back(optionPair.first);
-            unnamedMask &= ~optionPair.second;
-        }
-        if (unnamedMask != 0U)
-        {
-            nameList.push_back(operationMaskToText(unnamedMask));
-        }
-        return nameList.join(QStringLiteral("、"));
     }
 
     QString normalizeUserModeFilePathPatternForKernel(const QString& rawPatternText)
@@ -6849,84 +6774,6 @@ private:
         }
     }
 
-    // ruleNameForPrompt 作用：取规则在确认框里的显示名。
-    // 入参 ruleModel：规则内容；返回：规则名称，名称为空时返回“规则 + ID”。
-    static QString ruleNameForPrompt(const CallbackRuleModel& ruleModel)
-    {
-        const QString trimmedRuleName = ruleModel.ruleName.trimmed(); // trimmedRuleName：去掉首尾空白的规则名称。
-        if (!trimmedRuleName.isEmpty())
-        {
-            return trimmedRuleName;
-        }
-        return kernelText("kernel.callback.intercept.rule.default_name", QStringLiteral("规则%1")).arg(ruleModel.ruleId);
-    }
-
-    // confirmMatchAllDenyRules 作用：配置里有会拒绝全部程序的规则时，列出规则与操作并请用户确认。
-    // 调用方式：applyRulesToDriver 收集配置后、下发驱动前调用。
-    // 入参 configDocument：准备下发的配置。
-    // 返回：没有这类规则或用户点了“应用规则”返回 true；取消返回 false。
-    bool confirmMatchAllDenyRules(const CallbackConfigDocument& configDocument) const
-    {
-        const QList<CallbackRuleModel> denyRuleList = collectMatchAllDenyRules(configDocument); // denyRuleList：会拒绝全部程序的规则。
-        if (denyRuleList.isEmpty())
-        {
-            return true;
-        }
-
-        // 每条规则占一行：名称、ID、回调类型和被拒绝的操作。
-        QStringList ruleLineList;
-        for (const CallbackRuleModel& ruleModel : denyRuleList)
-        {
-            // 用多参数 arg 一次替换，规则名称里即使含有“%2”也不会被二次替换。
-            ruleLineList.push_back(
-                kernelText("kernel.callback.intercept.apply.match_all_deny.rule_line",
-                    QStringLiteral("规则“%1”（ID %2，%3）拒绝：%4"))
-                    .arg(
-                        ruleNameForPrompt(ruleModel),
-                        QString::number(ruleModel.ruleId),
-                        callbackTypeToDisplayText(ruleModel.callbackType),
-                        operationMaskToNameText(ruleModel.callbackType, ruleModel.operationMask)));
-        }
-
-        ks::ui::DestructiveConfirmRequest request; // request：确认框的标题、结论、目标、后果与按钮文字。
-        request.windowTitle = kernelText("kernel.callback.intercept.apply.match_all_deny.title",
-            QStringLiteral("应用拦截规则"));
-        request.actionTitle = kernelText("kernel.callback.intercept.apply.match_all_deny.confirm",
-            QStringLiteral("应用规则"));
-
-        // 结论：一条时直接写规则名称，多条时写条数。
-        if (denyRuleList.size() == 1)
-        {
-            request.headline = kernelText("kernel.callback.intercept.apply.match_all_deny.headline",
-                QStringLiteral("规则“%1”会拒绝所有程序的此操作，系统可能无法使用。"))
-                .arg(ruleNameForPrompt(denyRuleList.front()));
-        }
-        else
-        {
-            request.headline = kernelText("kernel.callback.intercept.apply.match_all_deny.headline_multiple",
-                QStringLiteral("%1 条规则会拒绝所有程序的操作，系统可能无法使用。"))
-                .arg(QString::number(denyRuleList.size()));
-        }
-
-        // 目标：正文最多列出 5 条，其余条目放进详细信息。
-        constexpr int listedRuleLimit = 5; // listedRuleLimit：正文最多列出的规则条数。
-        request.targetDescription = ruleLineList.mid(0, listedRuleLimit).join(QLatin1Char('\n'));
-        if (ruleLineList.size() > listedRuleLimit)
-        {
-            request.targetDescription += QLatin1Char('\n');
-            request.targetDescription += kernelText("kernel.callback.intercept.apply.match_all_deny.more",
-                QStringLiteral("另有 %1 条，见详细信息。"))
-                .arg(QString::number(ruleLineList.size() - listedRuleLimit));
-            request.detailedText = ruleLineList.join(QLatin1Char('\n'));
-        }
-
-        // 后果：说明命中全部的原因、优先匹配的例外、撤销方法和系统无响应时的处理。
-        // 匹配顺序与驱动排序一致：先比规则组优先级，再比规则优先级，第一条命中的规则生效。
-        request.riskDescription = kernelText("kernel.callback.intercept.apply.match_all_deny.risk",
-            QStringLiteral("发起程序和目标都匹配全部；先被“允许”规则匹配到的操作除外（先比规则组优先级，再比规则优先级，数值小的先匹配）。撤销：取消勾选对应规则后重新应用；系统无响应时需要重启，重启后规则失效。"));
-        return ks::ui::confirmDestructiveAction(m_hostPage, request);
-    }
-
     void applyRulesToDriver()
     {
         if (m_controlOperation->isBusy()) return;
@@ -6938,17 +6785,6 @@ private:
                 kernelText("kernel.callback.intercept.dialog.title", QStringLiteral("驱动回调")),
                 kernelText("kernel.callback.intercept.apply.failed", QStringLiteral("应用失败：%1")).arg(errorText));
             appendAppLog(kernelText("kernel.callback.intercept.apply.failed", QStringLiteral("应用失败：%1")).arg(errorText));
-            return;
-        }
-
-        // 会拒绝全部程序的规则先请用户确认；确认框打开期间页面可能销毁，或有其它驱动操作开始。
-        const QPointer<CallbackInterceptController> controllerGuard(this); // controllerGuard：确认框关闭后判断本对象是否还在。
-        if (!confirmMatchAllDenyRules(configDocument))
-        {
-            return;
-        }
-        if (controllerGuard.isNull() || m_controlOperation->isBusy())
-        {
             return;
         }
 

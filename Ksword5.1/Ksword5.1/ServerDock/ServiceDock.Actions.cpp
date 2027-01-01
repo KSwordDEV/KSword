@@ -59,7 +59,7 @@ namespace
         return QStringLiteral("HKLM\\SYSTEM\\CurrentControlSet\\Services\\%1").arg(serviceNameText);
     }
 
-    // openFilePropertiesByPath 作用：打开 Windows 自带的文件属性对话框（菜单“Windows 文件属性”）。
+    // openFilePropertiesByPath 作用：打开 Windows 自带的文件属性对话框（菜单“查看 BinaryPath 文件属性”）。
     // 入参 filePathText：目标文件路径；入参 errorTextOut：失败原因输出，可为空。
     // 返回：true 表示属性窗口已经打开。
     bool openFilePropertiesByPath(const QString& filePathText, QString* errorTextOut)
@@ -157,19 +157,14 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     contextMenu.addSeparator();
     QAction* copyNameAction = contextMenu.addAction(createBlueIcon(":/Icon/log_copy.svg"), QStringLiteral("复制服务名"));
     QAction* openRegistryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("打开服务注册表位置"));
-    // locateBinaryAction / locateServiceDllAction：首选入口，在 KSword 文件页继续查看属性、签名、哈希和占用。
-    QAction* locateBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/window_picker_target.svg"), QStringLiteral("在文件页定位 BinaryPath"));
-    QAction* locateServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/window_picker_target.svg"), QStringLiteral("在文件页定位 ServiceDll"));
-    // 原有 Windows 资源管理器入口保留，文案与 KSword 文件页区分开。
-    QAction* openBinaryLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在资源管理器中显示 BinaryPath"));
-    QAction* openServiceDllLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在资源管理器中显示 ServiceDll"));
-    // 文件属性统一成两种：KSword 文件属性（签名、哈希、PE、占用，留在 KSword 里继续分析）
-    // 和 Windows 文件属性（系统自带的属性窗口），与启动项菜单同名同去向。
-    // jumpFileDockBinaryAction / jumpFileDockServiceDllAction：打开 KSword 文件属性。
+    // 原有文件入口保持原名称与原顺序：资源管理器打开所在位置、Windows 文件属性、KSword 文件属性。
+    QAction* openBinaryLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("打开 BinaryPath 文件位置"));
+    QAction* openServiceDllLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("打开 ServiceDll 文件位置"));
+    // openBinaryPropertiesAction：打开 Windows 自带的文件属性窗口。
+    QAction* openBinaryPropertiesAction = contextMenu.addAction(createBlueIcon(":/Icon/process_details.svg"), QStringLiteral("查看 BinaryPath 文件属性"));
+    // jumpFileDockBinaryAction / jumpFileDockServiceDllAction：打开 KSword 文件属性（签名、哈希、PE、占用）。
     QAction* jumpFileDockBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("KSword 文件属性（BinaryPath）"));
     QAction* jumpFileDockServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("KSword 文件属性（ServiceDll）"));
-    // openBinaryPropertiesAction：打开 Windows 文件属性窗口。
-    QAction* openBinaryPropertiesAction = contextMenu.addAction(createBlueIcon(":/Icon/process_details.svg"), QStringLiteral("Windows 文件属性（BinaryPath）"));
 
     // uploadServiceNameText / uploadImagePathText：弹菜单前冻结的服务名和映像路径，
     // 供“上传到沙箱”使用；点击时 resolver 只读这两个值，不再读取当前选中行。
@@ -203,6 +198,10 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
                 .arg(uploadServiceNameText);
             return uploadTarget;
         });
+    // locateBinaryAction / locateServiceDllAction：新增入口，在 KSword 文件页定位文件；
+    // 排在原有菜单项之后，不改变原有项的位置。
+    QAction* locateBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/window_picker_target.svg"), QStringLiteral("在文件页定位 BinaryPath"));
+    QAction* locateServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/window_picker_target.svg"), QStringLiteral("在文件页定位 ServiceDll"));
     contextMenu.addSeparator();
     QAction* exportListAction = contextMenu.addAction(createBlueIcon(":/Icon/log_export.svg"), QStringLiteral("导出当前列表 TSV"));
     QAction* exportServiceJsonAction = contextMenu.addAction(createBlueIcon(":/Icon/log_export.svg"), QStringLiteral("导出当前服务 JSON"));

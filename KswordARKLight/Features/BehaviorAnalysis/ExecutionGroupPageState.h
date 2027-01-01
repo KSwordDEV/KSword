@@ -150,8 +150,6 @@ LRESULT CALLBACK Navigate(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PT
 const ProcessLabel& ResolveProcessLabel(Page& page, std::uint32_t pid, std::uint64_t creation);
 // “名称 (PID) · 启动于 …”。
 std::wstring ProcessIdentityText(Page& page, std::uint32_t pid, std::uint64_t creation);
-// 高影响动作确认（启动、追加成员、暂停、继续全部、结束、追加执行范围）；不需要确认时返回 true。
-bool ConfirmCommand(Page& page, int id, const LightExecutionGroupRequest& request);
 // 成员/草稿行右键菜单。
 void ShowRowMenu(Page& page, POINT screenPoint);
 // 选择模块文件 / 从进程模块列表选 / 读取所选模块散列。

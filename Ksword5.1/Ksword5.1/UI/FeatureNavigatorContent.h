@@ -7,13 +7,13 @@
 // 结构（手动几何，不用 QLayout；坐标见 FeatureNavigatorMetrics.h）：
 // - 第 1 行：开合按钮 (7, 6, 32, 32) ｜ 标题“功能目录”(48, 6) ｜ 固定按钮 (Wc − 38, 8, 28, 28)；
 // - 第 2 行：搜索按钮 (7, 42, 32, 32) ｜ 筛选框 ksFeatureNavigatorFilter (44, 42 行内居中，宽 Wc − 54)；
-// - 滚动区 (0, scrollTop, Wc, H − scrollTop − 6)：FeatureNavigatorTrack 绝对定位 8 个分组行、
+// - 滚动区 (0, scrollTop, Wc, H − scrollTop − 6)：FeatureNavigatorTrack 绝对定位 7 个分组行、
 //   参考区分隔线、术语、全部页面（FeatureNavigatorPageTree 按 Dock 分层）。
 // 面板专属控件：标题、固定按钮、筛选框；窄栏静止时隐藏，避免 Tab 焦点与无障碍树进入被裁剪区域。
 // 数据：精选表 FeatureCatalog 与术语表 TermGlossary；可用/当前页来自主窗口页面快照；本控件不创建任何页面。
 // 动画：FeatureNavigator 持有 FeatureNavigatorMotion，过渡开始调 beginBandTransition，每帧调 applyMotionFrame，
 //      终点调 endBandTransition；本体只读通道值、不自建定时器。分组展开/收起由本体调 animateGroup。
-// 懒构建：构造期只建表头与 10 个分组行（窄栏图标需要）；条目、术语在 ensureBuilt 建；全部页面行在展开时建。
+// 懒构建：构造期只建表头与 9 个分组行（窄栏图标需要）；条目、术语在 ensureBuilt 建；全部页面行在展开时建。
 // 实现文件（B 组；为控制单文件长度，部分函数不在下方分节注释所写的文件里，以此处为准）：
 // - FeatureNavigatorContent.cpp：构造、数据模型、分区与条目、快照、筛选、折叠、文字刷新、attachMotion；
 // - FeatureNavigatorContentInput.cpp：eventFilter（键盘）、分组行点击路由、installRow、全部页面树回调、
@@ -68,7 +68,7 @@ namespace ks::ui
             Overlay // Overlay：浮层。开合按钮提示“关闭功能目录（Esc）”。
         };
 
-        // 构造函数作用：建表头（开合、标题、固定、搜索、筛选框）、滚动区与轨道、10 个分组行与 PageTree；
+        // 构造函数作用：建表头（开合、标题、固定、搜索、筛选框）、滚动区与轨道、9 个分组行与 PageTree；
         //      条目与术语延后到 ensureBuilt。初始呈现为 Rail，折叠状态默认“术语、全部页面折叠”。
         // 入参 parent：初始宿主（停靠宿主）。
         explicit FeatureNavigatorContent(QWidget* parent);
@@ -340,7 +340,7 @@ namespace ks::ui
         QLabel* m_emptyLabel = nullptr;          // m_emptyLabel：筛选无结果提示（轨道子控件）。
 
         // ---- 数据模型 ----
-        QVector<Section> m_sections;                       // m_sections：全部分区（8 组、术语、全部页面，显示顺序）。
+        QVector<Section> m_sections;                       // m_sections：全部分区（7 组、术语、全部页面，显示顺序）。
         QVector<EntryItem> m_entries;                      // m_entries：全部条目与术语（构建顺序即显示顺序）。
         QVector<FeatureCatalogPageRecord> m_records;       // m_records：最近一次页面快照。
         QStringList m_pendingCollapsedKeys;                // m_pendingCollapsedKeys：构建前收到的折叠状态。

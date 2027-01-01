@@ -1,5 +1,5 @@
 // 行为规则页的命令：读取、应用、恢复默认、放弃修改、选择/导出规则文件、支持清单、编辑条件，
-// 以及接收后台事务结果。写文件前一律用共享确认框说明目标、后果与能否撤销；
+// 以及接收后台事务结果。恢复默认、放弃修改前用共享确认框说明目标、后果与能否撤销；
 // 文件读写都在唯一的后台槽里执行，界面线程只冻结请求值。
 
 #include "BehaviorRulesPageState.h"
@@ -140,28 +140,6 @@ void ApplyRules(RulesPage& page)
     if (!page.baselineKnown) {
         ShowRulesMessage(page, Ui::MessageLevel::Error, L"规则文件当前无法读取，不能确认是否被其它程序修改；请先重新读取。",
             kReload, L"重新读取");
-        return;
-    }
-    // 确认：写明覆盖哪个文件、何时生效、能否撤销。
-    Ui::ConfirmActionRequest request;
-    request.title = L"应用规则修改";
-    request.heading = L"用草稿覆盖规则文件？";
-    request.targets = {{L"规则文件", page.profilePath}};
-    if (!page.pendingEdits.empty() && !page.rawEdited) {
-        request.targets.push_back({L"修改的规则", std::to_wstring(page.pendingEdits.size()) + L" 条"});
-    }
-    request.consequence = L"规则文件会被草稿替换。之后开始的监控使用新规则，正在进行的监控不受影响。";
-    request.reversibility = L"覆盖后不能撤销；需要保留当前规则时，请先用“更多 → 导出当前规则”另存一份。";
-    if (page.defaultExists) {
-        request.reversibility += L"也可以用“恢复默认”回到出厂规则。";
-    } else if (page.baselineExists) {
-        request.reversibility += L"第一次应用时，当前规则会另存为出厂默认副本。";
-    }
-    request.confirmText = L"应用修改";
-    request.risk = Ui::ConfirmRisk::High;
-    const HWND hwnd = page.hwnd;                              // 确认框是模态的，返回后先核对页面。
-    const auto identity = reinterpret_cast<LONG_PTR>(&page);
-    if (!Ui::ConfirmAction(hwnd, request) || !PageAlive(hwnd, identity) || page.retiring || page.task->running()) {
         return;
     }
     ApplyRequest apply; // 全部为值的冻结请求。

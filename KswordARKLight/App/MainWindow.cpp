@@ -1656,27 +1656,11 @@ void MainWindow::handleUiAccessButtonClicked() {
         ::SetWindowTextW(statusText_, L"UIAccess 已启用，无需重启。");
         return;
     }
-    const RuntimeRelaunch intent = Ksword::Core::IsRunningAsAdmin()
-        ? RuntimeRelaunch::UiAccess : RuntimeRelaunch::Elevated;
-    // 重启会关闭当前窗口，先说明新实例的运行身份和会丢失的内容。
-    const wchar_t* const title = intent == RuntimeRelaunch::UiAccess
-        ? L"以 UIAccess 重启" : L"以管理员重启";
-    std::wstring prompt = intent == RuntimeRelaunch::UiAccess
-        ? L"将关闭当前窗口，并以 SYSTEM 账户和 UIAccess 权限重新启动 KswordARKLight。"
-        : L"将关闭当前窗口，并以管理员身份重新启动 KswordARKLight，系统会请求授权。";
-    prompt += L"\n\n正在进行的采集会停止，未导出的证据会话会丢失；由 KswordARKLight 装载的驱动可能一并卸载。";
-    prompt += L"\n\n是否重启？";
-    if (::MessageBoxW(hwnd_, prompt.c_str(), title, MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
-        return;
-    }
-    // 确认框显示期间窗口可能已开始退出，此时不再追加重启。
-    if (closePhase_ != ClosePhase::Open) {
-        return;
-    }
     // Keep only the intent until old sessions, accepted work and the final
     // driver lease have finished. A replacement cannot start new capture while
     // this instance still owns a later STOP transaction.
-    runtimeRelaunch_ = intent;
+    runtimeRelaunch_ = Ksword::Core::IsRunningAsAdmin()
+        ? RuntimeRelaunch::UiAccess : RuntimeRelaunch::Elevated;
     beginClosing();
 }
 

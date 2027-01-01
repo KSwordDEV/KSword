@@ -3,13 +3,11 @@
 // ============================================================
 // DriverDock.ServiceControlGuard.cpp
 // 作用：
-// 1) 挂载、卸载、注册/更新驱动服务前的共享确认框：写清服务名、驱动文件和会发生什么，
-//    确认按钮写动作本身（“挂载驱动”“卸载驱动”），不写“确定”；
-// 2) 挂载遇到服务未注册（错误 1060）时，从操作页发起的请求可选择“注册并挂载”；
-// 3) 挂载失败时按错误码整理成“原因 + 怎么办 + 错误码”的一句话；
-// 4) 操作页表单回填（只在双击服务行或右键“填入驱动操作页”时调用）与按驱动文件名预填服务名；
-// 5) 服务列表右键“标准启动 / 标准卸载”的可用性与灰显原因。
-// 真正的 SCM 调用仍在 DriverDock.Operation.cpp 中，本文件只负责确认、提示与表单。
+// 1) 挂载遇到服务未注册（错误 1060）时，从操作页发起的请求可选择“注册并挂载”；
+// 2) 挂载失败时按错误码整理成“原因 + 怎么办 + 错误码”的一句话；
+// 3) 操作页表单回填（单击、双击服务行或右键“填入驱动操作页”时调用）与按驱动文件名预填服务名；
+// 4) 服务列表右键“标准启动 / 标准卸载”的可用性与灰显原因。
+// 真正的 SCM 调用仍在 DriverDock.Operation.cpp 中，本文件只负责提示与表单。
 // ============================================================
 
 #include "../Framework/DestructiveActionConfirmation.h"
@@ -18,30 +16,6 @@ using namespace ksword::driver_dock_internal;
 
 namespace
 {
-    // 确认框“不再弹出”的记忆键：
-    // - 操作页按钮与服务列表右键共用同一个键，同类操作关闭一次即可；
-    // - “注册并挂载”使用无记忆版确认框，不在这里登记。
-    constexpr const char* kDriverServiceLoadConfirmKey = "driver-service-load";         // 挂载（启动）驱动服务。
-    constexpr const char* kDriverServiceUnloadConfirmKey = "driver-service-unload";     // 卸载（停止）驱动服务。
-    constexpr const char* kDriverServiceRegisterConfirmKey = "driver-service-register"; // 注册或更新驱动服务。
-
-    // normalizedDriverPathForCompare：
-    // - 作用：把已去掉外围引号的驱动路径整理成可比较的形式；
-    // - 处理：统一为反斜杠、去掉 \??\ 前缀与首尾空白；比较时调用方再忽略大小写；
-    // - 传入 unquotedPath：已去引号的路径；传出：整理后的路径。
-    QString normalizedDriverPathForCompare(const QString& unquotedPath)
-    {
-        // normalizedPath：逐步整理中的路径文本。
-        QString normalizedPath = QDir::toNativeSeparators(unquotedPath.trimmed());
-        // ntPrefix：服务注册表中常见的 NT 路径前缀，与普通 Win32 路径指向同一文件。
-        const QString ntPrefix = QStringLiteral("\\??\\");
-        if (normalizedPath.startsWith(ntPrefix))
-        {
-            normalizedPath = normalizedPath.mid(ntPrefix.size());
-        }
-        return normalizedPath;
-    }
-
     // stripTrailingSentencePunctuation：
     // - 作用：去掉系统错误消息末尾的句号和空白，拼进提示句子时不出现双句号；
     // - 传入 text：系统错误消息；传出：去掉末尾标点后的文本。
@@ -97,17 +71,6 @@ namespace
         }
         return stripTrailingSentencePunctuation(contextText) + QStringLiteral("; ") + messageText;
     }
-
-    // isRiskyServiceStartConfiguration：
-    // - 作用：判断启动类型或错误控制是否属于“出错可能无法开机”的风险选项；
-    // - 传入 startType / errorControl：SCM 数值；传出：true 表示需要在确认框里额外提醒。
-    bool isRiskyServiceStartConfiguration(const int startType, const int errorControl)
-    {
-        return startType == static_cast<int>(SERVICE_BOOT_START)
-            || startType == static_cast<int>(SERVICE_SYSTEM_START)
-            || errorControl == static_cast<int>(SERVICE_ERROR_SEVERE)
-            || errorControl == static_cast<int>(SERVICE_ERROR_CRITICAL);
-    }
 }
 
 const DriverDock::DriverServiceRecord* DriverDock::findCachedDriverService(const QString& serviceName) const
@@ -134,111 +97,12 @@ const DriverDock::DriverServiceRecord* DriverDock::findCachedDriverService(const
     return &(*iterator);
 }
 
-bool DriverDock::confirmDriverServiceControl(
-    const DriverServiceControlKind kind,
-    const QString& serviceName,
-    const QString& formBinaryPath)
-{
-    // cachedRecord：最近一次枚举到的同名服务；为空表示服务列表里没有它（可能尚未注册）。
-    const DriverServiceRecord* const cachedRecord = findCachedDriverService(serviceName);
-    // registeredPath：服务已登记的驱动文件（去引号）；formPath：操作页填写的驱动文件（去引号）。
-    const QString registeredPath =
-        cachedRecord != nullptr ? trimQuotedText(cachedRecord->binaryPath) : QString();
-    const QString formPath = trimQuotedText(formBinaryPath);
-    // lineBreak：确认框正文里分隔两句说明的换行。
-    const QString lineBreak = QStringLiteral("\n");
-
-    // ===================== 注册 / 更新 =====================
-    if (kind == DriverServiceControlKind::Register)
-    {
-        // startTypeText / errorControlText：下拉框当前显示的选项名称，原样写进确认框。
-        const QString startTypeText = m_startTypeCombo != nullptr ? m_startTypeCombo->currentText() : QString();
-        const QString errorControlText =
-            m_errorControlCombo != nullptr ? m_errorControlCombo->currentText() : QString();
-        // startTypeValue / errorControlValue：下拉框中的 SCM 数值，用于判断是否为风险选项。
-        const int startTypeValue = m_startTypeCombo != nullptr ? m_startTypeCombo->currentData().toInt() : 0;
-        const int errorControlValue =
-            m_errorControlCombo != nullptr ? m_errorControlCombo->currentData().toInt() : 0;
-
-        // targetText：确认框中的目标清单（服务、文件、启动方式）。
-        const QString targetText = ks::i18n::sourceText(
-            QStringLiteral("服务 %1\n驱动文件：%2\n启动类型：%3\n错误控制：%4"))
-            .arg(serviceName, formPath, startTypeText, errorControlText);
-
-        // 服务列表里已有同名服务：这是覆盖现有配置；否则按新建说明，并写明同名已存在时的行为。
-        QString riskText = cachedRecord != nullptr
-            ? ks::i18n::sourceText(QStringLiteral(
-                "将用填写的内容覆盖这个服务现有的配置，原配置不会保留。此操作不会挂载或卸载驱动。"))
-            : ks::i18n::sourceText(QStringLiteral(
-                "将新建一个内核驱动服务（同名服务已存在时改为覆盖它的配置），此操作不会挂载驱动。之后可用“删除注册”移除。"));
-        if (isRiskyServiceStartConfiguration(startTypeValue, errorControlValue))
-        {
-            riskText += lineBreak + ks::i18n::sourceText(QStringLiteral(
-                "当前启动类型或错误控制是风险选项，驱动出错可能导致无法开机。"));
-        }
-
-        // actionTitle：确认按钮文字，按新建 / 覆盖分别写动作本身。
-        const QString actionTitle = cachedRecord != nullptr
-            ? ks::i18n::sourceText(QStringLiteral("更新驱动服务"))
-            : ks::i18n::sourceText(QStringLiteral("注册驱动服务"));
-        return ks::ui::confirmDestructiveAction(
-            this,
-            QString::fromLatin1(kDriverServiceRegisterConfirmKey),
-            actionTitle,
-            targetText,
-            riskText);
-    }
-
-    // ===================== 挂载 / 卸载 =====================
-    // pathText：确认框显示的驱动文件；挂载和卸载作用于已登记的文件，服务列表里没有时写明未知。
-    const QString pathText = !registeredPath.isEmpty()
-        ? registeredPath
-        : ks::i18n::sourceText(QStringLiteral("未知（服务列表中没有这个服务）"));
-    const QString targetText = ks::i18n::sourceText(QStringLiteral("服务 %1\n驱动文件：%2"))
-        .arg(serviceName, pathText);
-
-    if (kind == DriverServiceControlKind::Load)
-    {
-        // riskText：挂载的后果；操作页填写的文件与已登记的不同时补一句，避免以为挂载的是新文件。
-        QString riskText = ks::i18n::sourceText(QStringLiteral(
-            "将启动这个驱动服务，驱动代码随即在内核中运行。有缺陷或不兼容的驱动可能导致蓝屏。"));
-        const bool formPathDiffers = !registeredPath.isEmpty()
-            && !formPath.isEmpty()
-            && normalizedDriverPathForCompare(registeredPath).compare(
-                normalizedDriverPathForCompare(formPath), Qt::CaseInsensitive) != 0;
-        if (formPathDiffers)
-        {
-            riskText += lineBreak + ks::i18n::sourceText(QStringLiteral(
-                "驱动操作页填写的文件与已注册的不同。挂载使用已注册的文件；要改用填写的文件，先点“注册/更新”。"));
-        }
-        return ks::ui::confirmDestructiveAction(
-            this,
-            QString::fromLatin1(kDriverServiceLoadConfirmKey),
-            ks::i18n::sourceText(QStringLiteral("挂载驱动")),
-            targetText,
-            riskText);
-    }
-
-    // 卸载：写明依赖它的程序或设备会停止工作，之后可以重新挂载。
-    return ks::ui::confirmDestructiveAction(
-        this,
-        QString::fromLatin1(kDriverServiceUnloadConfirmKey),
-        ks::i18n::sourceText(QStringLiteral("卸载驱动")),
-        targetText,
-        ks::i18n::sourceText(QStringLiteral(
-            "将停止这个驱动服务并卸载驱动。依赖它的程序或设备会停止工作，之后可以重新挂载。")));
-}
-
 bool DriverDock::confirmRegisterAndLoadDriverService(const QString& serviceName, const QString& binaryPath)
 {
     // startTypeText：将要写入的启动类型（下拉框当前选项名称）。
     const QString startTypeText = m_startTypeCombo != nullptr ? m_startTypeCombo->currentText() : QString();
-    // startTypeValue / errorControlValue：用于判断是否需要追加“可能无法开机”的提醒。
-    const int startTypeValue = m_startTypeCombo != nullptr ? m_startTypeCombo->currentData().toInt() : 0;
-    const int errorControlValue =
-        m_errorControlCombo != nullptr ? m_errorControlCombo->currentData().toInt() : 0;
 
-    // request：无记忆版确认框的全部文字；这一步会新建系统服务，每次都要问，不提供“不再弹出”。
+    // request：询问框的全部文字；这是“注册并挂载”的入口本身（不选就不注册），不提供“不再弹出”。
     ks::ui::DestructiveConfirmRequest request;
     request.windowTitle = ks::i18n::sourceText(QStringLiteral("服务尚未注册"));
     request.headline = ks::i18n::sourceText(QStringLiteral("服务 %1 尚未注册，挂载没有执行。"))
@@ -247,12 +111,7 @@ bool DriverDock::confirmRegisterAndLoadDriverService(const QString& serviceName,
     request.targetDescription = ks::i18n::sourceText(QStringLiteral("服务 %1\n驱动文件：%2\n启动类型：%3"))
         .arg(serviceName, binaryPath, startTypeText);
     request.riskDescription = ks::i18n::sourceText(QStringLiteral(
-        "选“注册并挂载”会新建一个内核驱动服务并立即挂载它。有缺陷或不兼容的驱动可能导致蓝屏；之后可用“删除注册”移除这个服务。"));
-    if (isRiskyServiceStartConfiguration(startTypeValue, errorControlValue))
-    {
-        request.riskDescription += QStringLiteral("\n") + ks::i18n::sourceText(QStringLiteral(
-            "当前启动类型或错误控制是风险选项，驱动出错可能导致无法开机。"));
-    }
+        "选“注册并挂载”会用驱动操作页填写的内容新建这个服务并立即挂载；之后可用“删除注册”移除。"));
     return ks::ui::confirmDestructiveAction(this, request);
 }
 

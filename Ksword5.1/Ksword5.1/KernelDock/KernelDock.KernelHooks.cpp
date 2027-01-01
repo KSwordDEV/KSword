@@ -23,8 +23,6 @@
 #include "../../../shared/evidence/PeImageMap.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一用户说明。
-// NOP 覆盖的首次确认使用不带“不再弹出”的共享确认框。
-#include "../Framework/DestructiveActionConfirmation.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
@@ -882,9 +880,9 @@ namespace
         case KSWORD_ARK_KERNEL_HOOK_STATUS_FORCE_REQUIRED:
             return kernelText("kernel.hooks.status.force_required", QStringLiteral("需要强制确认"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED:
-            return kernelText("kernel.hooks.status.patched", QStringLiteral("已覆盖"));
+            return kernelText("kernel.hooks.status.patched", QStringLiteral("已修复/摘除"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_PATCH_FAILED:
-            return kernelText("kernel.hooks.status.patch_failed", QStringLiteral("覆盖失败"));
+            return kernelText("kernel.hooks.status.patch_failed", QStringLiteral("修复失败"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_UNKNOWN:
         default:
             return kernelText("kernel.hooks.status.unknown", QStringLiteral("未知(%1)")).arg(status);
@@ -920,7 +918,7 @@ namespace
 
     std::uint32_t inlineHookPatchLength(const std::uint32_t hookType, const std::uint32_t availableBytes)
     {
-        // 作用：为 NOP 覆盖计算保守补丁长度，避免覆盖跳转后面的非指令立即数。
+        // 作用：为 NOP 摘除计算保守补丁长度，避免覆盖跳转后面的非指令立即数。
         // 返回：要写入 NOP 的字节数；0 表示当前类型不适合自动处理。
         std::uint32_t desiredBytes = 0U;
         switch (hookType)
@@ -2080,10 +2078,10 @@ void KernelDock::initializeInlineHookTab()
     m_refreshInlineHookButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshInlineHookButton);
 
-    m_patchInlineHookButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.toolbar.patch", QStringLiteral("NOP 覆盖选中")), m_inlineHookPage);
-    // 逐页引导目标：NOP 覆盖按钮。
+    m_patchInlineHookButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.toolbar.patch", QStringLiteral("NOP 摘除选中")), m_inlineHookPage);
+    // 逐页引导目标：NOP 摘除按钮。
     m_patchInlineHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_patch"));
-    m_patchInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.patch.tooltip", QStringLiteral("把选中函数开头的补丁字节写成 NOP，不还原原始指令，可能蓝屏")));
+    m_patchInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.patch.tooltip", QStringLiteral("对当前选中 Hook 先普通请求，再经强制确认后写入 NOP")));
     m_patchInlineHookButton->setStyleSheet(kernelHookButtonStyle());
 
     m_inlineHookModuleEdit = new QLineEdit(m_inlineHookPage);
@@ -3997,7 +3995,7 @@ void KernelDock::showInlineHookContextMenu(const QPoint& localPosition)
     QMenu menu(this);
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* refreshAction = menu.addAction(QIcon(":/Icon/process_refresh.svg"), kernelText("kernel.hooks.inline.menu.rescan", QStringLiteral("重新扫描 Inline Hook")));
-    QAction* patchAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.menu.patch_current", QStringLiteral("NOP 覆盖选中")));
+    QAction* patchAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.menu.patch_current", QStringLiteral("NOP 摘除当前 Hook")));
     const bool actionReady = !m_inlineHookRefreshRunning.load()
         && (!m_kernelActionOperations[4] || (!m_kernelActionOperations[4]->isBusy()
             && !m_kernelActionOperations[4]->property("kernel_hook_action_confirming").toBool()));
@@ -4313,7 +4311,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
     const KernelInlineHookEntry* entry = currentInlineHookEntry();
     if (entry == nullptr)
     {
-        QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")), kernelText("kernel.hooks.inline.patch.no_selection", QStringLiteral("请先选择一条 Inline Hook 记录。")));
+        QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")), kernelText("kernel.hooks.inline.patch.no_selection", QStringLiteral("请先选择一条 Inline Hook 记录。")));
         return;
     }
 
@@ -4324,32 +4322,30 @@ void KernelDock::patchSelectedInlineHookWithNop()
     {
         QMessageBox::warning(
             this,
-            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")),
-            kernelText("kernel.hooks.inline.patch.unsuitable", QStringLiteral("这种 Hook 类型不支持 NOP 覆盖：%1")).arg(entry->hookTypeText));
+            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")),
+            kernelText("kernel.hooks.inline.patch.unsuitable", QStringLiteral("当前 Hook 类型不适合自动 NOP 摘除：%1")).arg(entry->hookTypeText));
         return;
     }
 
     operation->setProperty("kernel_hook_action_confirming", true);
     if (m_refreshInlineHookButton) m_refreshInlineHookButton->setEnabled(false);
     if (m_patchInlineHookButton) m_patchInlineHookButton->setEnabled(false);
-    // confirmRequest：首次确认的目标与后果。确认后只向驱动提交检查请求，写入前还有第二次确认。
-    ks::ui::DestructiveConfirmRequest confirmRequest;
-    confirmRequest.windowTitle = kernelText("kernel.hooks.inline.patch.confirm.title", QStringLiteral("NOP 覆盖确认"));
-    confirmRequest.headline = ks::i18n::sourceText(QStringLiteral("即将把函数开头的 %1 个字节改写成 NOP。")).arg(patchBytes);
-    confirmRequest.actionTitle = ks::i18n::sourceText(QStringLiteral("NOP 覆盖"));
-    confirmRequest.targetDescription = kernelText("kernel.hooks.inline.patch.confirm.message", QStringLiteral("模块: %1\n函数: %2\n地址: %3\n类型: %4"))
+    const QMessageBox::StandardButton firstConfirm = QMessageBox::warning(
+        this,
+        kernelText("kernel.hooks.inline.patch.confirm.title", QStringLiteral("Inline Hook 摘除确认")),
+        kernelText("kernel.hooks.inline.patch.confirm.message", QStringLiteral("将对内核函数写入 NOP 补丁。\n\n模块: %1\n函数: %2\n地址: %3\n类型: %4\n字节数: %5\n\n普通请求会先提交给 R0，驱动预计会返回需要强制确认。是否继续？"))
         .arg(kernelHookSafeText(entry->moduleNameText))
         .arg(kernelHookSafeText(entry->functionNameText))
         .arg(kernelHookFormatAddress(entry->functionAddress))
-        .arg(entry->hookTypeText);
-    confirmRequest.riskDescription = ks::i18n::sourceText(QStringLiteral("不会还原原始指令，可能立即蓝屏，本页无法撤销。\n写入前还会再确认一次。"));
-    // firstConfirmed：用户是否点了“NOP 覆盖”；取消、Esc、关窗都为 false。
-    const bool firstConfirmed = ks::ui::confirmDestructiveAction(this, confirmRequest);
+        .arg(entry->hookTypeText)
+        .arg(patchBytes),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
     if (!owner || !operation) return;
     operation->setProperty("kernel_hook_action_confirming", false);
     if (m_refreshInlineHookButton) m_refreshInlineHookButton->setEnabled(!m_inlineHookRefreshRunning.load());
     if (m_patchInlineHookButton) m_patchInlineHookButton->setEnabled(!m_inlineHookRefreshRunning.load());
-    if (!firstConfirmed)
+    if (firstConfirm != QMessageBox::Yes)
     {
         return;
     }
@@ -4368,12 +4364,12 @@ void KernelDock::patchSelectedInlineHookWithNop()
     const auto showRequestFailure = [this](const ksword::ark::KernelInlinePatchResult& patchResult) {
         QMessageBox::warning(
             this,
-            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")),
-            kernelText("kernel.hooks.inline.patch.request_failed", QStringLiteral("NOP 覆盖请求失败，未写入任何字节：\n%1")).arg(friendlyKernelHookIoMessage(patchResult.io.message)));
+            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")),
+            kernelText("kernel.hooks.inline.patch.request_failed", QStringLiteral("普通摘除请求失败：\n%1")).arg(friendlyKernelHookIoMessage(patchResult.io.message)));
     };
     const auto applyResult = [this, owner, snapshot](const ksword::ark::KernelInlinePatchResult& patchResult, std::uint64_t) {
         const QString resultText = kernelText("kernel.hooks.inline.patch.result", QStringLiteral(
-            "NOP 覆盖结果\n"
+            "Inline Hook 摘除结果\n"
             "函数: %1!%2\n"
             "地址: %3\n"
             "状态: %4\n"
@@ -4400,7 +4396,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
         }
         else
         {
-            QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")), resultText);
+            QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")), resultText);
         }
         return true;
     };
@@ -4411,10 +4407,10 @@ void KernelDock::patchSelectedInlineHookWithNop()
                 return applyResult(patchResult, ticket);
             const QPointer<QMessageBox> warningBox(new QMessageBox(this));
             warningBox->setIcon(QMessageBox::Warning);
-            warningBox->setWindowTitle(kernelText("kernel.hooks.inline.patch.force.title", QStringLiteral("强制写入 NOP")));
-            warningBox->setText(kernelText("kernel.hooks.inline.patch.force.rejected", QStringLiteral("驱动要求再次确认，目前尚未写入。")));
+            warningBox->setWindowTitle(kernelText("kernel.hooks.inline.patch.force.title", QStringLiteral("强制 Inline Hook 摘除")));
+            warningBox->setText(kernelText("kernel.hooks.inline.patch.force.rejected", QStringLiteral("R0 已拒绝普通内核补丁请求。")));
             warningBox->setInformativeText(
-                kernelText("kernel.hooks.inline.patch.force.message", QStringLiteral("目标函数: %1!%2\n地址: %3\n补丁长度: %4 字节\nR0状态: %5\nLastStatus: %6\n\n写入后立即生效，不会还原原始指令，可能立即蓝屏，本页无法撤销。"))
+                kernelText("kernel.hooks.inline.patch.force.message", QStringLiteral("目标函数: %1!%2\n地址: %3\n补丁长度: %4 字节\nR0状态: %5\nLastStatus: %6\n\n强制继续会修改内核代码页，只应在确认目标和字节快照无误时使用。"))
                 .arg(kernelHookSafeText(snapshot.moduleNameText))
                 .arg(kernelHookSafeText(snapshot.functionNameText))
                 .arg(kernelHookFormatAddress(snapshot.functionAddress))
@@ -4423,7 +4419,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
                 .arg(kernelHookFormatNtStatus(patchResult.lastStatus)));
             warningBox->setStandardButtons(QMessageBox::Cancel);
             warningBox->setDefaultButton(QMessageBox::Cancel);
-            QPushButton* forceButton = warningBox->addButton(kernelText("kernel.hooks.inline.patch.force.continue", QStringLiteral("写入 NOP")), QMessageBox::DestructiveRole);
+            QPushButton* forceButton = warningBox->addButton(kernelText("kernel.hooks.inline.patch.force.continue", QStringLiteral("强制继续")), QMessageBox::DestructiveRole);
             warningBox->exec();
             if (!owner || !operation || !warningBox) return true;
             const bool forceAccepted = warningBox->clickedButton() == forceButton;
@@ -4433,7 +4429,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
             {
                 if (m_inlineHookDetailEditor != nullptr)
                 {
-                    m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.hooks.inline.patch.force.cancelled", QStringLiteral("状态：已取消 NOP 覆盖，未写入"))));
+                    m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.hooks.inline.patch.force.cancelled", QStringLiteral("状态：用户取消强制 Inline Hook 摘除"))));
                 }
                 return true;
             }

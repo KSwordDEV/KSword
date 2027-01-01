@@ -48,19 +48,19 @@ namespace ks::ui::page_tours
             {"startup", "startup.tab.hidden", 1, "ksCollectionSummaryLine", "采集结果", "页底说明本次采集是否完整，无权检查的项单独计数。"},
 
             // 驱动 › 驱动服务
-            {"driver", "services", 1, "", "驱动服务", "查看驱动类服务的状态和启动方式"},
-            {"driver", "services", 1, "ks_driver_service_refresh", "刷新列表", "重新读取全部驱动服务及其运行状态。"},
-            {"driver", "services", 1, "ks_driver_service_filter", "搜索", "按服务名、显示名或映像路径筛选列表。"},
-            {"driver", "services", 1, "ks_driver_service_table", "服务列表", "双击一行，把服务名带入“驱动操作”页。"},
+            {"driver", "services", 2, "", "驱动服务", "查看驱动类服务的状态和启动方式"},
+            {"driver", "services", 2, "ks_driver_service_refresh", "刷新列表", "重新读取全部驱动服务及其运行状态。"},
+            {"driver", "services", 2, "ks_driver_service_filter", "搜索", "按服务名、显示名或映像路径筛选列表。"},
+            {"driver", "services", 2, "ks_driver_service_table", "服务列表", "单击一行，把服务配置填入“驱动操作”页。"},
             // 驱动 › 内核模块
             {"driver", "kernel_modules", 1, "", "内核模块", "列出已加载的内核驱动及其地址范围"},
             {"driver", "kernel_modules", 1, "ks_driver_module_evidence", "校验证据", "逐个校验模块的签名和驱动对象，需要先加载驱动。"},
             {"driver", "kernel_modules", 1, "ks_driver_module_detail", "模块详情", "选中模块后，下方显示签名、基址和各项证据。"},
             // 驱动 › 驱动操作
-            {"driver", "operations", 1, "", "驱动操作", "加载、卸载或修改驱动服务"},
-            {"driver", "operations", 1, "ks_driver_operate_service_name", "服务名", "全部操作都按服务名定位，在服务列表双击可带入。"},
-            {"driver", "operations", 1, "ks_driver_operate_start_type", "启动类型", "选引导或系统启动时，驱动出错可能导致无法开机。"},
-            {"driver", "operations", 1, "ks_driver_operate_load", "挂载驱动", "启动这个驱动服务，有缺陷或不兼容的驱动可能蓝屏。"},
+            {"driver", "operations", 2, "", "驱动操作", "加载、卸载或修改驱动服务"},
+            {"driver", "operations", 2, "ks_driver_operate_service_name", "服务名", "全部操作都按服务名定位，在服务列表单击可带入。"},
+            {"driver", "operations", 2, "ks_driver_operate_start_type", "启动类型", "选择驱动服务在什么时候启动。"},
+            {"driver", "operations", 2, "ks_driver_operate_load", "挂载驱动", "启动这个驱动服务。"},
             // 驱动 › 调试输出
             {"driver", "debug_output", 1, "", "调试输出", "实时查看驱动和程序输出的调试信息。"},
             {"driver", "debug_output", 1, "ks_driver_debug_start", "开始捕获", "开始接收调试输出，需要先加载 KSword 驱动。"},
@@ -143,10 +143,10 @@ namespace ks::ui::page_tours
             {"hardware", "hardware.tab.other_devices", 1, "ks_hardware_other_refresh", "刷新", "重新读取硬件清单，可能需要十几秒。"},
             {"hardware", "hardware.tab.other_devices", 1, "ks_hardware_other_fields", "设备清单", "按类别列出各硬件的字段，可搜索和复制。"},
             // 硬件 › 硬件标识设置
-            {"hardware", "hardware.tab.hwid", 1, "", "硬件标识设置", "查看和调整磁盘与网卡的硬件标识"},
-            {"hardware", "hardware.tab.hwid", 1, "ks_hwid_targets", "选择目标", "勾选要改写查询结果的驱动，下方只显示相关参数。"},
-            {"hardware", "hardware.tab.hwid", 1, "ks_hwid_dry_run", "干跑验证", "只检查目标驱动能否接管，不做任何修改。"},
-            {"hardware", "hardware.tab.hwid", 1, "ks_hwid_enable", "启用派遣", "替换所选驱动的派遣函数，可能蓝屏，下方按钮可卸载恢复。"},
+            {"hardware", "hardware.tab.hwid", 2, "", "硬件标识设置", "查看和调整磁盘与网卡的硬件标识"},
+            {"hardware", "hardware.tab.hwid", 2, "ks_hwid_targets", "选择目标", "勾选要改写查询结果的驱动，下方只显示相关参数。"},
+            {"hardware", "hardware.tab.hwid", 2, "ks_hwid_dry_run", "干跑验证", "只检查目标驱动能否接管，不做任何修改。"},
+            {"hardware", "hardware.tab.hwid", 2, "ks_hwid_enable", "启用派遣", "替换所选驱动的派遣函数，下方按钮可卸载恢复。"},
             // 硬件 › 设备驱动链
             {"hardware", "hardware.tab.device_stack", 1, "", "设备驱动链", "对比系统设备记录和内核设备栈，标出对不上的关联，只读。"},
             {"hardware", "hardware.tab.device_stack", 1, "ks_hardware_audit_columns", "列组切换", "A、B、C 三组精简列，分别看状态、对象地址和服务路径。"},

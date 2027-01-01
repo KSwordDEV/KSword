@@ -31,29 +31,6 @@ namespace ks::ui
 {
     namespace
     {
-        // tagsForFlags 作用：把目录标签位转换成带语义的文字标签（当前语言）；是否绘制由行控件按语义决定。
-        // 入参 flags：FeatureFlag 组合；返回：高危、实验、需驱动按此顺序的标签。
-        QVector<FeatureNavigatorEntryButton::Tag> tagsForFlags(const unsigned flags)
-        {
-            QVector<FeatureNavigatorEntryButton::Tag> tags;
-            if ((flags & FeatureHighRisk) != 0)
-            {
-                tags.append({ks::i18n::sourceText(QStringLiteral("高危")),
-                    FeatureNavigatorEntryButton::TagKind::HighRisk});
-            }
-            if ((flags & FeatureExperimental) != 0)
-            {
-                tags.append({ks::i18n::sourceText(QStringLiteral("实验")),
-                    FeatureNavigatorEntryButton::TagKind::Experimental});
-            }
-            if ((flags & FeatureNeedsDriver) != 0)
-            {
-                tags.append({ks::i18n::sourceText(QStringLiteral("需驱动")),
-                    FeatureNavigatorEntryButton::TagKind::NeedsDriver});
-            }
-            return tags;
-        }
-
         // pageRecordCount 作用：快照里真实页面（非 Dock 根）的数量，作为“全部页面”的计数。
         int pageRecordCount(const QVector<FeatureCatalogPageRecord>& records)
         {
@@ -98,7 +75,7 @@ namespace ks::ui
             installRow(row);
         });
 
-        // ---- 10 个分组行：8 个目录分组 + 术语 + 全部页面（窄栏图标需要，构造期就建）----
+        // ---- 9 个分组行：7 个目录分组 + 术语 + 全部页面（窄栏图标需要，构造期就建）----
         for (int group = 0; group < static_cast<int>(FeatureGroup::Count); ++group)
         {
             createSection(group);
@@ -269,7 +246,7 @@ namespace ks::ui
 
     void FeatureNavigatorContent::buildCatalogEntries()
     {
-        // 每组一个分区，条目顺序沿用精选表；“实验室”分组内不画“实验”标签。
+        // 每组一个分区，条目顺序沿用精选表。
         const QVector<FeatureEntry>& catalog = FeatureCatalogEntries();
         for (int catalogIndex = 0; catalogIndex < catalog.size(); ++catalogIndex)
         {
@@ -286,7 +263,6 @@ namespace ks::ui
             item.pageId = QString::fromLatin1(entry.pageId);
             item.menuEntry = item.dockKey.isEmpty();
             item.available = true;
-            item.button->setExperimentalTagDrawn(entry.group != FeatureGroup::Lab);
         }
     }
 
@@ -317,14 +293,14 @@ namespace ks::ui
         {
             return;
         }
-        // ---- 精选条目：短名 + 标签；说明不常驻，放进悬停提示与无障碍描述 ----
+        // ---- 精选条目：短名；说明与标签不常驻，放进悬停提示、无障碍描述与筛选文本 ----
         if (item.catalogIndex >= 0)
         {
             const FeatureEntry& entry = FeatureCatalogEntries()[item.catalogIndex];
             const QString title = FeatureEntryTitle(entry);       // title：短名。
             const QString summary = FeatureEntrySummary(entry);   // summary：一句话用途。
-            const QString tagText = FeatureEntryTagText(entry);   // tagText：“高危 · 需驱动”等完整标签。
-            item.button->setEntryText(title, tagsForFlags(entry.flags), summary);
+            const QString tagText = FeatureEntryTagText(entry);   // tagText：“需驱动”等标签，没有时为空。
+            item.button->setEntryText(title, summary);
 
             // 提示：路径（或菜单定位说明）/ 说明 / 标签 / 当前不可用。
             QStringList toolTipLines;
@@ -354,7 +330,7 @@ namespace ks::ui
             const TermGlossaryEntry& term = TermGlossaryEntries()[item.glossaryIndex];
             const QString termText = QString::fromUtf8(term.term);       // termText：术语原文。
             const QString definition = TermDefinitionText(term);         // definition：当前语言释义。
-            item.button->setEntryText(termText, {}, definition);
+            item.button->setEntryText(termText, definition);
             item.button->setToolTip(definition);
             item.haystack = (termText + QLatin1Char(' ') + definition).toLower();
         }

@@ -289,7 +289,7 @@ void AddTarget(Page& page)
         return;
     }
 
-    // 记下名称与路径，成员表、确认框与详情都用它。
+    // 记下名称与路径，成员表与详情都用它。
     page.draft.push_back(target);
     if (!FindLabel(page, target)) {
         page.labels.push_back({target, selection.imageName, selection.imagePath});
@@ -316,7 +316,7 @@ void RemoveTarget(Page& page)
     Refresh(page);
 }
 
-// 启动集合：确认后冻结成员身份、授权与新项目文件夹；只核对身份，不暂停。
+// 启动集合：冻结成员身份、授权与新项目文件夹；只核对身份，不暂停。
 void ConfigureCollection(Page& page)
 {
     if (page.configured || page.configuring || page.draft.empty()) return;
@@ -326,7 +326,6 @@ void ConfigureCollection(Page& page)
         Refresh(page);
         return;
     }
-    if (!ConfirmConfigure(page)) return;
     LightProcessGroupRequest request; // 按值冻结的启动请求。
     request.command = LightProcessGroupCommand::Configure;
     request.targets = page.draft;
@@ -519,7 +518,7 @@ void StartSession(Page& page)
 
 } // namespace
 
-// 动作统一入口：页面按钮与浮动控制条都走这里；冻结范围后确认，确认期间范围变化则不提交。
+// 动作统一入口：页面按钮与浮动控制条都走这里；冻结范围后刷新核对，范围变化则不提交。
 void SubmitControl(Page& page, LightNativeControlAction action)
 {
     // 冻结本次作用的身份、完整令牌与操作记录。
@@ -544,16 +543,13 @@ void SubmitControl(Page& page, LightNativeControlAction action)
     };
     const auto ticket = action == LightNativeControlAction::Recover ? currentTicket() : std::string{};
 
-    // 确认框列出本次作用的全部成员；取消则什么都不做。
-    if (!ConfirmControl(page, action, selectedOnly ? selected : targets)) return;
-
-    // 确认期间后台可能已更新；范围变化时不提交，避免把请求改成另一批成员。
+    // 刷新后再核对一次；范围变化时不提交，避免把请求改成另一批成员。
     Refresh(page);
     if (page.retiring) return;
     if (targets != page.rowTargets || (selectedOnly && selected != SelectionTargets(page)) ||
         (continuing && stops != frozenStops()) ||
         (action == LightNativeControlAction::Recover && (ticket.empty() || ticket != currentTicket()))) {
-        page.inputError = L"成员或操作记录在确认期间已变化，请重新确认后再执行";
+        page.inputError = L"成员或操作记录已变化，请核对后重新执行";
         Refresh(page);
         return;
     }
@@ -660,7 +656,7 @@ bool HandleCommand(Page& page, WPARAM wp)
         return false;
     }
 
-    // 按钮动作：高影响动作在 SubmitControl / ConfigureCollection 内确认。
+    // 按钮动作：控制类动作统一交给 SubmitControl / ConfigureCollection。
     switch (id) {
     case kRetrySession:
         StartSession(page);

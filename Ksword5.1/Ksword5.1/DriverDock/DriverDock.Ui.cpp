@@ -1456,8 +1456,11 @@ void DriverDock::initializeConnections()
             queueDriverTableFilter(TableFilterTarget::Modules);
         });
 
-    // 服务列表：单击切换选择不再回填驱动操作页，避免用户填了一半的内容被静默替换；
-    // 只有双击（无鼠标模式下回车）或右键“填入驱动操作页”才带入服务配置。
+    // 服务列表：单击切换选择即把服务配置回填到驱动操作页；双击（无鼠标模式下回车）另外切到驱动操作页。
+    connect(m_serviceTable, &QTableWidget::itemSelectionChanged, this, [this]()
+        {
+            syncOperateFormBySelectedService();
+        });
     ks::ui::InstallKeyboardItemActivation(m_serviceTable);
     connect(m_serviceTable, &QTableWidget::cellDoubleClicked, this, [this](const int, const int)
         {

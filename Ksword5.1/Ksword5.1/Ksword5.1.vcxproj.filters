@@ -5711,7 +5711,6 @@
     <ClInclude Include="UI\CollectionSummaryOverlay.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="UI\FeatureRiskTabMarker.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\CollectionSummaryOverlayIcon.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -6191,7 +6190,6 @@
     </ClCompile>
     <ClCompile Include="UI\DriverUnavailableNotice.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\ResultViewStateOverlay.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="UI\FeatureRiskTabMarker.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\CollectionSummaryOverlayIcon.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

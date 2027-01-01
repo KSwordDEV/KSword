@@ -160,11 +160,6 @@ std::vector<Ui::FieldGroup> BuildDetailGroups(const Page& page);
 std::vector<Ui::FieldEntry> ParseFieldLines(const std::wstring& text);
 
 // ---- 动作模块（ProcessGroupPageActions.cpp）----
-// 启动集合前确认：列出全部草稿成员；用户确认返回 true。
-bool ConfirmConfigure(Page& page);
-// 暂停 / 继续 / 结束前确认：列出本次作用的全部成员；不需要确认的动作直接返回 true。
-bool ConfirmControl(Page& page, LightNativeControlAction action,
-    const std::vector<group_native::ProcessGroupTarget>& targets);
 // 成员表右键菜单：打开详情、网络连接、定位映像、内存页、复制。
 void ShowMemberMenu(Page& page, POINT screenPoint);
 // 选择新项目文件夹（系统文件夹对话框），把路径填进输入框。

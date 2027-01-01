@@ -1,7 +1,6 @@
 #include "OtherDock.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 
 // ============================================================
 // OtherDock.DesktopSwitch.cpp
@@ -9,7 +8,7 @@
 // 1) 单独承载桌面管理页中的 SwitchDesktop 与右键菜单逻辑；
 // 2) 与枚举逻辑拆分，控制单文件规模并保持“按 Tab 分文件”的组织方式；
 // 3) 对非当前窗口站的桌面也尝试 OpenDesktopW（直接名/带窗口站名）以提升可达性；
-// 4) 切换前的确认框，以及切换后按所选时间自动切回原桌面。
+// 4) 切换后按所选时间自动切回原桌面。
 // ============================================================
 
 #include <QApplication>
@@ -175,7 +174,7 @@ namespace
 
     // isCurrentThreadDesktop：
     // - 作用：判断目标桌面是否就是本程序 GUI 线程所在的桌面；
-    // - 调用：切换确认前使用，切换到自身所在桌面不会让本程序窗口消失；
+    // - 调用：切换前使用，切换到自身所在桌面不会让本程序窗口消失，也不需要自动切回；
     // - 返回：桌面名一致且窗口站一致（或无法读取窗口站名）时返回 true。
     bool isCurrentThreadDesktop(const QString& windowStationName, const QString& desktopName)
     {
@@ -184,20 +183,6 @@ namespace
         return !ownDesktopName.isEmpty()
             && ownDesktopName.compare(desktopName, Qt::CaseInsensitive) == 0
             && (ownStationName.isEmpty() || ownStationName.compare(windowStationName, Qt::CaseInsensitive) == 0);
-    }
-
-    // desktopReturnDelayText：
-    // - 作用：把自动切回秒数写成“30 秒”“5 分钟”；
-    // - 调用：切换确认框；
-    // - 传入 seconds：大于 0 的秒数；
-    // - 返回：已按当前界面语言翻译的时间文字。
-    QString desktopReturnDelayText(const int seconds)
-    {
-        if (seconds >= 60 && seconds % 60 == 0)
-        {
-            return ks::i18n::sourceText(QStringLiteral("%1 分钟")).arg(seconds / 60);
-        }
-        return ks::i18n::sourceText(QStringLiteral("%1 秒")).arg(seconds);
     }
 
     // appendWindowsErrorCode：
@@ -289,35 +274,6 @@ int OtherDock::selectedDesktopReturnSeconds() const
         return kDefaultDesktopReturnSeconds;
     }
     return m_desktopReturnCombo->currentData().toInt();
-}
-
-bool OtherDock::confirmDesktopSwitch(
-    QWidget* const dialogParent,
-    const QString& actionTitle,
-    const QString& targetText,
-    const QString& effectText,
-    const int returnSeconds)
-{
-    // returnText：本次怎样返回。只写已经实现的方式，不自动切回时提醒可能回不来。
-    QString returnText;
-    if (returnSeconds > 0)
-    {
-        returnText = ks::i18n::sourceText(QStringLiteral(
-            "%1后 KSword 会自动切回当前桌面。请让 KSword 保持运行，提前退出则不会切回。"))
-            .arg(desktopReturnDelayText(returnSeconds));
-    }
-    else
-    {
-        returnText = ks::i18n::sourceText(QStringLiteral(
-            "不会自动切回：切换后看不到 KSword，目标桌面上没有能切换桌面的程序时，可能无法返回。建议取消后在桌面管理页的“自动切回”中选一个时间。"));
-    }
-
-    // 返回方式每次都要让用户看到，这里使用不带“不再弹出”的确认框。
-    ks::ui::DestructiveConfirmRequest request;
-    request.actionTitle = actionTitle;
-    request.targetDescription = ks::i18n::sourceText(QStringLiteral("目标：%1")).arg(targetText);
-    request.riskDescription = effectText + QStringLiteral("\n\n") + returnText;
-    return ks::ui::confirmDestructiveAction(dialogParent, request);
 }
 
 bool OtherDock::prepareDesktopReturn(
@@ -526,29 +482,11 @@ void OtherDock::switchToSelectedDesktop()
         return;
     }
 
-    // 切换前确认：目标就是本程序所在桌面时切换不会隐藏任何窗口，不弹确认，也不需要自动切回。
+    // 目标就是本程序所在桌面时切换不会隐藏任何窗口，不需要自动切回。
     const bool leavesOwnDesktop = !isCurrentThreadDesktop(windowStationName, desktopName);
     const int returnSeconds = leavesOwnDesktop ? selectedDesktopReturnSeconds() : 0;
-    if (leavesOwnDesktop
-        && !confirmDesktopSwitch(
-            this,
-            ks::i18n::sourceText(QStringLiteral("切换桌面")),
-            QStringLiteral("%1\\%2").arg(windowStationName, desktopName),
-            ks::i18n::sourceText(QStringLiteral(
-                "切换后，当前桌面上的所有窗口（包括本程序）会暂时看不到。"
-                "若目标是新建的空桌面，上面没有任何窗口，也不会自动启动任何程序。")),
-            returnSeconds))
-    {
-        info << actionEvent
-            << "[OtherDock] 用户取消切换桌面, station="
-            << windowStationName.toStdString()
-            << ", desktop="
-            << desktopName.toStdString()
-            << eol;
-        return;
-    }
 
-    // returnPlan：切换前先备好回来的句柄；准备失败时不切换，避免确认框里承诺的自动切回落空。
+    // returnPlan：切换前先备好回来的句柄；准备失败时不切换，避免选定的自动切回落空。
     DesktopReturnPlan returnPlan;
     QString returnErrorText;
     if (!prepareDesktopReturn(returnSeconds, returnPlan, returnErrorText))

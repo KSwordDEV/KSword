@@ -402,8 +402,7 @@ namespace ks::misc
             BugcheckBody::AcknowledgeHelp);
 
         m_tryIgnoreErrorCheck = new QCheckBox(controlForm);
-        // 该选项文案标注“极危险”，默认不勾选，需用户主动开启。
-        m_tryIgnoreErrorCheck->setChecked(false);
+        m_tryIgnoreErrorCheck->setChecked(true);
         bindBody(m_tryIgnoreErrorCheck, BugcheckBody::TryIgnore);
         m_tryIgnoreErrorCheck->setToolTip(
             ks::i18n::text(
@@ -411,11 +410,10 @@ namespace ks::misc
                 QStringLiteral(
                     "开启“内存完整性（HVCI）”时不可用。关闭后强行继续也可能马上再次蓝屏、"
                     "死机或损坏数据。")));
-        // tryIgnoreRow：尝试继续运行字段行，标记风险后说明行使用危险语气。
+        // tryIgnoreRow：尝试继续运行字段行，说明行沿用悬停提示里的后果说明。
         ks::ui::ParameterFieldRow* const tryIgnoreRow = controlForm->addWideField(
             m_tryIgnoreErrorCheck,
             bugcheckBodySource(BugcheckBody::TryIgnoreHelp));
-        tryIgnoreRow->setRisky(true);
         tagBugcheckLabel(tryIgnoreRow->helpLabel(), BugcheckBody::TryIgnoreHelp);
 
         m_screenshotOnTriggerCheck = new QCheckBox(controlForm);

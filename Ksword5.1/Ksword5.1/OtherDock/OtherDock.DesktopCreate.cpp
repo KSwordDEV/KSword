@@ -6,7 +6,6 @@
 #include "../UI/NumericValueEdit.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../theme.h"
-#include "../Internationalization/LanguageManager.h"
 
 // ============================================================
 // OtherDock.DesktopCreate.cpp
@@ -474,7 +473,7 @@ void OtherDock::showCreateDesktopDialog()
     securityForm->addWideField(keepHandleCheck,
         QStringLiteral("不勾选时创建后立即关闭句柄，无人使用的桌面会被回收"));
     securityForm->addWideField(switchAfterCreateCheck,
-        QStringLiteral("切换后原桌面的窗口会暂时看不到，创建前会再次确认"));
+        QStringLiteral("切换后原桌面的窗口会暂时看不到"));
     // customSddlRow / sddlRow：私有访问模式下不使用 SDDL，两行一起隐藏；未勾选自定义时隐藏输入框。
     ks::ui::ParameterFieldRow* customSddlRow = securityForm->addWideField(customSddlCheck,
         QStringLiteral("用下方的 SDDL 字符串指定谁能访问此桌面"));
@@ -604,28 +603,13 @@ void OtherDock::showCreateDesktopDialog()
             return;
         }
 
-        // 勾选“创建成功后立即切换”时，在创建前确认并备好自动切回；
-        // 取消或准备失败都不创建，保留对话框供用户调整。
+        // 勾选“创建成功后立即切换”时，在创建前备好自动切回；
+        // 准备失败时不创建，保留对话框供用户调整。
         DesktopReturnPlan returnPlan;
         if (switchAfterCreateCheck->isChecked())
         {
             // returnSeconds：桌面管理页“自动切回”下拉框的当前选择。
             const int returnSeconds = selectedDesktopReturnSeconds();
-            const QString stationName = windowStationEdit->text().trimmed();
-            const QString targetText = stationName.isEmpty()
-                ? desktopName
-                : QStringLiteral("%1\\%2").arg(stationName, desktopName);
-            if (!confirmDesktopSwitch(
-                    &dialog,
-                    ks::i18n::sourceText(QStringLiteral("新建并切换到桌面")),
-                    targetText,
-                    ks::i18n::sourceText(QStringLiteral(
-                        "切换后，当前桌面上的所有窗口（包括本程序）会暂时看不到。"
-                        "新建的桌面是空的，上面不会自动启动任何程序。")),
-                    returnSeconds))
-            {
-                return;
-            }
             QString returnErrorText;
             if (!prepareDesktopReturn(returnSeconds, returnPlan, returnErrorText))
             {
@@ -723,7 +707,7 @@ void OtherDock::showCreateDesktopDialog()
         }
         if (switched)
         {
-            // 切换成功后按确认框写明的方式计时返回。
+            // 切换成功后按“自动切回”设置计时返回。
             startDesktopReturn(returnPlan, desktopName);
         }
         if (!shouldKeepHandle)

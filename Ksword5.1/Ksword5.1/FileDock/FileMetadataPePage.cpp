@@ -135,16 +135,16 @@ namespace ks::fileui
         const MetadataSection reparseSection = CreateMetadataSection(page,
             QStringLiteral("重解析点"),
             QStringLiteral("替换或删除重解析数据，如符号链接、挂载点"));
-        // reparseAction：重解析点操作，只能从列表选择；危险选项标红。
+        // reparseAction：重解析点操作，只能从列表选择。
         auto* reparseAction = new ks::ui::EnumValueCombo(reparseSection.form);
         reparseAction->setRawInputAllowed(false);
         reparseAction->setValueDisplayRadix(0);
         reparseAction->addOption(kReparseKeep, QStringLiteral("不修改"),
             QStringLiteral("保留现有重解析数据"));
         reparseAction->addOption(kReparseWrite, QStringLiteral("写入原始缓冲"),
-            QStringLiteral("用下方数据替换整个重解析缓冲"), true);
+            QStringLiteral("用下方数据替换整个重解析缓冲"));
         reparseAction->addOption(kReparseRemove, QStringLiteral("删除重解析点"),
-            QStringLiteral("删除后链接或挂载点失效"), true);
+            QStringLiteral("删除后链接或挂载点失效"));
         reparseAction->addOption(3, QStringLiteral("修改链接目标"));
         reparseAction->setValue(kReparseKeep);
         reparseSection.form->addField(QStringLiteral("操作"), reparseAction);
@@ -221,9 +221,8 @@ namespace ks::fileui
             QStringLiteral("须与文件中的资源语言一致"));
         // removeResourceCheck：删除该资源（勾选后隐藏数据相关字段）。
         QCheckBox* removeResourceCheck = new QCheckBox(QStringLiteral("删除该资源"), resourceSection.form);
-        ks::ui::ParameterFieldRow* removeRow = resourceSection.form->addWideField(removeResourceCheck,
+        resourceSection.form->addWideField(removeResourceCheck,
             QStringLiteral("保存后该资源从文件中移除"));
-        removeRow->setRisky(true);
         // resourceFormatCombo / loadResourceButton：数据格式（索引 0 文本、1 十六进制）与读取按钮。
         QComboBox* resourceFormatCombo = new QComboBox(resourceSection.form);
         resourceFormatCombo->addItems(QStringList{ QStringLiteral("文本 UTF-8"), QStringLiteral("十六进制") });
@@ -249,9 +248,8 @@ namespace ks::fileui
         signatureSection.group->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_signature"));
         QCheckBox* clearSignatureCheck = new QCheckBox(
             QStringLiteral("保存时清除嵌入式 Authenticode 签名（Catalog 签名不会被删除）"), signatureSection.form);
-        ks::ui::ParameterFieldRow* signatureRow = signatureSection.form->addWideField(clearSignatureCheck,
+        signatureSection.form->addWideField(clearSignatureCheck,
             QStringLiteral("改写 PE 资源同样会使嵌入式签名失效"));
-        signatureRow->setRisky(true);
 
         // 三个分区加入参数区：宽屏时重解析点与签名在左，资源在右。
         workspace->parameters()->addWidget(reparseSection.group);

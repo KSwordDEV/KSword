@@ -106,7 +106,7 @@ namespace ks::ui::navmetrics
     inline constexpr int kChildTextInset = kChildTextX - kChildBackgroundLeft;
     // kChildRowRightInset：子项行右缘到内容右缘的距离（行宽 = Wc − 50）。
     inline constexpr int kChildRowRightInset = 10;
-    // kTagRightInset：“高危/实验”标签右缘到行右缘的距离（绝对 x = Wc − 20）。
+    // kTagRightInset：条目与页面行文字区右缘到行右缘的距离（绝对 x = Wc − 20）。
     inline constexpr int kTagRightInset = 10;
     // kTermTextRightInset：术语释义换行右缘到行右缘的距离（换行宽 = Wc − 56 − 18）。
     inline constexpr int kTermTextRightInset = 8;
@@ -135,7 +135,7 @@ namespace ks::ui::navmetrics
     inline constexpr int kGapAfterHeader = 2;
     // kGapAfterLastChild：最后一条子项之后的留白。
     inline constexpr int kGapAfterLastChild = 6;
-    // kReferenceGap：第 8 组之后到参考区分隔线的留白（区间留白大于区内行距）。
+    // kReferenceGap：第 7 组之后到参考区分隔线的留白（区间留白大于区内行距）。
     inline constexpr int kReferenceGap = 12;
     // kSeparatorThickness：参考区分隔线厚度。
     inline constexpr int kSeparatorThickness = 1;

@@ -170,7 +170,7 @@ void ProcessDock::initializeProcessListDetail()
             }
             if (row->rowKind == ProcessTableRowKind::ApplicationAggregate)
             {
-                // 只供确认框说明“应用行已展开为多个进程”，不影响目标收集。
+                // 标记“应用行已展开为多个进程”，供“打开目录”按目录去重；不影响目标收集。
                 guard->m_contextActionIncludesAggregateRow = true;
             }
             std::unordered_set<std::string> visitedIdentitySet; // visitedIdentitySet：成员去重用的身份集合。
@@ -186,7 +186,7 @@ void ProcessDock::initializeProcessListDetail()
             return true;
         };
 
-        // runOnPanelObject：冻结面板对象后调用一个原处置函数，返回后清除冻结（函数可能弹确认框，期间页面可能销毁）。
+        // runOnPanelObject：冻结面板对象后调用一个原处置函数，返回后清除冻结（函数可能弹出窗口，期间页面可能销毁）。
         // 入参 handler：右键菜单调用的同一个 ProcessDock 处置成员函数。
         const auto runOnPanelObject = [guard, freezePanelObject](void (ProcessDock::*handler)())
         {
@@ -255,7 +255,7 @@ void ProcessDock::initializeProcessListDetail()
             guard->showBoundProcessContextMenu(anchorGlobal);
         };
 
-        // quickActions：登记顺序即显示顺序；“结束进程”是危险语义色，按钮行把它排在最后。
+        // quickActions：登记顺序即显示顺序（详细信息 → 打开目录 → 结束进程），末尾是“更多操作”。
         QList<ks::ui::DetailQuickAction> quickActions;
 
         // “详细信息”：打开进程详情窗口，只对单个进程显示（应用聚合行代表多个进程，隐藏）。
@@ -308,11 +308,11 @@ void ProcessDock::initializeProcessListDetail()
         folderAction.trigger = openPanelObjectFolder;
         quickActions.append(folderAction);
 
-        // “结束进程”：与 Alt+E、右键“R3 结束进程”同一处理函数与确认框；PID 0（系统空闲进程）不可用。
+        // “结束进程”：与 Alt+E、右键“R3 结束进程”同一处理函数；普通按钮样式，按登记顺序显示；
+        // PID 0（系统空闲进程）不可用。
         ks::ui::DetailQuickAction terminateAction; // terminateAction：“结束进程”动作。
         terminateAction.id = QStringLiteral("process.list.terminate");
         terminateAction.iconPath = QStringLiteral(":/Icon/process_terminate.svg");
-        terminateAction.tone = ks::ui::FlatButtonTone::Danger;
         terminateAction.text = []()
         {
             return ks::i18n::sourceText(QStringLiteral("结束进程"));
@@ -334,12 +334,12 @@ void ProcessDock::initializeProcessListDetail()
             else if (actionState.visible && row->rowKind == ProcessTableRowKind::ApplicationAggregate)
             {
                 actionState.toolTip = ks::i18n::sourceText(QStringLiteral(
-                    "结束这个应用的全部进程，未保存的数据会丢失；执行前确认，除非已勾选“不再弹出”"));
+                    "结束这个应用的全部进程，未保存的数据会丢失"));
             }
             else
             {
                 actionState.toolTip = ks::i18n::sourceText(QStringLiteral(
-                    "结束这个进程，未保存的数据会丢失；执行前确认，除非已勾选“不再弹出”"));
+                    "结束这个进程，未保存的数据会丢失"));
             }
             return actionState;
         };

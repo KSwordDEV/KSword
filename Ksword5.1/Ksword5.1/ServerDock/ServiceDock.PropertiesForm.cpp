@@ -3,7 +3,7 @@
 // 作用：
 // 1) 构建服务详情“常规 / 登录 / 恢复”三个可编辑页签：顶部固定动作行 + 可滚动的详情卡片；
 // 2) 卡片内的字段统一由 ParameterForm 排列，每个字段带一行说明；启动类型与失败动作使用
-//    EnumValueCombo（带选项说明与风险标记），天数与分钟数使用十进制 NumericValueEdit；
+//    EnumValueCombo（带选项说明），天数与分钟数使用十进制 NumericValueEdit；
 // 3) 与当前选择无关的字段直接隐藏整行（例如非“自动”时的延迟启动、没有“运行程序”时的程序路径）；
 // 4) 提供登录帐户选择对话框与恢复程序浏览入口。
 // 回填、应用与校验仍由 ServiceDock.Properties.cpp / ServiceDock.Properties.Apply.cpp 负责。
@@ -71,7 +71,7 @@ namespace
 
     // buildRecoveryActionCombo 作用：
     // - 构建恢复动作下拉框，三组失败动作共用一套选项；
-    // - 选项数值即 SC_ACTION_TYPE，“重新启动计算机”标记为风险选项；
+    // - 选项数值即 SC_ACTION_TYPE；
     // - 入参：parentWidget 父控件；
     // - 返回：新建的下拉框，只能选列表中的动作。
     ks::ui::EnumValueCombo* buildRecoveryActionCombo(QWidget* parentWidget)
@@ -83,7 +83,7 @@ namespace
         comboBox->addOption(SC_ACTION_NONE, QStringLiteral("无操作"), QStringLiteral("失败时不做任何处理"));
         comboBox->addOption(SC_ACTION_RESTART, QStringLiteral("重新启动服务"), QStringLiteral("等待设定的分钟数后重新启动该服务"));
         comboBox->addOption(SC_ACTION_RUN_COMMAND, QStringLiteral("运行程序"), QStringLiteral("运行“程序”卡片中指定的程序"));
-        comboBox->addOption(SC_ACTION_REBOOT, QStringLiteral("重新启动计算机"), QStringLiteral("服务失败会让整台电脑重启"), true);
+        comboBox->addOption(SC_ACTION_REBOOT, QStringLiteral("重新启动计算机"), QStringLiteral("服务失败会让整台电脑重启"));
         ks::ui::StylePrimaryCombo(comboBox);
         return comboBox;
     }
@@ -161,13 +161,13 @@ void ServiceDock::initializeGeneralTab()
     m_generalDescriptionEdit->setMinimumHeight(72);
     m_generalDescriptionEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
-    // 启动类型：只能选三种可写的启动方式，“禁用”带风险标记；说明行跟随当前选项。
+    // 启动类型：只能选三种可写的启动方式；说明行跟随当前选项。
     m_generalStartTypeCombo = new ks::ui::EnumValueCombo(generalForm);
     m_generalStartTypeCombo->setRawInputAllowed(false);
     m_generalStartTypeCombo->setValueDisplayRadix(0);
     m_generalStartTypeCombo->addOption(SERVICE_AUTO_START, QStringLiteral("自动"), QStringLiteral("开机时自动启动"));
     m_generalStartTypeCombo->addOption(SERVICE_DEMAND_START, QStringLiteral("手动"), QStringLiteral("由程序或用户按需启动"));
-    m_generalStartTypeCombo->addOption(SERVICE_DISABLED, QStringLiteral("禁用"), QStringLiteral("禁止启动，依赖它的服务也无法启动"), true);
+    m_generalStartTypeCombo->addOption(SERVICE_DISABLED, QStringLiteral("禁用"), QStringLiteral("禁止启动，依赖它的服务也无法启动"));
     ks::ui::StylePrimaryCombo(m_generalStartTypeCombo);
     m_generalDelayedAutoCheck = new QCheckBox(QStringLiteral("延迟自动启动"), generalForm);
 
@@ -346,7 +346,7 @@ void ServiceDock::initializeRecoveryTab()
     ks::ui::StyleStandaloneInput(m_recoveryRestartMinutesEdit);
     m_recoveryFailureActionsFlagCheck = new QCheckBox(QStringLiteral("启用发生错误便停止时的操作"), failureForm);
 
-    // 三个动作下拉框不另写说明：说明行显示当前选项的含义，“重新启动计算机”时标签变为风险色。
+    // 三个动作下拉框不另写说明：说明行显示当前选项的含义。
     failureForm->addField(QStringLiteral("第一次失败"), m_recoveryFirstActionCombo);
     failureForm->addField(QStringLiteral("第二次失败"), m_recoverySecondActionCombo);
     failureForm->addField(QStringLiteral("后续失败"), m_recoverySubsequentActionCombo);

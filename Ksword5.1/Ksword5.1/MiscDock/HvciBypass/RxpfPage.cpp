@@ -21,7 +21,6 @@
 #include "../../Internationalization/LanguageManager.h"
 #include "../../theme.h"
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QEvent>
@@ -382,15 +381,24 @@ namespace ks::misc
         m_queryPageBtn->setEnabled(false);
         actionLayout2->addWidget(m_queryPageBtn);
 
-        // 保留修改复选框：勾选后注销时保留 R3 写入的字节，驱动不自动恢复原始内容。
-        // 写入的字节会保留到页面保护回到 RX，调用方需自行改回，否则可能蓝屏。
-        // 默认不勾选，走注销时自动恢复的安全流程；复选框文字已直接标明蓝屏风险。
-        m_keepModifiedToggle = new QCheckBox(
-            QStringLiteral("注销后保留修改（可能蓝屏）"),
+        // Phase G 开关：注销时跳过驱动的 Backup→page 自动恢复。
+        // checked 时 Unregister 不还原原字节 → R3 写入保留到 PTE 回 RX，
+        // 调用方必须在 PatchGuard 扫到之前自己改回去，否则必蓝屏。
+        // 默认 off（走 Phase F 安全往返路径），tooltip 明确警告。
+        m_keepModifiedToggle = makeActionButton(
+            QStringLiteral("rxpf_keep_modified.svg"),
+            QString(),
+            QStringLiteral("保留 R3 写入字节；注销后 Backup 不自动恢复（有蓝屏风险）"),
             actionRow2);
+        // 纯图标切换按钮：锁定为统一图标按钮尺寸，工具行按图标按钮处理为方形。
+        m_keepModifiedToggle->setFixedSize(KswordTheme::StandardIconButtonSize());
+        m_keepModifiedToggle->setCheckable(true);
         m_keepModifiedToggle->setChecked(false);
-        m_keepModifiedToggle->setToolTip(
-            QStringLiteral("保留 R3 写入字节；注销后 Backup 不自动恢复（有蓝屏风险）"));
+        // Accent + Flat：未勾时透明工具按钮；勾中后 FlatButtonState::Checked
+        // 会由共享主题给到强调底色，视觉提示"保留修改"这档危险模式已开。
+        ks::ui::ApplyFlatButtonTheme(m_keepModifiedToggle,
+            ks::ui::FlatButtonTone::Accent,
+            ks::ui::FlatButtonAppearance::Flat);
         actionLayout2->addWidget(m_keepModifiedToggle);
 
         // 注销按钮。

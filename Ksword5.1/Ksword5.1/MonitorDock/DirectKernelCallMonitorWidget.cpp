@@ -465,13 +465,12 @@ void DirectKernelCallMonitorWidget::initializeUi()
         m_targetProcessSelector,
         QStringLiteral("选择进程或输入 PID，多个用逗号分隔；留空时需勾选全局采集"));
 
-    // 全局采集：事件量风险写在释义行，并以危险语气显示。
+    // 全局采集：事件量提示写在释义行。
     m_globalCaptureCheck = new QCheckBox(QStringLiteral("全局采集"), targetForm);
     m_globalCaptureCheck->setToolTip(QStringLiteral("采集全系统 syscall 事件，事件量可能很大"));
-    ks::ui::ParameterFieldRow* globalCaptureRow = targetForm->addWideField(
+    targetForm->addWideField(
         m_globalCaptureCheck,
         QStringLiteral("记录全系统的系统调用，事件量很大"));
-    globalCaptureRow->setRisky(true);
 
     m_resolveAddressCheck = new QCheckBox(QStringLiteral("解析调用地址"), targetForm);
     m_resolveAddressCheck->setChecked(true);

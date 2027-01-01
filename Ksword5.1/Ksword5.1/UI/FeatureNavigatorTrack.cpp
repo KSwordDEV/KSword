@@ -137,7 +137,7 @@ namespace ks::ui
 
     FeatureNavigatorTrackSection* FeatureNavigatorTrack::section(const int key)
     {
-        // 线性查找：分区只有 10 个。
+        // 线性查找：分区只有 9 个。
         for (FeatureNavigatorTrackSection& candidate : m_sections)
         {
             if (candidate.key == key)
@@ -345,7 +345,7 @@ namespace ks::ui
         bool emptyPlaced = false;       // emptyPlaced：空结果提示是否已处理。
         int referenceOrdinal = 0;       // referenceOrdinal：已放置的参考分区个数。
 
-        // placeEmptyLabel 作用：在 8 个分组之后、分隔线之前放置空结果提示（只处理一次）。
+        // placeEmptyLabel 作用：在 7 个分组之后、分隔线之前放置空结果提示（只处理一次）。
         const auto placeEmptyLabel = [&]()
         {
             if (emptyPlaced)

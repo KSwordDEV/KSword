@@ -1015,19 +1015,13 @@ namespace ks::misc
         m_navigationTabs.add(kApplicationControlPageNavigation[4], m_tabWidget, m_eventPage, QIcon(QStringLiteral(":/Icon/process_details.svg")));
         m_navigationTabs.add(kApplicationControlPageNavigation[5], m_tabWidget, m_fileDiagnosisPage, QIcon(QStringLiteral(":/Icon/process_details.svg")));
 
-        // 明确登记本页的普通操作，不改策略权限、启用状态与写入确认。
+        // 明确登记本页的普通操作（含三张表的删除按钮），不改策略权限、启用状态与写入确认。
         for (QPushButton* button : { m_refreshButton, m_exportButton, m_appLockerEditButton,
             m_wdacEditButton, m_defenderEditButton, m_fileBrowseButton, m_fileDiagnoseButton,
-            m_appLockerAddRuleButton, m_appLockerEditRuleButton, m_wdacAddPolicyButton, m_defenderAddAsrButton })
+            m_appLockerAddRuleButton, m_appLockerEditRuleButton, m_wdacAddPolicyButton, m_defenderAddAsrButton,
+            m_appLockerDeleteRuleButton, m_wdacDeletePolicyButton, m_defenderDeleteButton })
         {
             ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Neutral,
-                ks::ui::FlatButtonAppearance::Solid);
-        }
-
-        // 删除类动作使用共享危险语义，与普通动作在外观上区分。
-        for (QPushButton* button : { m_appLockerDeleteRuleButton, m_wdacDeletePolicyButton, m_defenderDeleteButton })
-        {
-            ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Danger,
                 ks::ui::FlatButtonAppearance::Solid);
         }
 

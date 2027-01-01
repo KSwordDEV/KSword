@@ -24,7 +24,6 @@
 #include "../../UI/ParameterWorkspace.h"
 #include "../../UI/TableInteractionSupport.h"
 
-#include <QCheckBox>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QLabel>
@@ -32,7 +31,6 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
-#include <QSignalBlocker>
 #include <QTableView>
 
 #include <algorithm>
@@ -301,7 +299,7 @@ namespace ks::misc
 
     void DiskRangeToolsPanel::runImport()
     {
-        // 前置条件：已选磁盘、页面空闲、只读保护关闭、已勾选写盘确认。
+        // 前置条件：已选磁盘、页面空闲、只读保护关闭。
         const DiskDeviceInfo* disk = m_host.currentDisk ? m_host.currentDisk() : nullptr;
         if (disk == nullptr)
         {
@@ -316,10 +314,6 @@ namespace ks::misc
         if (m_host.readOnlyProtected && m_host.readOnlyProtected())
         {
             QMessageBox::information(this, QStringLiteral("镜像导入"), QStringLiteral("只读保护已开启，请先关闭只读保护。"));
-            return;
-        }
-        if (!m_writeAcknowledgeCheck->isChecked())
-        {
             return;
         }
 
@@ -370,11 +364,6 @@ namespace ks::misc
                 "高风险提示：重复危险确认已关闭；镜像导入仍可能破坏分区表、文件系统或启动数据。"));
         }
 
-        // 每次写入都要重新勾选确认。
-        {
-            const QSignalBlocker blocker(m_writeAcknowledgeCheck);
-            m_writeAcknowledgeCheck->setChecked(false);
-        }
         m_host.setStatus(QStringLiteral("状态：正在导入文件到磁盘..."));
         m_host.appendLog(QStringLiteral("开始导入：offset=%1 file=%2").arg(HexOffsetText(offset), filePath));
 

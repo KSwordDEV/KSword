@@ -5,7 +5,7 @@
 // 作用：
 // 1) 磁盘编辑器“搜索/镜像/扫描”子页：先选操作，再只显示该操作需要的参数；
 // 2) 参数页使用共享 ParameterWorkspace + ParameterForm：操作类型、目标范围、操作参数、文件四个分区，
-//    执行按钮固定在底部动作栏（写盘用危险色按钮，并需先勾选确认）；
+//    执行按钮固定在底部动作栏（写盘用危险色按钮）；
 // 3) 结果区在首次执行前显示空态说明；执行期间显示字节进度与停止按钮，完成后显示本次结果的
 //    操作、磁盘、范围与时间，搜索命中进表格，其它明细进项目内置编辑器；
 // 4) 页面只负责收集参数与展示结果，读写算法在 DiskRangeJobs，忙碌状态与日志由 DiskEditorTab 提供。
@@ -30,7 +30,6 @@
 #include <vector>
 
 class CodeEditorWidget;
-class QCheckBox;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
@@ -102,7 +101,7 @@ namespace ks::misc
         // 传入：busy 为 true 时禁用执行与填充按钮；停止按钮不受影响。
         void setHostBusy(bool busy);
 
-        // setReadOnlyProtection：顶部只读保护变化时调用，刷新写盘确认与按钮可用状态。
+        // setReadOnlyProtection：顶部只读保护变化时调用，刷新写盘按钮可用状态。
         void setReadOnlyProtection(bool readOnly);
 
     private:
@@ -118,7 +117,7 @@ namespace ks::misc
         QGroupBox* createParameterSection();
         // createFileSection：创建“文件”分区，返回分组控件。
         QGroupBox* createFileSection();
-        // createActionBar：在固定动作栏放入写盘确认、执行与写入按钮。
+        // createActionBar：在固定动作栏放入执行与写入按钮。
         void createActionBar();
         // createResultArea：在结果区放入进度条、结果标题、摘要、搜索表与明细编辑器。
         void createResultArea();
@@ -129,7 +128,7 @@ namespace ks::misc
         DiskRangeOperation currentOperation() const;
         // applyOperationMode：按当前操作显示/隐藏字段，更新文件行文字与执行按钮。
         void applyOperationMode();
-        // refreshActionState：按忙碌、只读保护与写盘确认刷新按钮可用状态。
+        // refreshActionState：按忙碌与只读保护刷新按钮可用状态。
         void refreshActionState();
         // fillRangeFromSelection：用顶部读取范围或当前分区填入偏移与长度。
         void fillRangeFromSelection(bool usePartitionRange);
@@ -205,7 +204,6 @@ namespace ks::misc
         QPushButton* m_browseButton = nullptr;                  // m_browseButton：选择文件按钮。
         ks::ui::ParameterFieldRow* m_fileRow = nullptr;         // m_fileRow：文件行，标签与说明随操作变化。
 
-        QCheckBox* m_writeAcknowledgeCheck = nullptr;           // m_writeAcknowledgeCheck：写盘前的确认勾选，仅导入时显示。
         QPushButton* m_executeButton = nullptr;                 // m_executeButton：只读操作的执行按钮（强调色）。
         QPushButton* m_writeButton = nullptr;                   // m_writeButton：导入写盘按钮（危险色）。
 
