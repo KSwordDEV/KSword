@@ -5,6 +5,7 @@
 #include "OfflineObjectEvidence.h"
 #include "SegmentEventPresentation.h"
 #include "ToolbarCapabilities.h" // OverviewScreen：三屏判定结果，作为成员保存最近一次应用的屏。
+#include "CaptureEndState.h" // 结束监控的阶段与没完成的收尾项，运行屏的按钮、进度行与说明区共用。
 
 #include <QSet>
 #include <QList>
@@ -206,6 +207,23 @@ namespace ks::behavior_analysis
         void exportReport();
         // 只把 visible 中的控件按顺序留在会话行布局里；隐藏控件移出布局，避免流式布局留下空隙。
         void syncSessionRow(const QList<QWidget*>& visible);
+        // —— 结束监控的进度与收尾说明（OfflineSegmentOverview.CaptureEnd.cpp）——
+        // 结束监控的显示状态：API 监控与“仅 ETW”监控合并计算，按钮、进度行、说明区与空态共用。
+        struct CaptureEndView
+        {
+            CaptureEndPhase phase = CaptureEndPhase::None; // 当前结束阶段。
+            QString step; // 正在结束时的当前步骤（已翻译），其余阶段为空。
+            QVector<CaptureCleanupItem> items; // 收尾待重试时没完成的收尾项，其余阶段为空。
+            bool api = false; // 正在结束的是 API 监控（false 表示“仅 ETW”监控或没有在结束）。
+        };
+        // 读取当前结束状态；只读成员与已发布回执，不查询后台。
+        CaptureEndView captureEndView() const;
+        // 刷新运行屏的结束进度行（正在结束、正在重试收尾）与收尾说明区（收尾待重试、点击原因）；applyScreen 末尾调用。
+        void updateCaptureEndPresentation();
+        // 首次需要时创建收尾说明区，插在会话行下方；返回说明区控件。
+        QWidget* ensureCaptureEndNotice();
+        // 记录“结束监控”点击的结果并刷新说明区：reason 为已翻译的不能执行原因，空串表示已执行（清除旧原因）。
+        void showCaptureEndFeedback(const QString& reason);
         // —— 事件跳转（OfflineSegmentOverview.Navigation.cpp）——
         // 向菜单追加“转到进程 / 文件页定位 / 注册表 / 服务 / 内存工作台”等动作；返回追加的动作数。
         int addEventNavigationActions(QMenu& menu, const SegmentRow& row);
@@ -319,6 +337,10 @@ namespace ks::behavior_analysis
         QPushButton* m_returnToResults = nullptr; // 开始表单屏的“返回结果”，有可返回的结果时显示。
         QPushButton* m_exportReport = nullptr; // 结果屏的“导出报告”，调用共用报告导出器。
         QList<QWidget*> m_sessionRowManaged; // 会话行里由三屏控制显隐的按钮，按显示顺序排列。
+        QWidget* m_captureEndNotice = nullptr; // 会话行下方的收尾说明区：收尾待重试时列出没完成的项，也显示点击无法执行的原因。
+        QLabel* m_captureEndTitle = nullptr; // 收尾说明区标题，如“监控已停止，还有收尾没完成”。
+        QLabel* m_captureEndText = nullptr; // 收尾说明区正文：逐行的收尾项、下一步与点击原因。
+        QString m_endActionFeedback; // “结束监控”点击无法执行的原因；下一次成功点击或换屏时清除。
         OverviewScreen m_screen = OverviewScreen::Setup; // 最近一次应用的屏。
         bool m_screenApplied = false; // 是否已应用过一次屏；首次应用不做离开运行屏的收尾。
         bool m_applyingScreen = false; // 应用屏期间为 true，防止控件信号重入。

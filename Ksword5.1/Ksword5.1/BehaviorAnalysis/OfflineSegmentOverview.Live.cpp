@@ -143,13 +143,16 @@ void OfflineSegmentOverview::createLiveControls(ks::ui::FlowLayout* parameters, 
     policy.eligible = [this]() { return m_liveBusy; };
     auto& registry = ks::ui::BackgroundTaskRegistry::instance(); // 两个登记项共用同一采集所有者。
     const auto id = QStringLiteral("monitor.behavior_analysis.etw_preview"); // 真实工作台仅有一个实例。
-    const bool timerRegistered = registry.addTimer(id, sourceText(QStringLiteral("行为分析")),
+    // 列表刷新定时器用具体名称，和下面的“仅 ETW 监控”会话对应，任务中心里一眼能分清。
+    const bool timerRegistered = registry.addTimer(id, sourceText(QStringLiteral("仅 ETW 监控列表刷新")),
         sourceText(QStringLiteral("监控")), m_liveTimer, std::move(policy));
     ks::ui::BackgroundTaskRegistry::External session; // 原生任务只提供实际运行状态。
     session.running = [this]() { return m_live && m_live->running(); };
-    m_liveRegistered = timerRegistered && registry.addExternal(QStringLiteral("monitor.behavior_analysis.capture"),
+    // 会话登记单独进行，不因定时器登记失败而被短路跳过；m_liveRegistered 仍表示两条都已登记。
+    const bool sessionRegistered = registry.addExternal(QStringLiteral("monitor.behavior_analysis.capture"),
         sourceText(QStringLiteral("仅 ETW 监控")), sourceText(QStringLiteral("监控")), this, std::move(session),
         sourceText(QStringLiteral("请在“监控与事件”页结束监控。")));
+    m_liveRegistered = timerRegistered && sessionRegistered;
     connect(m_liveTimer, &QTimer::timeout, this, [this]() { refreshLive(); });
     connect(m_captureArchive, &QPushButton::clicked, this, &OfflineSegmentOverview::openCapturedArchive);
     connect(m_followLive, &QPushButton::clicked, this, &OfflineSegmentOverview::followLive);
@@ -439,10 +442,14 @@ bool OfflineSegmentOverview::startEtwOnlyCapture(quint32 pid, quint64 creationTi
 // 发给原始所有者停止意图；清退失败时重试原会话，绝不另开采样。
 void OfflineSegmentOverview::stopLive()
 {
-    if (!toolbarCapabilities().stopCapture.enabled())
+    const auto stopEligibility = toolbarCapabilities().stopCapture; // 与按钮资格同一判定。
+    if (!stopEligibility.enabled())
     {
+        // 不能执行时把原因写进会话行下方的说明区（正在结束、没有进行中的监控等），不静默丢弃点击。
+        showCaptureEndFeedback(CaptureActionDisabledText(stopEligibility.reason));
         return;
     }
+    m_endActionFeedback.clear(); // 本次点击已执行，上一条原因不再适用；下方 updateText 会刷新说明区。
     // 请求收尾时原所有者仍负责排空。失败后的重试只能使用原会话。
     m_liveStopping = true;
     m_liveFeedback = sourceText(QStringLiteral("正在停止监控。"));
@@ -550,7 +557,8 @@ void OfflineSegmentOverview::finishLive(const LiveEtwReceipt& result)
     m_liveHasRows = m_liveHasRows || result.hasRows;
     if (result.recovery)
     {
-        m_liveFeedback = sourceText(QStringLiteral("ETW 监控没有正常停止，点“结束监控”重试：%1")).arg(LiveEtwErrorText(result.error));
+        // 收尾待重试时“结束监控”按钮显示为“重试收尾”，说明与按钮文字一致。
+        m_liveFeedback = sourceText(QStringLiteral("ETW 监控没有正常停止，点“重试收尾”再试一次：%1")).arg(LiveEtwErrorText(result.error));
     }
     else if (!result.error.isEmpty())
     {

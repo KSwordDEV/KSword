@@ -2,6 +2,7 @@
 
 #include "PassiveApiCaptureOwner.h"
 #include "BehaviorAnalysisStartPanel.h"
+#include "CaptureEndState.h" // 结束阶段与没完成的收尾项，运行屏与会话详情共用。
 
 #include <QPointer>
 #include <QWidget>
@@ -97,8 +98,16 @@ namespace ks::behavior_analysis
             const CaptureExecutionSnapshot& expected,
             Ksword::BehaviorAnalysis::ApiTransferControl::ExecutionAction action,
             const QString& modulePath, std::optional<std::uint32_t> rva, const QString& exactExport);
-        // 转交当前采样停止与收尾，调用方不能指定历史记录作为目标。
-        void stopCapture();
+        // 转交当前采样停止与收尾（收尾待重试时即重试收尾），调用方不能指定历史记录作为目标。
+        // 传出：已发出请求时返回空串；不能执行时返回已翻译的原因，调用方写进状态行。
+        QString stopCapture();
+        // —— 结束监控的显示状态（实现见 PassiveApiCapturePane.End.cpp）——
+        // 当前结束阶段；只读已发布回执与本端停止标志，不查询后台。
+        CaptureEndPhase endPhase() const;
+        // 正在结束或正在重试收尾时的当前步骤（已翻译，如“等待目标归还、保存剩余记录”）；其余阶段返回空串。
+        QString endStepText() const;
+        // 收尾待重试（或正在重试）时没完成的收尾项；其余阶段返回空列表。收尾说明原文按文本与语言缓存解析结果。
+        QVector<CaptureCleanupItem> pendingCleanupItems() const;
         // 兼容旧入口：开始面板已固定提供“启动程序”等方式，这里不再切换任何来源。
         void focusExecutableSource();
         // 开始面板与添加窗口共用的显式入口；运行中提交给原采样，不创建第二owner。
@@ -155,6 +164,8 @@ namespace ks::behavior_analysis
         void renderReceipt();
         // 把启动阶段、禁用原因对应的收尾入口推给开始面板（若已接上）。
         void publishStartPanelState();
+        // 会话详情追加“没完成的收尾”分区（类别 → 说明）；不在收尾待重试时不追加。实现见 PassiveApiCapturePane.End.cpp。
+        void appendPendingCleanup(ks::ui::FieldDocument& document) const;
 
         ks::ui::AsyncOperation* m_operation = nullptr; // 单次启动对应单个后台任务。
         ks::ui::AsyncOperation* m_targetOperation = nullptr; // 单个在途起点解析任务，不拥有采样或原生控制器。
@@ -192,5 +203,8 @@ namespace ks::behavior_analysis
         bool m_canPause = false; // 暂停全部成员的当前资格（由 updateControls 计算）。
         bool m_canContinue = false; // 继续全部成员的当前资格。
         bool m_canStop = false; // 停止监控或重试收尾的当前资格。
+        mutable QString m_cleanupItemsJson; // 上次解析的收尾说明原文，原文不变时复用解析结果。
+        mutable QString m_cleanupItemsLanguage; // 上次解析时的界面语言，切换语言后重新翻译。
+        mutable QVector<CaptureCleanupItem> m_cleanupItemsCache; // 上次从收尾说明解析出的收尾项。
     };
 }

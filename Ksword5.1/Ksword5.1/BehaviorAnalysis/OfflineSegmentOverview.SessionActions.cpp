@@ -111,21 +111,26 @@ namespace ks::behavior_analysis
             }
         });
         // 结束监控：确认后停止监控并保存；启动阶段也可用它取消。“仅 ETW”监控走原 ETW 会话的停止入口。
+        // 收尾待重试时按钮显示“重试收尾”，点击直接重试，不再弹“结束当前监控？”确认（监控已经停止）。
+        // 不能执行时把原因写进会话行下方的说明区，不让点击静默无效。
         connect(m_endCapture, &QPushButton::clicked, this, [this]()
         {
             if ((m_liveBusy || m_liveRecovery) && !m_apiCapture->busy())
             {
-                // “仅 ETW”没有注入、也不会挂起进程，结束只是停止记录并保存，不需要确认。
+                // “仅 ETW”没有注入、也不会挂起进程，结束只是停止记录并保存，不需要确认；不能执行时 stopLive 写原因。
                 stopLive();
                 return;
             }
-            if (!confirmSessionAction(sourceText(QStringLiteral("结束监控")),
+            const bool retryCleanup = m_apiCapture->endPhase() == CaptureEndPhase::CleanupPending; // 收尾待重试。
+            const bool canStop = m_apiCapture->toolbarState().canStop; // 不可执行时跳过确认，直接写原因。
+            if (!retryCleanup && canStop && !confirmSessionAction(sourceText(QStringLiteral("结束监控")),
                 sourceText(QStringLiteral("结束当前监控？")),
                 sourceText(QStringLiteral("监控停止并保存已记录的内容，被监控暂停的进程会恢复运行。这次采样结束后不能继续，需要重新开始监控。"))))
             {
                 return;
             }
-            m_apiCapture->stopCapture(); // 停止原worker请求及清退，登记sample前也可取消；不读取历史所选对象。
+            // 停止原worker请求及清退，登记sample前也可取消；确认框期间状态可能已变化，返回值写出不能执行的原因。
+            showCaptureEndFeedback(m_apiCapture->stopCapture());
         });
         // 断开网络：确认后阻止目标进程建立新连接，可用“恢复网络”撤销。
         connect(m_disconnectTargets, &QPushButton::clicked, this, [this]()
@@ -191,10 +196,22 @@ namespace ks::behavior_analysis
         m_continueCapture->setEnabled(sameSample && state.canContinue);
         const bool etwSession = (m_liveBusy || m_liveRecovery) && !busy; // 正在进行或待收尾的“仅 ETW”监控。
         const bool etwCanStop = etwSession && toolbarCapabilities().stopCapture.enabled(); // ETW 会话的停止资格。
-        m_endCapture->setEnabled(state.canStop || etwCanStop); // 原请求启动取消与清退独立于当前显示的历史sample。
+        const auto end = captureEndView(); // 结束阶段：决定“结束监控”按钮的可用性、文字、图标与悬停说明。
+        const bool ending = end.phase == CaptureEndPhase::Stopping || end.phase == CaptureEndPhase::CleanupRetrying; // 正在结束。
+        const bool retryCleanup = end.phase == CaptureEndPhase::CleanupPending; // 收尾待重试。
+        // 原请求启动取消与清退独立于当前显示的历史sample；正在结束（含监控因时长到期或目标退出自行结束）时灰显。
+        m_endCapture->setEnabled((state.canStop || etwCanStop) && !ending);
         m_pauseCapture->setText(sourceText(QStringLiteral("暂停全部")));
         m_continueCapture->setText(sourceText(QStringLiteral("继续全部")));
-        m_endCapture->setText(sourceText(QStringLiteral("结束监控")));
+        m_endCapture->setText(ending ? sourceText(QStringLiteral("正在结束…"))
+            : retryCleanup ? sourceText(QStringLiteral("重试收尾")) : sourceText(QStringLiteral("结束监控")));
+        // 重试收尾换用刷新图标；只在切换时重设，重复刷新不重建图标。
+        if (m_endCapture->property("ksword_end_capture_retry_icon").toBool() != retryCleanup)
+        {
+            m_endCapture->setProperty("ksword_end_capture_retry_icon", retryCleanup);
+            ks::ui::SetThemeButtonIcon(m_endCapture, QIcon(retryCleanup
+                ? QStringLiteral(":/Icon/process_refresh.svg") : QStringLiteral(":/Icon/process_stop.svg")));
+        }
         m_pauseCapture->setAccessibleName(m_pauseCapture->text());
         m_continueCapture->setAccessibleName(m_continueCapture->text());
         m_endCapture->setAccessibleName(m_endCapture->text());
@@ -206,13 +223,31 @@ namespace ks::behavior_analysis
             ? sourceText(QStringLiteral("恢复被“暂停全部”挂起的进程。"))
             : mismatch ? mismatchText : !busy ? idleText
             : sourceText(QStringLiteral("没有被“暂停全部”挂起的进程。")));
-        const bool apiRecovery = !busy && m_apiCapture->currentReceipt().captureRecoveryPending; // 上次 API 监控等待重试收尾。
-        m_endCapture->setToolTip(etwCanStop
-            ? (m_liveRecovery ? sourceText(QStringLiteral("重试结束上次的 ETW 监控。"))
-                : sourceText(QStringLiteral("停止记录 ETW 事件并保存已记录的内容。")))
-            : m_endCapture->isEnabled() && apiRecovery ? sourceText(QStringLiteral("上次监控没有正常收尾，点这里重试收尾。"))
-            : m_endCapture->isEnabled() ? sourceText(QStringLiteral("结束监控并保存记录；被暂停的进程会恢复运行。"))
-            : etwSession ? sourceText(QStringLiteral("正在结束监控，请稍候。")) : idleText);
+        // 悬停说明：正在结束写当前步骤；收尾待重试写重试会做什么；不可用时写原因。
+        QString endTip; // “结束监控”按钮的悬停说明。
+        if (ending)
+        {
+            endTip = sourceText(QStringLiteral("监控正在结束，当前步骤：%1。")).arg(end.step);
+        }
+        else if (retryCleanup && m_endCapture->isEnabled())
+        {
+            endTip = end.api ? sourceText(QStringLiteral("重新尝试没完成的收尾项；完成前不能开始新的监控。"))
+                : sourceText(QStringLiteral("重试结束上次的 ETW 监控。"));
+        }
+        else if (m_endCapture->isEnabled())
+        {
+            endTip = etwCanStop ? sourceText(QStringLiteral("停止记录 ETW 事件并保存已记录的内容。"))
+                : sourceText(QStringLiteral("结束监控并保存记录；被暂停的进程会恢复运行。"));
+        }
+        else if (m_apiCapture->targetPreparationPending() && !busy)
+        {
+            endTip = sourceText(QStringLiteral("正在准备目标，准备完成后才能结束监控。"));
+        }
+        else
+        {
+            endTip = idleText;
+        }
+        m_endCapture->setToolTip(endTip);
 
         // 断开网络 / 恢复网络：附上原控制器的网络状态。
         m_disconnectTargets->setEnabled(sameSample && state.canDisconnect);

@@ -196,12 +196,29 @@ namespace ks::behavior_analysis
     }
 
     // 与停止资格一致；收尾责任和是否能再次开始由原stop/finish路径管理。
-    void PassiveApiCapturePane::stopCapture()
+    // 能执行时发出停止或重试收尾请求并返回空串；不能执行时按当前阶段返回原因，不静默丢弃点击。
+    QString PassiveApiCapturePane::stopCapture()
     {
+        using ks::i18n::sourceText;
         if (m_canStop)
         {
             stop();
+            return {};
         }
+        const auto phase = endPhase(); // 不能执行时按结束阶段说明在等什么。
+        if (phase == CaptureEndPhase::Stopping)
+        {
+            return sourceText(QStringLiteral("监控正在结束，当前步骤：%1。")).arg(endStepText());
+        }
+        if (phase == CaptureEndPhase::CleanupRetrying)
+        {
+            return sourceText(QStringLiteral("正在重试收尾，请稍候。"));
+        }
+        if (m_resolvingTarget && !m_busy)
+        {
+            return sourceText(QStringLiteral("正在准备目标，准备完成后才能结束监控。"));
+        }
+        return sourceText(QStringLiteral("没有正在进行的监控。"));
     }
 
     // 兼容旧入口：监控方式统一在开始面板选择，这里不再切换来源或移动焦点。

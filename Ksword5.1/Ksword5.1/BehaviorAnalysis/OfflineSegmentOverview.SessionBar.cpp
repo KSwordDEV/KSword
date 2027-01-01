@@ -235,25 +235,37 @@ namespace ks::behavior_analysis
         if (pending)
         {
             // 标题写监控所处阶段，正文写当前监控状态与下一步；会话控制都在上方会话行。
+            // 结束阶段与会话行、结束进度行共用 captureEndView：采集线程仍在的收尾待重试也算作结束中。
+            const auto end = captureEndView(); // 结束阶段、当前步骤。
+            const bool stopping = end.phase == CaptureEndPhase::Stopping ||
+                end.phase == CaptureEndPhase::CleanupRetrying; // 正在结束或正在重试收尾。
+            const bool cleanupPending = end.phase == CaptureEndPhase::CleanupPending; // 收尾待重试。
             bool starting = false; // 还在启动（准备目标、注入、等组件就绪）。
-            bool stopping = false; // 正在结束或等待重试收尾。
-            if (apiSessionActive())
+            if (!stopping && !cleanupPending)
             {
-                const auto& receipt = m_apiCapture->currentReceipt(); // 本轮请求的启动与收尾回执。
-                stopping = receipt.cleanupInProgress || (!m_apiCapture->busy() && receipt.captureRecoveryPending);
-                starting = !stopping && (!m_apiCapture->busy() || (!receipt.agentReady && receipt.recordedRows == 0));
+                if (apiSessionActive())
+                {
+                    const auto& receipt = m_apiCapture->currentReceipt(); // 本轮请求的启动回执。
+                    starting = !m_apiCapture->busy() || (!receipt.agentReady && receipt.recordedRows == 0);
+                }
+                else
+                {
+                    starting = m_liveBusy && !(m_live && m_live->running());
+                }
             }
-            else
+            if (stopping || cleanupPending)
             {
-                stopping = m_liveStopping || m_liveRecovery;
-                starting = !stopping && m_liveBusy && !(m_live && m_live->running());
+                // 结束中：正文只写当前步骤（已等待的秒数在上方结束进度行）；收尾待重试：没完成的项在上方说明区。
+                m_emptyTitle->setText(stopping ? sourceText(QStringLiteral("正在结束监控"))
+                    : sourceText(QStringLiteral("监控已停止")));
+                m_emptyText->setText(stopping ? sourceText(QStringLiteral("当前步骤：%1")).arg(end.step)
+                    : sourceText(QStringLiteral("没完成的收尾项列在上方；点“重试收尾”再试一次。")));
+                m_emptyPrimary->hide();
+                m_emptySecondary->hide();
+                return;
             }
             QString hint; // 状态下方的下一步说明。
-            if (stopping)
-            {
-                m_emptyTitle->setText(sourceText(QStringLiteral("正在结束监控")));
-            }
-            else if (starting)
+            if (starting)
             {
                 m_emptyTitle->setText(sourceText(QStringLiteral("正在启动监控…")));
                 hint = sourceText(QStringLiteral("启动完成后这里显示实时事件；点“结束监控”可以取消。"));

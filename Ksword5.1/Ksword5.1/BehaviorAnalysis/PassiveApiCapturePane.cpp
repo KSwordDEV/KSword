@@ -208,9 +208,14 @@ PassiveApiCapturePane::PassiveApiCapturePane(QWidget* parent) : QWidget(parent)
     policy.canChangeInterval = false;
     policy.restriction = restriction;
     policy.eligible = [this]() { return m_busy; };
-    m_registered = registry.addExternal(QStringLiteral("monitor.behavior_analysis.api_jsonl"), title, group,
-        this, std::move(external), restriction) && registry.addTimer(
-        QStringLiteral("monitor.behavior_analysis.api_jsonl_preview"), title, group, m_preview, std::move(policy));
+    // previewTitle：列表刷新定时器的名称，与会话名区分，任务中心里不再出现两行同名“行为监控”。
+    const auto previewTitle = sourceText(QStringLiteral("行为监控列表刷新"));
+    // 两条登记各自进行：前一条失败不影响后一条出现在任务中心；m_registered 仍表示两条都已登记。
+    const bool sessionRegistered = registry.addExternal(QStringLiteral("monitor.behavior_analysis.api_jsonl"), title, group,
+        this, std::move(external), restriction);
+    const bool previewRegistered = registry.addTimer(
+        QStringLiteral("monitor.behavior_analysis.api_jsonl_preview"), previewTitle, group, m_preview, std::move(policy));
+    m_registered = sessionRegistered && previewRegistered;
 
     connect(m_preview, &QTimer::timeout, this, &PassiveApiCapturePane::readProgress);
     retranslate();
@@ -544,6 +549,14 @@ QString PassiveApiCapturePane::summary() const
         {
             return withDetails(sourceText(QStringLiteral("监控没有完成：%1")).arg(DescribeCaptureError(m_currentReceipt.error)));
         }
+        if (m_currentReceipt.captureRecoveryPending && !m_currentReceipt.captureRecoveryInProgress)
+        {
+            return withDetails(sourceText(QStringLiteral("监控已停止，还有收尾没完成"))); // 采集线程仍在时也属于收尾待重试。
+        }
+        if (const auto step = endStepText(); !step.isEmpty())
+        {
+            return withDetails(sourceText(QStringLiteral("正在结束监控：%1")).arg(step)); // 正在结束或正在重试收尾，写出当前步骤。
+        }
         if (!m_busy && m_currentReceipt.cleanupUnconfirmed)
         {
             return withDetails(sourceText(QStringLiteral("监控已停止，但收尾没有完成")));
@@ -724,6 +737,7 @@ ks::ui::FieldDocument PassiveApiCapturePane::receiptDocument() const
         .field(QStringLiteral("错误"), DescribeCaptureError(m_currentReceipt.error))
         .field(QStringLiteral("收尾状态"), cleanupSummary())
         .field(QStringLiteral("收尾时出错"), yesNo(m_currentReceipt.captureRecoveryException));
+    appendPendingCleanup(document); // 收尾待重试时逐项列出没完成的收尾，与运行屏同一来源。
     if (!m_currentReceipt.captureRecovery.isEmpty())
     {
         document.section(QStringLiteral("收尾重试结果")).field(QStringLiteral("收尾状态"),

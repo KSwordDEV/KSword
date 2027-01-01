@@ -89,7 +89,8 @@ namespace ks::behavior_analysis
         return apiSessionActive() || m_liveBusy || m_liveStopping || m_liveRecovery;
     }
 
-    // 只读成员：API 控制器忙碌、正在准备目标，或上次监控的收尾仍等待用户点“结束监控”重试。
+    // 只读成员：API 控制器忙碌、正在准备目标，或上次监控的收尾仍等待用户点“重试收尾”。
+    // 收尾待重试仍留在运行屏：会话行下方的收尾说明区列出没完成的项，“结束监控”按钮换成“重试收尾”。
     bool OfflineSegmentOverview::apiSessionActive() const
     {
         if (!m_apiCapture)
@@ -349,6 +350,10 @@ namespace ks::behavior_analysis
         }
         m_screen = target;
         m_screenApplied = true;
+        if (!firstApply && previous != target)
+        {
+            m_endActionFeedback.clear(); // 换屏后上一条“结束监控”点击原因不再适用。
+        }
         const bool setup = target == OverviewScreen::Setup; // 开始表单屏。
         const bool monitoring = target == OverviewScreen::Monitoring; // 运行屏。
         const bool results = target == OverviewScreen::Results; // 结果屏。
@@ -387,13 +392,15 @@ namespace ks::behavior_analysis
         // 5) 会话行：每个按钮只在所属的屏出现，可用/灰显仍由原有资格函数决定。
         const bool pending = captureViewPending(); // 运行屏里还没有本次监控的事件。
         const bool apiSession = apiSessionActive(); // 暂停/继续/添加目标只属于 API 监控。
+        // API 监控正在结束或收尾待重试时，添加目标、暂停、继续都用不上，只留“结束监控/重试收尾”与会话详情。
+        const bool apiEnding = apiSession && m_apiCapture->endPhase() != CaptureEndPhase::None;
         const bool returnable = bool(m_snapshot) || m_reading || !m_lastPath.isEmpty(); // 有可返回的结果屏。
         const bool showReturn = setup && returnable;
         const bool showExport = results;
         const bool showNewCapture = results;
-        const bool showAddTarget = monitoring && apiSession;
-        const bool showPause = monitoring && apiSession;
-        const bool showContinue = monitoring && apiSession;
+        const bool showAddTarget = monitoring && apiSession && !apiEnding;
+        const bool showPause = monitoring && apiSession && !apiEnding;
+        const bool showContinue = monitoring && apiSession && !apiEnding;
         const bool showEnd = monitoring;
         const bool showFollow = monitoring && !pending;
         const bool showGraph = !setup && bool(m_snapshot) && !pending;
@@ -435,6 +442,7 @@ namespace ks::behavior_analysis
         m_returnToResults->setToolTip(sourceText(QStringLiteral("回到刚才查看的结果，开始表单里填写的内容会保留。")));
         updateReportAction();
         updateEmptyState(); // 运行屏的启动状态随监控进度更新，不只在读取发布时刷新。
+        updateCaptureEndPresentation(); // 结束进度行与收尾说明随结束阶段和当前屏切换。
         m_applyingScreen = false;
     }
 }
