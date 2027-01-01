@@ -599,6 +599,16 @@ namespace apimon
         PendingBatch* previous=g_pendingBatch;
         bool finished=false;
     };
+    // InlineHookEngineLock 构造：取得引擎锁（可重入），用于在模块锁之前固定加锁顺序。
+    InlineHookEngineLock::InlineHookEngineLock()
+    {
+        g_engineMutex.lock();
+    }
+    // InlineHookEngineLock 析构：释放构造时取得的那一层引擎锁。
+    InlineHookEngineLock::~InlineHookEngineLock()
+    {
+        g_engineMutex.unlock();
+    }
     InlineHookInstallBatch::InlineHookInstallBatch() : state(std::make_unique<State>()) {
         if(!state->previous)g_pendingBatch=&state->batch;
     }

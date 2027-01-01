@@ -208,6 +208,9 @@
             {
                 if (!address || StopRequested()) return;
                 ScopedInlineHookInternalBypass bypass;
+                // engineLock：本函数在目标线程（WSAIoctl 拦截）上运行，持扩展表锁时会安装 Hook；
+                // 先取引擎锁，与 Agent 批量补装的“引擎锁 → 扩展表锁”顺序一致，避免互相等死。
+                const InlineHookEngineLock engineLock;
                 std::lock_guard lock(g_extensionMutex);
                 const auto session = CurrentMonitorSessionIdentity();
                 if (!session) return;
@@ -227,11 +230,13 @@
         }
         void RetryExtensionHooks()
         {
+            const InlineHookEngineLock engineLock; // 先引擎锁后扩展表锁；批量补装内调用时引擎锁可重入。
             std::lock_guard lock(g_extensionMutex);
             for (auto* context : g_extensions) if (context->session == CurrentMonitorSessionIdentity()) TryInstallExtension(context);
         }
         bool UninstallExtensionHooks()
         {
+            const InlineHookEngineLock engineLock; // 卸载同样先引擎锁后扩展表锁，与目标线程上的扩展发现顺序一致。
             std::lock_guard lock(g_extensionMutex);
             bool removed = true;
             for (auto* context : g_extensions) {

@@ -34,6 +34,19 @@ namespace apimon
         struct State;
         std::unique_ptr<State> state;
     };
+    // InlineHookEngineLock 作用：
+    // - 输入：无；
+    // - 处理：构造时取得 Inline Hook 引擎锁，析构时释放；引擎锁可重入，同一线程已持有时不会阻塞；
+    // - 用法：模块自己的互斥量内会调用安装/卸载（进而取引擎锁）时，必须先声明本对象再取模块锁。
+    // - 原因：批量安装（InlineHookInstallBatch）全程持有引擎锁，并在其中取扩展表、剪贴板等模块锁；
+    //   全组件统一按“引擎锁 → 模块锁”的顺序加锁，避免目标线程与 Agent 工作线程反序加锁而互相等死。
+    class InlineHookEngineLock {
+    public:
+        InlineHookEngineLock();
+        ~InlineHookEngineLock();
+        InlineHookEngineLock(const InlineHookEngineLock&) = delete;
+        InlineHookEngineLock& operator=(const InlineHookEngineLock&) = delete;
+    };
     bool RestoreAllInlineHookEntries(std::wstring* failure = nullptr);
     bool HasActiveInlineHookEntries();
     // IsInlineHookInternalBypassActive 作用：

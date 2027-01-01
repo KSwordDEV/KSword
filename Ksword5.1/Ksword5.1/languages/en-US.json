@@ -55658,6 +55658,7 @@
     "从进程中选择模块和导出函数": "Choose a module and export from a process",
     "从进程已加载的模块里选择导出函数，填入模块路径和导出名或 RVA。": "Pick an export from a module loaded in a process, then fill in the module path and the export name or RVA.",
     "从进程模块选择导出函数": "Pick an export from a process module",
-    "模块来自 PID %1，上方的目标进程没有随之改变。": "The module came from PID %1. The target process above was not changed."
+    "模块来自 PID %1，上方的目标进程没有随之改变。": "The module came from PID %1. The target process above was not changed.",
+    "多次重试仍没有变化时，可以先结束目标进程，再点“重试收尾”。": "If retrying changes nothing, end the target process first, then click \"Retry cleanup\"."
   }
 }
