@@ -30,6 +30,7 @@
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/ParameterForm.h"        // 复制令牌、虚拟化处置地址对话框的字段行。
 #include "../UI/NumericValueEdit.h"     // 来源 PID、客户线性地址的数值输入。
+#include "../UI/ProcessSelector.h"      // 复制令牌对话框的来源进程选择器（列表选择或手输 PID）。
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/PageTour.h" // 逐页首次引导：进程列表设置窗口登记引导宿主。
@@ -18812,14 +18813,64 @@ void ProcessDock::executeCopyProcessTokenAction()
     ks::ui::SetParameterSectionDescription(section, QStringLiteral("目标进程将改用这个进程的主令牌"));
     auto* form = new ks::ui::ParameterForm(section); // form：来源 PID 字段表单。
     sectionLayout->addWidget(form);
-    // sourceEdit：来源进程 PID，默认十进制，0x 开头按十六进制；0 与目标进程自身不可用。
-    auto* sourceEdit = new ks::ui::NumericValueEdit(section, 10);
-    sourceEdit->setRange(1, std::numeric_limits<std::uint32_t>::max());
-    sourceEdit->setMaximumWidth(280);
+    // sourceSelector：来源进程选择器，和创建进程页的“令牌来源”字段同款；
+    // 可从进程列表里选，也可以直接输入 PID（十进制，0x 开头按十六进制）。0 与目标进程自身仍不可用（见 validate）。
+    auto* sourceSelector = new ks::ui::ProcessSelector(section);
+    sourceSelector->setObjectName(QStringLiteral("process_token_source_selector"));
+    // 给内部下拉框设置稳定 objectName、悬停释义和占位提示；这三项与创建进程页保持一致。
+    if (QComboBox* const sourceCombo = sourceSelector->comboBox())
+    {
+        sourceCombo->setObjectName(QStringLiteral("process_token_source_pid"));
+        sourceCombo->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("令牌来源进程，可从列表选择或直接输入 PID")));
+        if (sourceCombo->lineEdit() != nullptr)
+        {
+            sourceCombo->lineEdit()->setPlaceholderText(
+                ks::i18n::sourceText(QStringLiteral("选择进程或输入 PID")));
+        }
+    }
     form->addField(
         ks::i18n::sourceText(QStringLiteral("来源进程 PID")),
-        sourceEdit,
-        QStringLiteral("提供令牌的进程 ID，十进制，0x 开头按十六进制，不能是目标自身"));
+        sourceSelector,
+        QStringLiteral("从列表选择或直接输入 PID"));
+    // resolveSourcePid：把选择器当前输入解释成一个来源 PID，供校验和确认后取值共用。
+    // 传入 okOut：为真表示解析出了一个具体 PID；为空指针时忽略。返回：PID，解析不出时为 0。
+    // 规则与数值输入框一致：选中候选行或纯十进制数字直接得到 PID；0x 开头按十六进制解析。
+    const auto resolveSourcePid = [sourceSelector](bool* const okOut) -> std::uint32_t
+    {
+        if (okOut != nullptr)
+        {
+            *okOut = false;
+        }
+        // 1) 候选行、纯十进制数字或唯一同名进程：选择器已能给出确定 PID。
+        const std::uint32_t resolvedPid = sourceSelector->resolvedSinglePid();
+        if (resolvedPid != 0U)
+        {
+            if (okOut != nullptr)
+            {
+                *okOut = true;
+            }
+            return resolvedPid;
+        }
+        // 2) 直接输入的 0x 十六进制等文字：沿用共享数值解析规则，并做 uint32 范围检查。
+        const QString input = sourceSelector->inputText();
+        if (input.isEmpty())
+        {
+            return 0U;
+        }
+        const ks::ui::ParameterNumber parsed = ks::ui::ParseParameterNumber(input, 10);
+        if (!parsed.ok || parsed.negative || parsed.overflow
+            || parsed.magnitude == 0ULL
+            || parsed.magnitude > std::numeric_limits<std::uint32_t>::max())
+        {
+            return 0U;
+        }
+        if (okOut != nullptr)
+        {
+            *okOut = true;
+        }
+        return static_cast<std::uint32_t>(parsed.magnitude);
+    };
     bodyLayout->addWidget(section);
     auto* hint = new QLabel(ks::i18n::sourceText(QStringLiteral("目标将与来源共享主令牌，后续令牌修改可能影响双方。已有句柄和线程模拟令牌不会随之更新；此操作不会自动恢复原令牌。")), body);
     hint->setWordWrap(true);
@@ -18831,39 +18882,52 @@ void ProcessDock::executeCopyProcessTokenAction()
     ks::ui::ApplyFlatButtonTheme(apply, ks::ui::FlatButtonTone::Danger);
     layout->addWidget(buttons);
     // validate：按当前来源 PID 决定“复制令牌”是否可用；PID 不合法、为 0 或与任一目标相同时禁用。
-    const auto validate = [sourceEdit, apply, targets]() {
-        bool valid = false;
-        const auto pid = static_cast<std::uint32_t>(sourceEdit->value(&valid));
-        valid = valid && pid != 0U && std::none_of(targets.begin(), targets.end(), [pid](const ProcessActionTarget& target) {
+    const auto validate = [resolveSourcePid, apply, targets]() {
+        bool ok = false;
+        const std::uint32_t pid = resolveSourcePid(&ok);
+        const bool valid = ok && pid != 0U && std::none_of(targets.begin(), targets.end(), [pid](const ProcessActionTarget& target) {
             return target.record.pid == pid;
         });
         apply->setEnabled(valid);
         apply->setToolTip(valid ? QString() : ks::i18n::sourceText(QStringLiteral("来源 PID 必须有效，且不能与目标进程相同。")));
     };
-    connect(sourceEdit, &QLineEdit::textChanged, &dialog, validate);
+    // 下拉框文字变化（含从列表选中候选）时重新校验；信号携带的文本参数被零参数的 validate 忽略。
+    if (QComboBox* const sourceCombo = sourceSelector->comboBox())
+    {
+        connect(sourceCombo, &QComboBox::editTextChanged, &dialog, validate);
+    }
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     validate();
     dialog.resize(520, 320);
-    sourceEdit->setFocus();
+    // 焦点落在来源进程选择器的输入框，方便直接输入或下拉选择。
+    if (QComboBox* const sourceCombo = sourceSelector->comboBox())
+    {
+        sourceCombo->setFocus();
+    }
     if (dialog.exec() != QDialog::Accepted) return;
     // sourcePid：确认时冻结的来源 PID；“复制令牌”只在合法时可点，此处直接取值。
-    const auto sourcePid = static_cast<std::uint32_t>(sourceEdit->value());
+    const auto sourcePid = resolveSourcePid(nullptr);
 
-    // Prefer the real enumeration identity so R0-only sources need no user-mode query handle.
-    std::uint64_t sourceCreationTime = 0ULL;
-    for (const auto& entry : m_cacheByIdentity)
+    // 选中候选行时，直接用选择器快照里记录的创建时间，不必再查询一次。
+    std::uint64_t sourceCreationTime = sourceSelector->chosenCandidateCreationTime();
+    // 直接输入 PID（或候选创建时间读取失败）时，沿用原来的身份校验路径：先查枚举缓存，再现场查询。
+    if (sourceCreationTime == 0ULL)
     {
-        const auto& cached = entry.second;
-        if (cached.record.pid == sourcePid && !cached.isExitedInLatestRound &&
-            cached.record.creationTime100ns > sourceCreationTime)
-            sourceCreationTime = cached.record.creationTime100ns;
-    }
-    std::string identityError;
-    if (!sourceCreationTime && !ks::process::QueryProcessCreationTimeByPid(sourcePid, &sourceCreationTime, &identityError))
-    {
-        QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("无法取得来源进程的真实创建时间，请刷新进程列表后重试。")));
-        return;
+        // Prefer the real enumeration identity so R0-only sources need no user-mode query handle.
+        for (const auto& entry : m_cacheByIdentity)
+        {
+            const auto& cached = entry.second;
+            if (cached.record.pid == sourcePid && !cached.isExitedInLatestRound &&
+                cached.record.creationTime100ns > sourceCreationTime)
+                sourceCreationTime = cached.record.creationTime100ns;
+        }
+        std::string identityError;
+        if (!sourceCreationTime && !ks::process::QueryProcessCreationTimeByPid(sourcePid, &sourceCreationTime, &identityError))
+        {
+            QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("无法取得来源进程的真实创建时间，请刷新进程列表后重试。")));
+            return;
+        }
     }
     // Reuse the existing async action/result path; the driver verifies both referenced identities.
     dispatchProcessActionTargetsInParallel(title, targets,

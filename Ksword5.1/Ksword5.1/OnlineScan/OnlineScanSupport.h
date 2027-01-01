@@ -81,11 +81,18 @@ namespace ks::online_scan
 
     // showMissingApiKeyDialog 作用：
     // - 当设置中没有对应 API Key 时弹窗提示用户先进入设置页填写；
+    // - 找到主窗口时提示框带“打开设置”按钮，点击后由主窗口打开设置并切到“在线扫描”页；
+    // - 找不到主窗口（或主窗口没有提供该入口）时只显示文字说明；
     // - 不发起任何网络请求。
-    // 入参 parentWidget：弹窗父窗口，可为空。
+    // 调用方式：扫描入口发现 API Key 为空时调用一次，随后直接结束本次扫描。
+    // 入参 parentWidget：弹窗父窗口，可为空；同时用于查找所在的主窗口。
     // 入参 serviceName：服务名称，如 VirusTotal 或 ThreatBook。
+    // 入参 settingsPathText：本次读取的设置文件路径；为空时不显示路径行。
     // 返回：无。
-    void showMissingApiKeyDialog(QWidget* parentWidget, const QString& serviceName);
+    void showMissingApiKeyDialog(
+        QWidget* parentWidget,
+        const QString& serviceName,
+        const QString& settingsPathText = QString());
 
     // confirmSampleUpload 作用：
     // - 把完整样本文件上传到第三方在线扫描服务之前征求用户同意；

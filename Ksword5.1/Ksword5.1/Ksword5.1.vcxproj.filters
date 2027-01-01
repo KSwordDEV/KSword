@@ -3251,6 +3251,7 @@
     <QtMoc Include="MiscDock\MiscDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="MiscDock\BugcheckDiagnosticsPlaceholder.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -3761,6 +3762,9 @@
     <QtMoc Include="SettingsDock\SettingsDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="SettingsDock\SettingsWindowFrame.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="SettingsDock\BugcheckDiagnosticsActions.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="SettingsDock\TaskmgrReplacementStatus.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="ServerDock\ServiceDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -5642,6 +5646,8 @@
     <ClInclude Include="KernelDock\KernelCallbackVerdict.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="KernelDock\KernelAlpcQueryRequest.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="KernelDock\KernelAlpcHandlePicker.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MemoryDock\MemoryEvidenceVerdict.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5877,6 +5883,7 @@
     <ClCompile Include="MiscDock\ApplicationControlPageProgress.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MiscDock\BugcheckDiagnosticsPlaceholder.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="DriverDock\DriverDock.OperatePage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5904,6 +5911,9 @@
     <ClCompile Include="SettingsDock\TaskmgrHijackFeedback.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="SettingsDock\SettingsWindowFrame.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="SettingsDock\BugcheckDiagnosticsActions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="SettingsDock\TaskmgrReplacementStatus.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\ProgressStripSlot.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6102,6 +6112,9 @@
     <ClCompile Include="KernelDock\KernelPatchHookAuditTab.Verdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="KernelDock\KernelAlpcQueryRequest.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="KernelDock\KernelAlpcHandlePicker.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="KernelDock\KernelDockIpcTab.AlpcJump.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="MemoryDock\MemoryEvidenceVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

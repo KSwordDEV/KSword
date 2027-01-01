@@ -50,9 +50,10 @@ namespace
     }
 
     // openFilePropertiesByPath：
-    // - 作用：打开文件属性对话框；
-    // - 调用：右键菜单“转到文件属性”动作触发；
+    // - 作用：打开 Windows 自带的文件属性对话框；
+    // - 调用：右键菜单“Windows 文件属性”动作触发（“KSword 文件属性”走主窗口跳转入口，不经过这里）；
     // - 传入 filePathText：目标文件路径；
+    // - 传入 errorTextOut：失败原因输出，可为空；
     // - 传出：返回 true 表示 ShellExecute 成功触发。
     bool openFilePropertiesByPath(const QString& filePathText, QString* errorTextOut)
     {
@@ -78,9 +79,10 @@ namespace
         {
             if (errorTextOut != nullptr)
             {
-                *errorTextOut = startupText(
-                    "startup.dialog.file_properties.error.failed",
-                    QStringLiteral("ShellExecute(properties) 失败，返回值=%1"))
+                // 返回值不大于 32 表示 Windows 没有打开属性窗口，常见原因是文件已被删除或移动；
+                // 先写用户能做什么，返回值放在末尾括号里。
+                *errorTextOut = ks::i18n::sourceText(
+                    QStringLiteral("确认文件仍然存在后重试（返回值 %1）"))
                     .arg(reinterpret_cast<INT_PTR>(shellResult));
             }
             return false;

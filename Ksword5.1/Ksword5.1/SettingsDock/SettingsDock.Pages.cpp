@@ -1,5 +1,6 @@
 #include "SettingsDock.h"
 #include "./SettingsDock.Layout.h"
+#include "./TaskmgrReplacementStatus.h"
 #include "../Framework.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ThemePreviewWidget.h"
@@ -149,8 +150,9 @@ namespace
             ownerWindow = settingsDialog->parentWidget() != nullptr
                 ? settingsDialog->parentWidget()->window()
                 : nullptr;
-            // 与设置窗口“取消”按钮相同：关闭并退出设置窗口的模态循环。
-            settingsDialog->reject();
+            // 关闭并退出设置窗口的模态循环。未应用的改动已在上一步由用户选择应用或放弃，
+            // 这里用 done 直接关闭，不再经过 reject 的“未应用改动”确认，避免同一件事问两次。
+            settingsDialog->done(QDialog::Rejected);
         }
 
         // timerContext：延时任务的上下文；主窗口销毁时任务自动取消，没有父窗口时挂在应用对象上。
@@ -317,11 +319,12 @@ void SettingsDock::initializeStartupTab()
 
     // taskmgrHijackHintLabel 作用：说明替代任务管理器的生效时机，以及移动或删除 KSword 前必须先恢复。
     // 替代时写入的是当前程序的绝对路径，路径失效后系统无法打开任务管理器。
+    // 两个按钮点了就执行，底部“应用 / 取消”管不到它们，这里写明，避免用户以为“取消”能撤销。
     QLabel* taskmgrHijackHintLabel = new QLabel(
-        QStringLiteral("将系统任务管理器入口切换到 KSword，需要管理员权限，点击后立即生效。移动或删除 KSword 前请先点“恢复系统任务管理器”，否则任务管理器将无法打开。"),
+        QStringLiteral("将系统任务管理器入口切换到 KSword，需要管理员权限。这两个按钮点击后立即执行，不受底部“应用 / 取消”影响。移动或删除 KSword 前请先点“恢复系统任务管理器”，否则任务管理器将无法打开。"),
         startupGroupBox);
     taskmgrHijackHintLabel->setWordWrap(true);
-    languageManager.bindText(taskmgrHijackHintLabel, QStringLiteral("settings.startup.taskmgr_hint"), QStringLiteral("将系统任务管理器入口切换到 KSword，需要管理员权限，点击后立即生效。移动或删除 KSword 前请先点“恢复系统任务管理器”，否则任务管理器将无法打开。"));
+    languageManager.bindText(taskmgrHijackHintLabel, QStringLiteral("settings.startup.taskmgr_hint"), QStringLiteral("将系统任务管理器入口切换到 KSword，需要管理员权限。这两个按钮点击后立即执行，不受底部“应用 / 取消”影响。移动或删除 KSword 前请先点“恢复系统任务管理器”，否则任务管理器将无法打开。"));
     startupLayout->addWidget(taskmgrHijackHintLabel);
 
     QHBoxLayout* taskmgrHijackButtonLayout = new QHBoxLayout();
@@ -351,6 +354,13 @@ void SettingsDock::initializeStartupTab()
     taskmgrHijackButtonLayout->addStretch(1);
     startupLayout->addLayout(taskmgrHijackButtonLayout);
     ks::ui::NormalizeToolbarRow(taskmgrHijackButtonLayout);
+
+    // taskmgrStatusLabel 作用：紧跟两个按钮显示当前是否已替代及指向的程序；
+    // 页面显示、脚本结束（按钮恢复可用）和设置窗口重新获得焦点时自动重新读取。
+    QLabel* const taskmgrStatusLabel = taskmgr_replacement_status::createStatusLabel(
+        startupGroupBox,
+        m_installTaskmgrHijackButton);
+    startupLayout->addWidget(taskmgrStatusLabel);
 
     // 启动窗口缩放设置：重启后生效，用于统一控制主窗口 UI 缩放。
     QHBoxLayout* startupScaleLayout = new QHBoxLayout();

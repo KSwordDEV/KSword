@@ -748,6 +748,8 @@ void MainWindow::runHvmFaultReset()
 void MainWindow::showHvmMenu(const QPoint& globalPosition)
 {
     QMenu menu(this);
+    // 菜单项的悬停说明写了各项的前提和灰显原因；QMenu 默认不显示动作提示，必须打开。
+    menu.setToolTipsVisible(true);
     const bool backendKnown = m_hvmBackend == KSWORD_ARK_HVM_BACKEND_VMX || m_hvmBackend == KSWORD_ARK_HVM_BACKEND_SVM;
 
     // 常驻开关与左键一致，放进菜单只是为了让能力集中可见。
