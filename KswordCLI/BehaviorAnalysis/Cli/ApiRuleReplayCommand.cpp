@@ -555,6 +555,7 @@ Result RunCatalog(const Args& args)
     return {0, Json::object({{L"presetSet", Json::string(Wide(database.presetSet))},
         {L"expressionProfile", Json::string(Wide(database.expressionProfile))},
         {L"sourceSha256", Json::string(Wide(database.sourceSha256))},
+        {L"legacyDuplicateIdsRemoved", Json::boolean(rules::IsLegacyDuplicatePresetSource(database.sourceSha256))},
         {L"source", Json::string(source)}, {L"scope", Json::string(L"verified-single-api-observation")},
         {L"profiles", Json::object({
             {L"grouped", DescribePresets(rules::ApiClassificationPresets(database, rules::ApiPresetProfile::Grouped), false)},

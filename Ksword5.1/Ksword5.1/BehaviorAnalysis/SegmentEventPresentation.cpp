@@ -538,7 +538,9 @@ namespace ks::behavior_analysis
             {
                 return 65002;
             }
-            if (family.startsWith(QStringLiteral("thread-")) || family == QStringLiteral("apc-queue"))
+            // 读取或恢复线程上下文的原始分类以 context- 开头，同样属于线程事件。
+            if (family.startsWith(QStringLiteral("thread-")) || family.startsWith(QStringLiteral("context-"))
+                || family == QStringLiteral("apc-queue"))
             {
                 return 65003;
             }

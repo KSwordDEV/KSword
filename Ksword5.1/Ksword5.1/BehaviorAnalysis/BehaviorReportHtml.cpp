@@ -201,7 +201,7 @@ section#summary{break-before:auto}
     {
         switch (end)
         {
-        case SegmentEnd::Complete: return writer.tr(QStringLiteral("采样已完整读取并核验。"));
+        case SegmentEnd::Complete: return writer.tr(QStringLiteral("已完整读取并核验归档记录。"));
         case SegmentEnd::IncompleteSample: return writer.tr(QStringLiteral("采样还没有结束，报告只包含已保存并核验的部分。"));
         case SegmentEnd::Truncated: return writer.tr(QStringLiteral("采样文件末尾不完整，报告只包含之前已核验的部分。"));
         case SegmentEnd::Invalid: return writer.tr(QStringLiteral("采样数据有损坏，报告只包含损坏位置之前的部分。"));
@@ -321,8 +321,12 @@ section#summary{break-before:auto}
         lanes += QStringLiteral("<tr><td>") + writer.label(QStringLiteral("合计")) + QStringLiteral("</td><td class=\"num\">")
             + QString::number(total) + QStringLiteral("</td></tr></tbody></table>");
         writer.row(writer.label(QStringLiteral("事件数")), lanes);
-        writer.row(writer.label(QStringLiteral("规则命中")), writer.text(writer.tr(QStringLiteral("命中规则 %1 条，命中记录 %2 条"))
-            .arg(data.ruleStats.size()).arg(data.hitRowsListed)));
+        // 只有规则运行成功时才展示命中数，未运行时不能显示为零命中。
+        if (data.coverage.behaviorState == SegmentBehaviorState::Ready)
+        {
+            writer.row(writer.label(QStringLiteral("规则命中")), writer.text(writer.tr(QStringLiteral("命中规则 %1 条，命中记录 %2 条"))
+                .arg(data.ruleStats.size()).arg(data.hitRowsListed)));
+        }
     }
 
     // AppendSummarySection：判定、目标、时间、方式、计数，以及数据来源与覆盖范围。
@@ -337,12 +341,23 @@ section#summary{break-before:auto}
             verdict += writer.tr(QStringLiteral("（数据不完整）"));
         }
         writer.raw(QStringLiteral("<div class=\"%1\">").arg(verdictClass) + writer.text(verdict) + QStringLiteral("</div>\n"));
-        writer.note(writer.label(QStringLiteral("判定只依据命中规则的最高级别。")));
         if (data.verdict == ReportVerdict::RulesNotRun)
         {
             writer.note(data.coverage.behaviorState == SegmentBehaviorState::Failed
                 ? writer.text(writer.tr(QStringLiteral("规则文件没有读取成功（%1）。")).arg(data.coverage.behaviorError))
                 : writer.label(QStringLiteral("这次读取没有运行规则。")), true);
+        }
+        else
+        {
+            writer.note(writer.label(QStringLiteral("判定只依据命中规则的最高级别。")));
+        }
+        if (data.coverage.behaviorError.startsWith(QLatin1String("rules-profile-invalid-entry")))
+        {
+            writer.note(writer.label(QStringLiteral("请在规则管理中检查对应条目，修正后重新读取采样。")));
+        }
+        if (data.coverage.legacyRules)
+        {
+            writer.note(writer.label(QStringLiteral("已合并旧版默认规则中的重复项，磁盘文件未改动。")));
         }
         // 2) 概要表。
         writer.raw(QStringLiteral("<table class=\"kv\"><tbody>\n"));
@@ -358,6 +373,16 @@ section#summary{break-before:auto}
         const auto& coverage = data.coverage; // 覆盖范围。
         writer.raw(QStringLiteral("<h3>") + writer.label(QStringLiteral("数据来源与覆盖范围")) + QStringLiteral("</h3>\n"));
         writer.note(writer.text(EndText(writer, coverage.end)), coverage.end != SegmentEnd::Complete);
+        // 终段已通过核验也可能记有错误或采集缺口，摘要单列这些限制。
+        if (!coverage.captureLimitations.isEmpty())
+        {
+            QStringList limits; // 仅翻译内部登记的状态键。
+            for (const auto& key : coverage.captureLimitations)
+            {
+                limits.append(writer.tr(html::LookupSource(html::kCaptureLimits, key)));
+            }
+            writer.note(writer.text(writer.tr(QStringLiteral("采集限制：%1。")).arg(limits.join(QStringLiteral(" / ")))), true);
+        }
         if (coverage.mixed && coverage.mixed->etwEnd != SegmentEnd::Complete)
         {
             writer.note(writer.text(writer.tr(QStringLiteral("ETW 通道没有完整读取（%1）。")).arg(ReportEndKey(coverage.mixed->etwEnd))), true);
@@ -426,6 +451,7 @@ section#summary{break-before:auto}
         }
         // 4) 落地文件与采集完整性原文。
         writer.row(writer.label(QStringLiteral("落地文件")), QString::number(coverage.fileArtifacts));
+        writer.row(writer.label(QStringLiteral("选定文件引用")), QString::number(coverage.selectedFileReferences));
         if (!coverage.fileArtifactError.isEmpty())
         {
             writer.row(writer.label(QStringLiteral("落地文件读取失败")), writer.value(coverage.fileArtifactError), true);

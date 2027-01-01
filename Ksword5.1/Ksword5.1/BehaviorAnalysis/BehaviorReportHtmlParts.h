@@ -83,7 +83,9 @@ namespace ks::behavior_analysis::report::html
         {"process", u"进程"},
         {"service", u"服务"},
         {"memory", u"内存"},
-        {"thread", u"线程"}};
+        {"thread", u"线程"},
+        {"etw-context", u"ETW 上下文"},
+        {"monitor-file", u"监控文件访问"}};
 
     // kOperationTexts：操作类。
     inline constexpr KeyText kOperationTexts[] = {
@@ -108,7 +110,25 @@ namespace ks::behavior_analysis::report::html
         {"map", u"映射内存"},
         {"context", u"读写线程上下文"},
         {"suspend-resume", u"挂起或恢复"},
+        {"free", u"释放内存"},
+        {"unmap", u"解除映射"},
+        {"restore", u"恢复线程上下文"},
+        {"unload", u"卸载"},
+        {"open-or-create", u"打开或创建"},
+        {"prepare", u"创建请求对象"},
+        {"send", u"请求发送调用"},
+        {"session", u"指定连接目标"},
+        {"flow", u"网络流"},
         {"hook", u"挂钩"}};
+
+    // 采集限制的用户可读说明，与归档读取终态分开。
+    inline constexpr KeyText kCaptureLimits[] = {
+        {"unknown", u"覆盖范围未知"},
+        {"stopped", u"采集提前停止"},
+        {"handoff", u"交接未完成"},
+        {"partial-hooks", u"部分 API 未覆盖"},
+        {"errors", u"采集出现错误"},
+        {"drops", u"记录丢失"}};
 
     // kEventTexts：需要翻译的稳定事件键（其余事件名原样显示）。
     inline constexpr KeyText kEventTexts[] = {
@@ -125,6 +145,7 @@ namespace ks::behavior_analysis::report::html
         {"domains", u"域名"},
         {"ips", u"IP 地址"},
         {"urls", u"网络请求地址"},
+        {"request_paths", u"请求路径（主机未确认）"},
         {"hashes", u"哈希"},
         {"processes", u"进程"},
         {"command_lines", u"命令行"},

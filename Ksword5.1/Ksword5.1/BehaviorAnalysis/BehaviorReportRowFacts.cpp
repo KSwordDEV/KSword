@@ -1,9 +1,14 @@
 #include "../Framework.h"
 #include "BehaviorReportRowFacts.h"
+#include "BehaviorReportPolicy.h"
+
+#include <QHostAddress>
+#include <QUrl>
 #include "SegmentEtwFilterProjection.h"
 #include "SegmentEventPresentation.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/SandboxEventProjection.h"
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <memory>
@@ -39,6 +44,7 @@ namespace
         QString registrySubkey;  // registry.subkey。
         QString registryValue;   // registry.valueName。
         QString networkHost;     // network.host。
+        QString networkMethod;   // network.method，仅使用本条调用的已解码值。
         QString networkObject;   // network.object（请求路径）。
         QString networkDomain;   // network.domainLower。
         std::optional<quint64> networkPort; // network.port。
@@ -99,6 +105,10 @@ namespace
             else if (id == "network.host")
             {
                 params.networkHost = value;
+            }
+            else if (id == "network.method")
+            {
+                params.networkMethod = value;
             }
             else if (id == "network.object")
             {
@@ -161,11 +171,23 @@ namespace
     // ApiUrlText：主机 + 可选端口 + 请求路径；没有请求路径时返回空（只有主机时记作域名或 IP）。
     QString ApiUrlText(const ApiParams& params)
     {
-        if (params.networkHost.isEmpty() || params.networkObject.isEmpty())
+        // 绝对 HTTP(S) 地址可独立证明；相对路径不从上一次连接或复用的句柄补主机。
+        if (params.networkObject.isEmpty()) return {};
+        const QUrl absolute(params.networkObject, QUrl::StrictMode); // 只做本地语法检查。
+        if (absolute.isValid() && !absolute.host().isEmpty()
+            && (absolute.scheme() == QLatin1String("http") || absolute.scheme() == QLatin1String("https")))
+        {
+            return params.networkObject;
+        }
+        if (params.networkHost.isEmpty())
         {
             return {};
         }
-        auto text = params.networkHost; // 主机。
+        auto text = params.networkHost; // IPv6 与端口之间需要方括号。
+        if (text.contains(QLatin1Char(':')) && !text.startsWith(QLatin1Char('[')))
+        {
+            text = QLatin1Char('[') + text + QLatin1Char(']');
+        }
         if (params.networkPort)
         {
             text += QLatin1Char(':') + QString::number(*params.networkPort);
@@ -379,12 +401,25 @@ namespace
     void AddHostIoc(ReportRowFacts& facts, const QString& host, const QString& operation, quint32 pid,
         const QString& detail)
     {
+        if (host.isEmpty()) return;
         auto value = host.trimmed(); // 主机原文。
         if (value.startsWith(QLatin1Char('[')) && value.endsWith(QLatin1Char(']')))
         {
             value = value.mid(1, value.size() - 2); // [IPv6] 写法去掉方括号。
         }
-        AddIoc(facts, ReportLooksLikeIp(value) ? ReportIocKind::Ip : ReportIocKind::Domain, value, operation, pid, detail);
+        if (ReportLooksLikeIp(value))
+        {
+            AddIoc(facts, ReportIocKind::Ip, value, operation, pid, detail);
+            return;
+        }
+        // ETW 可能给出未经规范化的单个数字、端口或整段地址。原文保留在事件中。
+        const auto ace = QUrl::toAce(value); // 只接受有效主机，排除非标准数值 IP 和数字服务参数。
+        QHostAddress address;
+        if (!ace.isEmpty() && !address.setAddress(value) &&
+            std::any_of(ace.cbegin(), ace.cend(), [](char ch) { return ch >= 'a' && ch <= 'z'; }))
+        {
+            AddIoc(facts, ReportIocKind::Domain, value, operation, pid, detail);
+        }
     }
 
     // FillApiFacts：API 记录的事件名、对象、IOC 与汇总键。
@@ -392,13 +427,22 @@ namespace
     {
         const auto& api = *row.archivedApi; // API 线索。
         const auto params = ReadApiParams(api); // 已解码参数。
-        const quint32 pid = row.pid.value_or(0); // 调用方 PID。
+        const quint32 pid = facts.event.pid; // 调用方 PID。
         const auto& family = api.family; // 稳定分类键。
         facts.event.sourceKind = QStringLiteral("api");
         facts.event.event = api.apiCallbackEntry ? QStringLiteral("callback-entry") : api.api;
         facts.event.category = SegmentEventCategory(row);
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = family.isEmpty() ? QStringLiteral("unclassified") : family;
+
+        if (api.behaviorObservation)
+        {
+            facts.event.apiSucceeded = api.behaviorObservation->succeeded; // API 返回值与响应状态分别解释。
+        }
+        if (family == QLatin1String("network-request") || family == QLatin1String("service-control"))
+        {
+            facts.summaryOperation += QLatin1Char('/') + api.api; // 同族内的打开、发送或控制需分别计数。
+        }
 
         // 1) IOC：文件、进程、命令行、模块。
         AddIoc(facts, ReportIocKind::File, params.filePath, family, pid);
@@ -415,10 +459,19 @@ namespace
         const auto registry = ApiRegistryText(params); // 注册表对象。
         AddIoc(facts, ReportIocKind::Registry, registry, family, pid);
         const auto port = params.networkPort ? QString::number(*params.networkPort) : QString(); // 端口文本。
-        AddHostIoc(facts, params.networkHost, family, pid, port);
-        AddIoc(facts, ReportIocKind::Domain, params.networkDomain, family, pid, port);
-        const auto url = ApiUrlText(params); // 请求地址。
-        AddIoc(facts, ReportIocKind::Url, url, family, pid);
+        // 共享解码器只给合格的主机名生成 domainLower，不再把原 host 重复计成第二次域名。
+        if (!params.networkDomain.isEmpty())
+        {
+            AddIoc(facts, ReportIocKind::Domain, params.networkDomain, family, pid, port);
+        }
+        else if (ReportLooksLikeIp(params.networkHost))
+        {
+            AddHostIoc(facts, params.networkHost, family, pid, port);
+        }
+        const auto url = ApiUrlText(params); // 仅使用同一条调用内可验证的地址。
+        const auto requestObject = url.isEmpty() ? params.networkObject : url; // 仅有路径时独立存放。
+        AddIoc(facts, url.isEmpty() ? ReportIocKind::RequestPath : ReportIocKind::Url,
+            requestObject, family, pid, params.networkMethod);
         AddIoc(facts, ReportIocKind::Service, params.serviceName, family, pid, params.serviceBinary);
         AddIoc(facts, ReportIocKind::File, params.serviceBinary, QStringLiteral("service-binary"), pid);
         // 3) 创建子进程：子进程映像与命令行归到子进程。
@@ -442,7 +495,7 @@ namespace
             : !params.application.isEmpty() ? params.application
             : !registry.isEmpty() ? registry
             : !params.serviceName.isEmpty() ? params.serviceName
-            : !url.isEmpty() ? url
+            : !requestObject.isEmpty() ? (params.networkMethod + QLatin1Char(' ') + requestObject).trimmed()
             : !hostText.isEmpty() ? hostText
             : !params.moduleName.isEmpty() ? params.moduleName
             : api.targetProcessImage ? QString::fromStdString(api.targetProcessImage->imagePath) : QString();
@@ -454,22 +507,37 @@ namespace
 
         // 5) 时间线：关键分类才进入；内存、线程类操作的对象不稳定，只按进程与 API 去重。
         facts.timelineCandidate = IsKeyApiFamily(family);
+        if (family == QLatin1String("network-request") || family == QLatin1String("network-session"))
+        {
+            return; // 单独保留每一次请求与返回，避免同一路径的多次尝试被合并。
+        }
         const bool objectStable = facts.event.category != 65002 && facts.event.category != 65003; // 对象可作为去重键。
         facts.timelineKey = QStringLiteral("api|") + QString::number(pid) + QLatin1Char('|') + api.api + QLatin1Char('|')
             + (objectStable ? target.toLower() : QString());
+    }
+
+    // 仅有记录上下文时保留 PID 线索，不沿用报头名称和创建代次给目标进程记账。
+    void KeepContext(ReportEventRef& event, const QString& reason)
+    {
+        event.attribution = reason;
+        event.contextPid = event.pid;
+        event.pid = 0;
+        event.creation = 0;
+        event.processName.clear();
     }
 
     // FillEtwFacts：ETW 记录的事件名、对象、IOC 与汇总键；没解码时只留报头。
     void FillEtwFacts(const SegmentRow& row, ReportRowFacts& facts)
     {
         facts.event.sourceKind = QStringLiteral("etw");
-        const quint32 pid = row.pid.value_or(0); // 报头 PID。
+        // 默认保留报头为上下文，解码不完整时也不能把它升级为行为发起者。
+        KeepContext(facts.event, QStringLiteral("etw-header"));
         const auto projection = DecodedEtw(row); // 解码结果。
         if (!projection)
         {
             facts.etwUndecoded = row.archivedEtw.has_value();
             facts.event.category = 65008;
-            facts.summaryCategory = QStringLiteral("other");
+            facts.summaryCategory = QStringLiteral("etw-context");
             facts.summaryOperation = QStringLiteral("etw-undecoded");
             if (row.liveEtw)
             {
@@ -480,6 +548,20 @@ namespace
         const auto& decoded = projection->row(); // MonitorDock 解码行。
         const auto normalized = rules::ProjectSandboxEtwEvent(projection->ruleEvent()); // 规范化字段。
         const auto& type = normalized.eventType.value; // 规范事件类型。
+        // 已知的生命周期事件按载荷关联主体。报头只说明采集上下文，不能从中推测其它进程的代次。
+        const bool lifecycle = type == "process.start" || type == "process.exit" || type == "thread.start"
+            || type == "thread.exit" || type == "image.load" || type == "image.unload";
+        if (lifecycle && decoded.targetPidValid && decoded.targetPid && decoded.targetPid != UINT32_MAX)
+        {
+            facts.event.pid = decoded.targetPid;
+            facts.event.attribution = QStringLiteral("etw-subject");
+            if (decoded.targetPid == facts.event.contextPid)
+            {
+                facts.event.creation = row.processCreationFileTime.value_or(0);
+                facts.event.processName = row.processName;
+            }
+        }
+        const quint32 pid = facts.event.pid ? facts.event.pid : facts.event.contextPid; // IOC 保留弱关联。
         const auto text = [](const rules::SandboxEventProjection::Text& value)
         {
             return QString::fromStdString(value.value);
@@ -490,12 +572,26 @@ namespace
         const auto operation = QString::fromStdString(type) + QLatin1Char('/') + facts.event.event; // 原操作键。
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = operation;
+        if (type == "etw.event" || type == "process.event")
+        {
+            facts.summaryCategory = QStringLiteral("etw-context"); // 包括调度、电源等系统事件。
+        }
 
         // 1) 文件：新建文件名优先，其次解码的文件路径；重命名同时记下新路径。
         QString filePath = text(normalized.targetFilename); // 文件对象。
         if (filePath.isEmpty() && type == "file.etw")
         {
             filePath = !decoded.filePathText.isEmpty() ? decoded.filePathText : text(normalized.path);
+        }
+        // 监控文件的常规查询单列；写入、删除和改名仍按真实操作展示，不按路径排除证据。
+        if (type == "file.etw" && !filePath.isEmpty() && !normalized.fileCreated
+            && (facts.event.event.compare(QLatin1String("Create"), Qt::CaseInsensitive) == 0
+                || facts.event.event.compare(QLatin1String("Read"), Qt::CaseInsensitive) == 0
+                || facts.event.event.startsWith(QLatin1String("Query"), Qt::CaseInsensitive))
+            && policy::MonitorFile(filePath.toLower().replace(QLatin1Char('/'), QLatin1Char('\\')).toStdU16String(), pid))
+        {
+            facts.event.attribution = QStringLiteral("monitor-path");
+            facts.summaryCategory = QStringLiteral("monitor-file");
         }
         AddIoc(facts, ReportIocKind::File, filePath, operation, pid);
         if (type == "file.etw")
@@ -515,12 +611,13 @@ namespace
         {
             image = !decoded.imagePathText.isEmpty() ? decoded.imagePathText : text(normalized.path);
             command = !decoded.commandLineText.isEmpty() ? decoded.commandLineText : text(normalized.commandLine);
-            const quint32 child = decoded.targetPidValid ? decoded.targetPid : 0; // 新进程 PID。
+            const quint32 child = facts.event.pid; // 新进程 PID。
             AddIoc(facts, ReportIocKind::Process, image, operation, child);
             AddIoc(facts, ReportIocKind::CommandLine, command, operation, child);
             if (child != 0 && !command.trimmed().isEmpty())
             {
                 facts.commandPid = child;
+                facts.commandCreation = facts.event.creation;
                 facts.commandLine = command.trimmed();
             }
         }
@@ -541,6 +638,15 @@ namespace
             AddHostIoc(facts, decoded.hostText, operation, pid, QString());
         }
 
+        // 只有 ETW 报头时，所有 IOC 均保留为推测归属，避免误认配置访问与系统调度为样本动作。
+        if (!facts.event.pid)
+        {
+            for (auto& observation : facts.iocs)
+            {
+                observation.weakPid = true;
+            }
+        }
+
         // 5) 对象：按文件、注册表、模块、映像、命令行、网络顺序取第一个非空值。
         const auto endpoint = destination.isEmpty() || port.isEmpty() ? destination : destination + QLatin1Char(':') + port; // 目的端点。
         facts.event.target = !filePath.isEmpty() ? filePath
@@ -558,7 +664,7 @@ namespace
             && (normalized.fileCreated || ContainsAny(name, {"createnewfile", "write", "delete", "rename"})); // 文件关键事件。
         const bool keyRegistry = type == "registry.etw" && ContainsAny(name, {"setvalue", "delete", "createkey"}); // 注册表关键事件。
         facts.timelineCandidate = type == "process.start" || keyFile || keyRegistry || type == "network.etw";
-        facts.timelineKey = QStringLiteral("etw|") + QString::number(pid) + QLatin1Char('|') + name
+        facts.timelineKey = QStringLiteral("etw|") + QString::number(pid) + QLatin1Char('|') + operation
             + QLatin1Char('|') + facts.event.target.toLower();
     }
 
@@ -573,11 +679,16 @@ namespace
         facts.event.sourceKind = QStringLiteral("network");
         facts.event.category = 65005;
         facts.event.event = tcp ? QStringLiteral("TCP") : QStringLiteral("UDP");
-        facts.event.pid = flow.processId;
+        facts.event.pid = flow.processId == UINT32_MAX ? 0 : flow.processId;
+        facts.event.attribution = facts.event.pid ? QStringLiteral("network-verified") : QStringLiteral("unknown");
         facts.event.creation = weak ? 0 : flow.processCreatedUtc100ns;
         if (row.network->processImage)
         {
             facts.event.processName = QString::fromStdString(row.network->processImage->name);
+        }
+        if (weak)
+        {
+            KeepContext(facts.event, QStringLiteral("network-inferred"));
         }
         const QString operation = QString(tcp ? QStringLiteral("tcp") : QStringLiteral("udp"))
             + (outbound ? QStringLiteral("-outbound") : QStringLiteral("-inbound")); // 原操作键。
@@ -640,6 +751,8 @@ ReportRowFacts ExtractReportRowFacts(const SegmentRow& row)
     }
     facts.event.anchor = RowAnchor(row);
     facts.event.pid = row.pid.value_or(0);
+    if (facts.event.pid == UINT32_MAX) facts.event.pid = 0; // 无效 PID 不作为实例。
+    facts.event.attribution = facts.event.pid ? QStringLiteral("record") : QStringLiteral("unknown");
     facts.event.creation = row.processCreationFileTime.value_or(0);
     facts.event.processName = row.processName;
     if (row.archivedApi)
@@ -677,6 +790,14 @@ ReportRowFacts ExtractReportRowFacts(const SegmentRow& row)
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = row.liveProcess ? QStringLiteral("process-activity") : QStringLiteral("record");
     }
+    // 去重时也区分 PID 复用、不同归属依据与成功/失败，避免一条事件代表互相矛盾的结果。
+    if (facts.timelineCandidate && !facts.timelineKey.isEmpty())
+    {
+        const auto outcome = !facts.event.apiSucceeded ? QLatin1Char('?')
+            : *facts.event.apiSucceeded ? QLatin1Char('1') : QLatin1Char('0'); // 归档中的返回结果。
+        facts.timelineKey.prepend(facts.event.attribution + QLatin1Char('|') + QString::number(facts.event.creation)
+            + QLatin1Char('|') + outcome + QLatin1Char('|'));
+    }
     return facts;
 }
 
@@ -686,40 +807,24 @@ ReportEventRef MakeReportEventRef(const SegmentRow& row)
     return ExtractReportRowFacts(row).event;
 }
 
-// IPv4 点分十进制，或只含十六进制数字、冒号与点且至少两个冒号的 IPv6。
+// 仅接受点分四段 IPv4 或 IPv6。Qt 也接受单个数字作 IPv4，不能把这种输入当成已观察 IP。
 bool ReportLooksLikeIp(const QString& text)
 {
-    if (text.isEmpty() || text.size() > 45)
+    if (text.isEmpty()) return false;
+    const auto value = text.startsWith(QLatin1Char('[')) && text.endsWith(QLatin1Char(']'))
+        ? text.mid(1, text.size() - 2) : text; // 去掉 IPv6 端点的括号。
+    if (!value.contains(QLatin1Char(':')))
     {
-        return false;
-    }
-    const auto parts = text.split(QLatin1Char('.')); // IPv4 四段。
-    if (parts.size() == 4 && !text.contains(QLatin1Char(':')))
-    {
-        for (const auto& part : parts)
+        if (value.count(QLatin1Char('.')) != 3) return false;
+        for (const auto& part : value.split(QLatin1Char('.')))
         {
-            bool ok = false; // 是否为数字。
-            const int value = part.toInt(&ok); // 段值。
-            if (!ok || part.isEmpty() || part.size() > 3 || value < 0 || value > 255)
+            if (part.isEmpty() || part.size() > 3 || (part.size() > 1 && part.front() == QLatin1Char('0')))
             {
                 return false;
             }
         }
-        return true;
     }
-    if (text.count(QLatin1Char(':')) < 2)
-    {
-        return false;
-    }
-    for (const QChar character : text)
-    {
-        const auto lower = character.toLower(); // 小写字符。
-        const bool hex = character.isDigit() || (lower >= QLatin1Char('a') && lower <= QLatin1Char('f')); // 十六进制数字。
-        if (!hex && character != QLatin1Char(':') && character != QLatin1Char('.'))
-        {
-            return false;
-        }
-    }
-    return true;
+    QHostAddress address; // 本地解析字面量，不触发 DNS。
+    return address.setAddress(value);
 }
 }

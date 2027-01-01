@@ -17,6 +17,14 @@ namespace Ksword::BehaviorAnalysis::Rules {
 
 inline constexpr wchar_t ApiPresetProfilePath[] = L"profiles/behavior_analysis_api_rules.json";
 
+// 仅识别 e0404fa9 随附的原始 v4 文件（Git LF 和 Windows CRLF）。
+// 管理页、导出及 CLI 共用原字节摘要；用户改动任意字节后仍严格检查重复 ID。
+inline constexpr bool IsLegacyDuplicatePresetSource(std::string_view sha256) noexcept
+{
+    return sha256 == "5e697494128f79e4ccacbf8c73bd58d3a62d6cd5128f1ee710617e6fc7861ba0" ||
+           sha256 == "4a762ed66b7ffbc8f761dbb735e1ba830279b65810f651066f9ebe1cf0bb6d2e";
+}
+
 struct ArchivedApiMemoryWriteReturn {
     bool returned;
     std::uint32_t statusCode;

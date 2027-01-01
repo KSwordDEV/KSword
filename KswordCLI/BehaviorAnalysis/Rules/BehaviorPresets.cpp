@@ -80,23 +80,44 @@ bool ValidId(std::string_view value)
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._") == value.npos;
 }
 
-// 校验数组及表达式，任一错误均由调用方丢弃整份数据库。
+// 除已知出厂文件中三条重复分类外，任一配置错误均丢弃整库。诊断只附加已验证的 ID。
 std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
-    std::set<std::string>& ids, std::vector<ApiPresetDefinition>& definitions, std::string_view profile)
+    std::set<std::string>& ids, std::vector<ApiPresetDefinition>& definitions, std::string_view profile,
+    std::string_view listName, bool legacyFactory = false)
 {
     const auto* rows = value ? value->asArray() : nullptr; // 文件顺序用于选择行为释义。
     if (!rows || (!behavior && rows->empty())) {
-        return "rules-profile-invalid-list";
+        return "rules-profile-invalid-list/" + std::string(listName);
     }
+    std::size_t index = 0; // 以 1 为首条序号，保留源文件位置。
     for (const auto& row : *rows) {
+        ++index;
         ApiPresetDefinition rule; // 完整解析和类型校验后才进入数据库。
         auto& text = rule.description;
-        if (!ReadText(row, "ruleId", text.ruleId) || !ValidId(text.ruleId) || !ids.insert(text.ruleId).second ||
-            !ReadText(row, "predicate", rule.predicate) || !ReadText(row, "summary", text.summary)) {
-            return "rules-profile-invalid-entry";
+        const auto invalid = [&](std::string_view field) {
+            auto error = "rules-profile-invalid-entry/" + std::string(listName) + "/" +
+                std::to_string(index) + "/" + std::string(field);
+            if (ValidId(text.ruleId)) error += "/" + text.ruleId;
+            return error;
+        };
+        if (!ReadText(row, "ruleId", text.ruleId) || !ValidId(text.ruleId)) {
+            return invalid("ruleId");
+        }
+        if (!ids.insert(text.ruleId).second) {
+            // 旧原版的三个重复项谓词与首条相同，保留首条，与 f2639d617 的修复一致。
+            if (legacyFactory && !behavior) {
+                continue;
+            }
+            return invalid("duplicate-ruleId");
+        }
+        if (!ReadText(row, "predicate", rule.predicate)) {
+            return invalid("predicate");
+        }
+        if (!ReadText(row, "summary", text.summary)) {
+            return invalid("summary");
         }
         if (row.find("summaryZh") && !ReadText(row, "summaryZh", text.summaryZh)) {
-            return "rules-profile-invalid-entry";
+            return invalid("summaryZh");
         }
         if (const auto* source = row.find("source"))
         {
@@ -949,6 +970,12 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
             !ReadText(json.value, "presetSet", database.presetSet) || !ValidId(database.presetSet) || !profiles) {
             return ProfileError("rules-profile-invalid-header");
         }
+        // 兼容性只由实际输入的完整摘要决定，不按版本号、路径或单个规则 ID 放宽校验。
+        database.sourceSha256 = SourceSha256(bytes);
+        if (database.sourceSha256.empty()) {
+            return ProfileError("rules-profile-sha256-failed");
+        }
+        const bool legacyFactory = IsLegacyDuplicatePresetSource(database.sourceSha256);
         std::set<std::string> ids; // 分类及释义共用规则 ID 空间。
         if (json.value.find("expressionProfile") &&
             (!ReadText(json.value, "expressionProfile", database.expressionProfile) ||
@@ -957,17 +984,18 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
         }
         for (const auto& [profile, target] : {std::pair{"grouped", &database.profiles[0]},
                  std::pair{"by-category", &database.profiles[1]}}) {
-            if (auto error = ReadPresets(profiles->find(profile), false, ids, *target, database.expressionProfile); !error.empty()) {
+            if (auto error = ReadPresets(profiles->find(profile), false, ids, *target,
+                database.expressionProfile, profile, legacyFactory); !error.empty()) {
                 return ProfileError(std::move(error));
             }
         }
         if (auto error = ReadPresets(json.value.find("behaviorRules"), true, ids, database.behaviorRules,
-            database.expressionProfile); !error.empty()) {
+            database.expressionProfile, "behaviorRules"); !error.empty()) {
             return ProfileError(std::move(error));
         }
         if (const auto* sandbox = json.value.find("sandboxRules"))
         {
-            if (auto error = ReadPresets(sandbox, true, ids, database.sandboxRules, database.expressionProfile);
+            if (auto error = ReadPresets(sandbox, true, ids, database.sandboxRules, database.expressionProfile, "sandboxRules");
                 !error.empty())
             {
                 return ProfileError(std::move(error));
@@ -986,10 +1014,6 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
             {
                 return ProfileError(std::move(error));
             }
-        }
-        database.sourceSha256 = SourceSha256(bytes); // 解析与摘要使用同一份原字节，只在完整成功后发布身份。
-        if (database.sourceSha256.empty()) {
-            return ProfileError("rules-profile-sha256-failed");
         }
         return database;
     } catch (const std::bad_alloc&) {

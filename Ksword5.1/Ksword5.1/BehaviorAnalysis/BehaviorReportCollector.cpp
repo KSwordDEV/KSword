@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "BehaviorReportCollector.h"
+#include "BehaviorReportPolicy.h"
 #include "BehaviorAnalysisPropagationProjection.h"
 #include "BehaviorReportFileFacts.h"
 #include "BehaviorReportIoc.h"
@@ -168,8 +169,21 @@ namespace
         coverage.eligibleRows = snapshot.behaviorHistory.eligibleRows;
         coverage.qtArchiveDropped = snapshot.qtArchiveDropped;
         coverage.captureIntegrityJson = snapshot.apiCaptureIntegrityJson;
+        if (!coverage.captureIntegrityJson.isEmpty())
+        {
+            const auto receipt = ParseObject(coverage.captureIntegrityJson); // 已保存的终段原文。
+            for (const auto* key : policy::CaptureLimitations(receipt))
+            {
+                coverage.captureLimitations.append(QString::fromLatin1(key));
+            }
+        }
         coverage.fileArtifactError = snapshot.fileArtifactError;
-        coverage.fileArtifacts = static_cast<quint64>(snapshot.fileArtifacts.size());
+        // 选定文件是输入证据，与执行中观察到的写入、复制及文件完成事件分开计数。
+        coverage.selectedFileReferences = static_cast<quint64>(std::count_if(snapshot.fileArtifacts.begin(),
+            snapshot.fileArtifacts.end(), [](const auto& file) { return file.observation.selectedReference; }));
+        coverage.fileArtifacts = static_cast<quint64>(snapshot.fileArtifacts.size()) - coverage.selectedFileReferences;
+        coverage.legacyRules = Ksword::BehaviorAnalysis::Rules::IsLegacyDuplicatePresetSource(
+            coverage.replaySourceSha256.toStdString());
         coverage.hasCallbackBatch = snapshot.callbackBatch.has_value();
     }
 
@@ -233,8 +247,13 @@ namespace
         {
             capture.firstEventUtc = firstRowUtc;
         }
-        // 3) 开始时间：启动回执 → 第一条事件 → 采样创建时间。
-        if (const auto utc = U64(startup, "utc100ns"); utc && *utc != 0)
+        // 3) 混合采样可能先有 ETW 事件再收到 API 启动回执，时间范围不能截去这段记录。
+        if (firstRowUtc && (!capture.firstEventUtc || firstRowUtc < capture.firstEventUtc))
+        {
+            capture.firstEventUtc = firstRowUtc;
+        }
+        if (const auto utc = U64(startup, "utc100ns"); utc && *utc != 0 &&
+            (!capture.firstEventUtc || *utc <= capture.firstEventUtc))
         {
             capture.startUtc = *utc;
             capture.startSource = QStringLiteral("startup");
@@ -535,6 +554,8 @@ namespace
             Q_UNUSED(entry);
             ++instancesPerPid[instance.first];
         }
+        data.target.commandLine = collector.commandLineFor(data.target.pid, data.target.creation,
+            instancesPerPid[data.target.pid] == 1);
         std::map<SegmentProcessInstance, quint64> hitsPerInstance; // 命中数。
         for (const auto& hit : data.hits)
         {
@@ -560,9 +581,9 @@ namespace
                 node.parentCreation = creation.actor.second;
                 node.createApi = creation.api;
             }
-            node.isTarget = data.target.pid != 0 && node.pid == data.target.pid
-                && (data.target.creation == 0 || node.creation == data.target.creation);
             const bool uniquePid = instancesPerPid[node.pid] == 1; // PID 是否唯一。
+            node.isTarget = data.target.pid != 0 && node.pid == data.target.pid
+                && (data.target.creation ? node.creation == data.target.creation : uniquePid);
             node.events = collector.eventsFor(node.pid, node.creation, uniquePid);
             const auto exact = hitsPerInstance.find({node.pid, node.creation}); // 精确实例命中。
             node.hits = exact == hitsPerInstance.end() ? 0 : exact->second;
@@ -589,6 +610,8 @@ namespace
     {
         const auto relations = ProjectPropagationGraph(snapshot, isCanceled); // 关系投影。
         data.crossProcess.clear();
+        data.sameProcessTotal = 0;
+        data.unknownProcessTotal = 0;
         data.crossProcessTotal = 0;
         for (const auto& relation : relations)
         {
@@ -596,25 +619,37 @@ namespace
             {
                 continue;
             }
+            // 传播图还展示本进程线程和观察历史。先分组，再对真正的跨进程请求应用展示上限。
+            const auto scope = relation.actor && relation.target
+                ? policy::Scope(relation.actor->pid, relation.actor->processCreation,
+                    relation.target->pid, relation.target->processCreation)
+                : policy::RelationScope::Unknown;
+            if (scope == policy::RelationScope::Local)
+            {
+                ++data.sameProcessTotal;
+                continue;
+            }
+            if (scope == policy::RelationScope::Unknown)
+            {
+                ++data.unknownProcessTotal;
+                continue;
+            }
             ++data.crossProcessTotal;
             if (data.crossProcess.size() >= kReportCrossProcessLimit)
             {
                 continue;
             }
-            ReportCrossProcess item; // 一条请求。
+            // 导出创建时间，便于在同一份报告里分辨 PID 复用。
+            ReportCrossProcess item; // 一条有完整双方身份的请求。
             item.api = relation.api;
             item.kind = relation.kind;
-            if (relation.actor)
-            {
-                item.actorPid = Pid32(relation.actor->pid);
-                item.actorName = relation.actor->name;
-            }
-            if (relation.target)
-            {
-                item.targetPid = Pid32(relation.target->pid);
-                item.targetTid = Pid32(relation.target->tid);
-                item.targetName = relation.target->name;
-            }
+            item.actorPid = Pid32(relation.actor->pid);
+            item.actorCreation = relation.actor->processCreation;
+            item.actorName = relation.actor->name;
+            item.targetPid = Pid32(relation.target->pid);
+            item.targetCreation = relation.target->processCreation;
+            item.targetTid = Pid32(relation.target->tid);
+            item.targetName = relation.target->name;
             data.crossProcess.push_back(std::move(item));
         }
     }
@@ -640,7 +675,8 @@ namespace
             if (artifact.complete && !artifact.contentSha256.empty())
             {
                 collector.addIoc(ReportIocKind::Hash, QString::fromStdString(artifact.contentSha256),
-                    QStringLiteral("file-artifact-sha256"), source.pid, false, when, path);
+                    artifact.observation.selectedReference ? QStringLiteral("selected-file-sha256")
+                        : QStringLiteral("file-artifact-sha256"), source.pid, false, when, path);
             }
         }
     }
@@ -728,8 +764,8 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
     const auto etwPlan = ParseObject(snapshot.etwPlanJson); // ETW 采集计划。
     const auto startup = ParseObject(snapshot.apiStartupJson); // 启动回执。
     FillCapture(snapshot, request, apiPlan, etwPlan, startup, collector.firstEventUtc(), data.capture);
+    data.capture.lastEventUtc = (std::max)(data.capture.lastEventUtc, collector.lastEventUtc());
     FillTarget(snapshot, apiPlan, etwPlan, startup, data.target);
-    data.target.commandLine = collector.commandLineFor(data.target.pid, data.target.creation);
 
     // 5) 规则命中：本次快照的命中，不够时继续读更早的命中页。
     HitAccumulator accumulator; // 命中累积器。

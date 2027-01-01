@@ -1473,6 +1473,7 @@
     <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h" />
     <ClInclude Include="BehaviorAnalysis\OfflineRowVisitorScope.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportModel.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportPolicy.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportRowFacts.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportIoc.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportFileFacts.h" />
