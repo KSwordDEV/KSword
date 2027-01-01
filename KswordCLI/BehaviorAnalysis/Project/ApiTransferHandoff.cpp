@@ -678,6 +678,9 @@ public:
         std::shared_ptr<const n::NativeDebugThreadContinue> continueResult;
         ProjectNativeExecutionReceipt continueReceipt;
         bool continueArchived = false;
+        // projectId：创建入口时记下的项目 ID。结束监控后项目会关闭，project.Info() 变为空指针，
+        // 生成会话状态说明时改用这份副本，不再读取已关闭的项目（曾因此在结束监控时崩溃）。
+        std::string projectId;
     };
     // 同owner/强线程保存来源档坐标，晚到API也不把它变成跨进程因果。没有新采集或事件队列。
     std::map<std::tuple<std::string, std::uint32_t, std::uint64_t>, DebugThreadEntrySave> debugThreadEntries;
@@ -691,8 +694,14 @@ public:
     }
     V DescribeDebugThreadEntries() const {
         Evidence::JsonArray rows;
+        // openProject：项目仍打开时的项目信息；结束监控后项目关闭，这里为空指针，不能直接解引用。
+        const auto* openProject = project.Info();
         for (const auto& [key, source] : debugThreadEntries) {
             (void)key;
+            // continueProjectId：优先用创建入口时记下的项目 ID，其次用仍打开的项目；都没有时不生成续行文档。
+            const std::string_view continueProjectId = !source.projectId.empty()
+                ? std::string_view(source.projectId)
+                : (openProject != nullptr ? std::string_view(openProject->projectId) : std::string_view());
             rows.push_back(V::makeObject({{"backendInstanceId", V::makeString(source.owner.backendInstanceId)},
                 {"sourceKind", V::makeString("native-debug-owner-create-thread")},
                 {"createEventSerial", V::makeString(std::to_string(source.source.event.serial))},
@@ -704,8 +713,9 @@ public:
                 {"sourceArchived", V::makeBool(source.archived)}, {"sourceAcknowledged", V::makeBool(source.acknowledged)},
                 {"sourceSegment", source.archived ? V::makeString(std::to_string(source.receipt.ordinal)) : V::makeNull()},
                  {"sourceSha256", source.archived ? V::makeString(source.receipt.sha256) : V::makeNull()},
-                 {"createContinue", source.continueResult ? NativeDebugThreadContinueDocument(project.Info()->projectId,
-                     *source.continueResult, source.receipt) : V::makeNull()},
+                 {"createContinue", source.continueResult && !continueProjectId.empty()
+                     ? NativeDebugThreadContinueDocument(continueProjectId, *source.continueResult, source.receipt)
+                     : V::makeNull()},
                  {"continueArchived", V::makeBool(source.continueArchived)},
                  {"continueEvidence", source.continueArchived ? V::makeObject({
                      {"segmentOrdinal", V::makeString(std::to_string(source.continueReceipt.ordinal))},
@@ -790,7 +800,12 @@ public:
             auto [position, inserted] = debugThreadEntries.try_emplace(
                 std::tuple{initial.owner.backendInstanceId, source.thread.tid, source.thread.creationTime});
             auto& item = position->second;
-            if (inserted) { item.owner = initial.owner; item.source = source; }
+            if (inserted) {
+                item.owner = initial.owner;
+                item.source = source;
+                // 趁项目仍打开记下项目 ID，结束监控后生成状态说明时使用。
+                if (const auto* openProject = project.Info()) item.projectId = openProject->projectId;
+            }
             if (item.source != source || item.owner != initial.owner) {
                 debugThreadEntryIncomplete = true; lastError = ERROR_INVALID_DATA; continue;
             }
@@ -6632,8 +6647,11 @@ public:
                 try { ExtractMemoryPayload(member, *execution, receipt); }
                 catch (...) { memoryIncomplete = true; }
             }
+            // projectInfo：刚写入成功时项目应仍打开；防御性判空，项目已关闭时写空值，下游比对按不匹配处理。
+            const auto* projectInfo = project.Info();
             observedEntries[member.owner.backendInstanceId] = V::makeObject({
-                {"projectId", V::makeString(project.Info()->projectId)}, {"sampleId", V::makeString(member.owner.sampleId)},
+                {"projectId", projectInfo != nullptr ? V::makeString(projectInfo->projectId) : V::makeNull()},
+                {"sampleId", V::makeString(member.owner.sampleId)},
                 {"sessionId", V::makeString(member.owner.sessionId)}, {"epoch", V::makeString(member.owner.epoch)},
                 {"backendInstanceId", V::makeString(member.owner.backendInstanceId)},
                 {"eventSerial", V::makeString(std::to_string(execution->event.serial))},
