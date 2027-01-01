@@ -14,6 +14,7 @@
 #include "../UI/UI_All.h"
 #include "../UI/VisibleTableWidget.h"
 #include "HttpsProxyService.h"
+#include "HttpsRootTrustRow.h"
 #include "../UI/RetainedCleanupJob.h"
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/InlineProgressStrip.h"
@@ -68,6 +69,13 @@ namespace
     // - 进程内只会存在一个 HTTPS 解析页，且读写全部发生在 UI 线程，
     //   因此用文件级静态状态承载，避免为此改动被多个文件共用的 NetworkDock.h。
     bool g_httpsProxyBusyOperationActive = false;
+
+    // g_httpsRootTrustRow 用途：
+    // - 指向 HTTPS 解析页的“根证书”状态行（显示是否已信任、提供“移除根证书”）；
+    // - 页面据此在移除期间禁用“信任证书”，信任完成后让它重新读取状态；
+    // - 与上面的忙碌标记同理：进程内只有一个 HTTPS 解析页，读写都在 UI 线程，
+    //   用弱指针承载可避免改动多个文件共用的 NetworkDock.h；状态行销毁后自动变为空。
+    QPointer<network_dock_detail::HttpsRootTrustRow> g_httpsRootTrustRow;
 
     // buildHttpsProxyStatusText 作用：
     // - 按代理运行状态拼出状态标签文本，供异步回调恢复标签时复用同一批文案。
@@ -633,6 +641,30 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsAnalyzeControlLayout->addWidget(m_httpsProxyStatusLabel, 1);
     httpsToolsLayout->addLayout(m_httpsAnalyzeControlLayout);
     ks::ui::NormalizeToolbarRow(m_httpsAnalyzeControlLayout);
+
+    // 根证书状态行：紧跟代理控制行，显示 KSword 根证书是否在当前用户的受信任根里，
+    // 并提供“移除根证书”（复用“KSword 留下的内容”同一条目的读取与删除）。首次显示时读取状态。
+    auto* rootTrustRow = new network_dock_detail::HttpsRootTrustRow(httpsToolbar);
+    g_httpsRootTrustRow = rootTrustRow;
+    // rowOwner：回调里用的弱指针；状态行的后台结果只在页面仍存在时写日志、刷新按钮。
+    const QPointer<NetworkDock> rowOwner(this);
+    rootTrustRow->setLogCallback([rowOwner](const QString& logLine)
+        {
+            if (rowOwner)
+            {
+                rowOwner->appendHttpsProxyLogLine(logLine);
+            }
+        });
+    rootTrustRow->setRemovingChangedCallback([rowOwner]()
+        {
+            // 移除开始/结束：沿用当前状态文字，只重新计算控制栏按钮（移除期间禁用“信任证书”）。
+            if (rowOwner && rowOwner->m_httpsProxyStatusLabel != nullptr)
+            {
+                rowOwner->updateHttpsProxyStatusLabel(rowOwner->m_httpsProxyStatusLabel->text());
+            }
+        });
+    httpsToolsLayout->addWidget(rootTrustRow);
+
     // 代理进度行：紧跟代理控制行；准备/信任根证书、启动或停止代理超过约 400ms 时显示；
     // 证书生成由外部进程完成、停止要等会话线程退出，均无法中途撤回，不提供取消；默认隐藏不占位。
     m_httpsProxyProgressStrip = new ks::ui::InlineProgressStrip(httpsToolbar);
@@ -952,11 +984,18 @@ void NetworkDock::ensureHttpsRootCertificateTrusted()
     {
         return;
     }
+    // 根证书正在移除时不允许同时导入，等移除结束后按钮会自动恢复。
+    if (!g_httpsRootTrustRow.isNull() && g_httpsRootTrustRow->isRemoving())
+    {
+        return;
+    }
 
+    // 确认框写明撤销入口：之后可在本页“移除根证书”撤销信任。
     const QMessageBox::StandardButton confirmation = QMessageBox::question(
         this,
         QStringLiteral("信任 HTTPS 根证书"),
-        QStringLiteral("此操作会将 Ksword 根证书加入“当前用户”的受信任根证书颁发机构。\n\n"
+        QStringLiteral("此操作会将 KSword 根证书加入“当前用户”的受信任根证书颁发机构。\n\n"
+            "之后可以随时在本页点击“移除根证书”撤销信任。\n\n"
             "仅在你拥有或获授权分析的流量环境中继续。是否信任该证书？"),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
@@ -990,6 +1029,11 @@ void NetworkDock::ensureHttpsRootCertificateTrusted()
             if (networkDock->m_httpsProxyProgressStrip != nullptr)
             {
                 networkDock->m_httpsProxyProgressStrip->finish();
+            }
+            // 无论成功与否都让根证书状态行重新读取：用户可能在 Windows 的导入确认框里选了“否”。
+            if (!g_httpsRootTrustRow.isNull())
+            {
+                g_httpsRootTrustRow->refreshTrustState();
             }
             if (!certificatePrepared)
             {
@@ -1533,9 +1577,16 @@ void NetworkDock::updateHttpsProxyStatusLabel(const QString& statusText)
     {
         m_httpsStopProxyButton->setEnabled(m_httpsProxyRunning && !busyOperationActive);
     }
+    // rootRemovalActive：根证书状态行正在后台移除根证书；期间禁用“信任证书”，避免同时导入和删除。
+    const bool rootRemovalActive = !g_httpsRootTrustRow.isNull() && g_httpsRootTrustRow->isRemoving();
     if (m_httpsTrustCertButton != nullptr)
     {
-        m_httpsTrustCertButton->setEnabled(!busyOperationActive);
+        m_httpsTrustCertButton->setEnabled(!busyOperationActive && !rootRemovalActive);
+    }
+    // 页面有证书准备、代理启停等后台任务时，状态行的“移除根证书”同样置灰。
+    if (!g_httpsRootTrustRow.isNull())
+    {
+        g_httpsRootTrustRow->setExternalBusy(busyOperationActive);
     }
     if (m_httpsApplyProxyButton != nullptr)
     {

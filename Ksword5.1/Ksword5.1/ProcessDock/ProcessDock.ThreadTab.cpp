@@ -8,6 +8,7 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/TablePresentation.h"
+#include "../UI/ThemeAccentIcon.h"     // 整机动作入口图标：按共享 Danger 语义色绘制。
 #include "ThreadAffinityMenu.h"
 #include "ThreadStackWindow.h"
 #include "KernelDumpStackWindow.h"
@@ -2066,11 +2067,7 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
         ks::i18n::contextText(
             QStringLiteral("process.thread.menu.driver_terminate.special_apc"),
             QStringLiteral("KeInsertQueueApc → Special Kernel APC → Normal Kernel APC → PsTerminateSystemThread（实验性）")));
-    terminateDriverThreadMenu->addSeparator();
-    QAction* firmwareRebootAction = terminateDriverThreadMenu->addAction(
-        ks::i18n::contextText(
-            QStringLiteral("process.thread.menu.hal_return_to_firmware"),
-            QStringLiteral("HalReturnToFirmware(HalRebootRoutine)（实验性/整机动作）")));
+    // 整机重启不属于“结束线程”，从这个子菜单移出，改放到菜单最下方单独一组（见“整机动作”段）。
     QAction* terminateAction = contextMenu.addAction(
         blueTintedIcon(":/Icon/process_terminate.svg"),
         "结束线程");
@@ -2217,6 +2214,22 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
         ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
     // 没有起始地址的行置灰，避免点了没反应。
     disassembleStartAction->setEnabled(disassembleStartAddress != 0ULL);
+
+    // ======== 整机动作（单独一组，排在最下方）========
+    // 原先挂在“结束驱动线程”子菜单末尾，点下去却是整台电脑重启；这里移出来单独分组：
+    // - 标题直接写后果“整机：立即重启”，入口图标使用共享 Danger 语义色（ErrorColor）；
+    // - 显示条件与原子菜单一致：只有 System 进程里可识别的驱动线程才出现；
+    // - 点击后仍走 executeExperimentalFirmwareRebootAction，两次确认框保持不变。
+    QAction* const firmwareRebootSeparator = contextMenu.addSeparator(); // firmwareRebootSeparator：整机动作组前的分隔线，随动作一起显隐。
+    QAction* firmwareRebootAction = contextMenu.addAction(
+        ks::ui::MakeThemeAccentIcon(
+            QIcon(QStringLiteral(":/Icon/rxpf_keep_modified.svg")),
+            KswordTheme::ErrorColor()),
+        ks::i18n::sourceText(QStringLiteral("整机：立即重启（实验性）"))); // firmwareRebootAction：整机重启入口。
+    firmwareRebootAction->setToolTip(ks::i18n::sourceText(
+        QStringLiteral("整台电脑立即重启，未保存的数据全部丢失。执行前会再确认两次。")));
+    firmwareRebootSeparator->setVisible(hasDriverThreadTarget);
+    firmwareRebootAction->setVisible(hasDriverThreadTarget);
 
     m_threadContextMenuVisible = true;
     QAction* selectedAction = contextMenu.exec(m_threadTable->viewport()->mapToGlobal(localPosition));

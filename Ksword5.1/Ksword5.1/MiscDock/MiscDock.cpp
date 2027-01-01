@@ -1,4 +1,5 @@
 ﻿#include "MiscDock.h"
+#include "../UI/FeatureRiskTabMarker.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -44,6 +45,8 @@
 #include <QWidget>
 
 namespace {
+// kMiscDockKey：杂项 Dock 在功能目录里的 Dock 键；页签的高危/实验标识按“Dock 键 + 页 id”查目录标签。
+constexpr char kMiscDockKey[] = "misc";
 const ks::ui::PageNavigationTabDefinition kMiscNavigation[] = {
     {"misc.boot", "", "", "引导", false},
     {"misc.sound", "", "", "声音来源", false},
@@ -1236,7 +1239,13 @@ void MiscDock::initializePluginPage()
 int MiscDock::addNavigationTab(const int index, QWidget* host, const QIcon& icon)
 {
     const int tabIndex = m_mainTabWidget->count();
-    m_navigationTabs.add(kMiscNavigation[index], m_mainTabWidget, host, icon);
+    // pageId：本页签在页面目录与功能目录里共用的稳定 id。
+    const char* const pageId = kMiscNavigation[index].id;
+    // 功能目录标为高危/实验的页签换成统一标识图标；目录没标的保持原图标，顺序、标题与索引都不变。
+    const QIcon tabIcon = ks::ui::FeatureRiskTabIcon(kMiscDockKey, pageId, icon);
+    m_navigationTabs.add(kMiscNavigation[index], m_mainTabWidget, host, tabIcon);
+    // 同一批页签加悬停说明，写清后果（例如可能导致蓝屏）；目录没标的页签不加。
+    ks::ui::ApplyFeatureRiskTabToolTip(m_mainTabWidget, host, kMiscDockKey, pageId);
     if (index == 1 || index == 2 || index == 3 || index == 10 || index == 12 || index == 17 || index == 19)
         host->setProperty("ksword_search_body_page_id", QString::fromLatin1(kMiscNavigation[index].id));
     return tabIndex;
