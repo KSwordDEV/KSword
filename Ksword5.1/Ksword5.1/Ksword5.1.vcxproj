@@ -2982,9 +2982,9 @@
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterRules.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterEditor.h" /><ClCompile Include="MonitorDock\WinAPIParameterEditor.cpp" /></ItemGroup>
-<ClCompile Include="MonitorDock\MonitorDock.EtwFullStream.cpp" />
-<ClCompile Include="MonitorDock\WinAPIDock.FullStream.cpp" />
-<ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.FullStream.cpp" />
+<ItemGroup><ClCompile Include="MonitorDock\MonitorDock.EtwFullStream.cpp" /></ItemGroup>
+<ItemGroup><ClCompile Include="MonitorDock\WinAPIDock.FullStream.cpp" /></ItemGroup>
+<ItemGroup><ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.FullStream.cpp" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterRules.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterCatalog.h" /></ItemGroup>
   <ItemGroup>
