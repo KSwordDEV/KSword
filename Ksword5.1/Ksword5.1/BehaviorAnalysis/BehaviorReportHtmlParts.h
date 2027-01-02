@@ -243,6 +243,8 @@ namespace ks::behavior_analysis::report::html
         {"file-read", u"读取 %1 个非系统文件"},
         {"registry-persistence", u"写入 %1 处自启动或服务类注册表位置"},
         {"registry-write", u"写入 %1 处其他注册表位置"},
+        {"dropped-run", u"运行了 %1 个自己写出的文件"},
+        {"dropped-program", u"写出 %1 个可执行程序"},
         {"service-change", u"新建、启动或控制 %1 个服务"},
         {"module-user", u"加载 %1 个非系统目录下的模块"},
         {"self-memory", u"对自身进程做了 %2 次内存或线程操作（%1 种 API）"}};
@@ -355,6 +357,10 @@ namespace ks::behavior_analysis::report::html
     QString ObjectCell(const Writer& writer, const ReportData& data, const ReportEventRef& event);
     // AppendObjectsSection：文件、注册表、模块、服务活动（值得关注的展开，常见活动折叠）。
     void AppendObjectsSection(Writer& writer, const ReportData& data);
+    // AppendFilesSection：文件分析：监控目标的静态信息与落地文件。
+    void AppendFilesSection(Writer& writer, const ReportData& data);
+    // AppendIocDownloads：IOC 清单的 CSV 与 STIX 2.1 下载链接；没有可分享的内容时不写。
+    void AppendIocDownloads(Writer& writer, const ReportData& data);
     // AppendIocSection：可分享的 IOC 清单。
     void AppendIocSection(Writer& writer, const ReportData& data);
     // AppendWindowOnlyNote：数据没有覆盖全部记录时的统一说明。

@@ -1245,7 +1245,8 @@ CooperativeApiReceipt CaptureCooperativeApi(ProjectDocument& document, const Coo
         pendingMappingLifecycleReceipts.push_back(mappingLifecycleReceipt);
         pendingBytes += packetBytes;
         pendingClues += clue != nullptr;
-        pendingFileArtifacts = pendingFileArtifacts || (clue && (clue->family == "file-write" || clue->family == "file-copy"));
+        const auto* call = clue ? clue : Evidence::ClassifyApiMonitorCall(packet); // 改名不在归档线索目录里，按业务目录识别。
+        pendingFileArtifacts = pendingFileArtifacts || (call && (call->family == "file-write" || call->family == "file-copy" || call->family == "file-rename"));
         // 根/递归来源共用原worker：成功强线程/进程返回先封原批，避免短寿命来源先结束而丢失目的观察入队。
         // 这里只推进原writer检查点；BindArchivedThreadPacket仍独立核session、当前/历史scope及旧事务责任。
         // 不调用Poll/Continue、不装Agent、不授执行；关闭/取消/失败后的原门槛保持，末段归档仍沿原收尾。
@@ -1253,7 +1254,8 @@ CooperativeApiReceipt CaptureCooperativeApi(ProjectDocument& document, const Coo
             (ReadApiTransferObservationTarget(packet, creation).has_value() ||
                 ReadApiProcessObservationTarget(packet, creation).has_value() ||
                 Evidence::ReadApiProcessCreateFields(packet).has_value() || Evidence::ReadApiNativeProcessCreateFields(packet).has_value());
-        if (pending.size() == kApiBatchPackets || observationCheckpoint)
+        const bool fileCheckpoint = NeedsPromptFileCapture(packet); // 刚出现的可执行文件随时可能被删除，立即提交并读取内容。
+        if (pending.size() == kApiBatchPackets || observationCheckpoint || fileCheckpoint)
         {
             commit({});
         }

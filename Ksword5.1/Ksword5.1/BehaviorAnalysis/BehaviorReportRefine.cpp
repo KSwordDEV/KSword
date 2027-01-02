@@ -406,6 +406,26 @@ void BuildReportHighlights(ReportData& data)
         }
         AddHighlight(data, QStringLiteral("memory-chain"), data.memoryFindings.size(), data.memoryEventsInChains, indexes, data.memoryLevel);
     }
+    // 1c) 落地文件：写出后又运行的，以及写出的可执行程序。
+    for (const auto& [key, runOnly] : {std::pair{QStringLiteral("dropped-run"), true}, std::pair{QStringLiteral("dropped-program"), false}})
+    {
+        quint64 count = 0;   // 文件数。
+        QStringList samples; // 示例。
+        for (const auto& file : data.droppedFiles)
+        {
+            const bool program = file.facts && file.facts->pe; // 内容是否为程序。
+            if (runOnly ? !file.executed : !program || file.executed)
+            {
+                continue;
+            }
+            ++count;
+            if (samples.size() < kSampleLimit)
+            {
+                samples.append(file.path);
+            }
+        }
+        AddHighlight(data, key, count, count, samples);
+    }
     // 2) 网络请求：按次数从多到少取示例。
     auto requests = data.network.requests; // 副本，排序用。
     std::stable_sort(requests.begin(), requests.end(), [](const ReportNetworkRequest& left, const ReportNetworkRequest& right)

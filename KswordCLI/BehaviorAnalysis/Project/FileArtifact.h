@@ -45,7 +45,7 @@ struct FileArtifactIdentity {
 // 只接受已验证的成功写入/复制或真实ETW完成；打开请求不能调用此入口。
 struct FileArtifactObservation {
     FileArtifactSource source; // 同sample已发布原证据定位。
-    std::string operation; // write-file、copy-file或etw-file-complete。
+    std::string operation; // write-file、copy-file、rename-file或etw-file-complete。
     std::string path; // 原包完整UTF-8绝对路径；未采路径时为空，禁止猜测。
     std::optional<std::uint64_t> completedBytes; // 成功WriteFile原包明确的完成字节数。
     std::optional<FileArtifactIdentity> eventIdentity; // 原来源实际采到时才有值。
@@ -80,6 +80,10 @@ struct FileReferenceCaptureTiming {
     std::uint64_t elapsedUs = 0, sourceReadUs = 0, sourceHashUs = 0, compareUs = 0;
     std::uint64_t writeFlushUs = 0, strictReadbackUs = 0, publishUs = 0, cacheUs = 0;
 };
+
+// NeedsPromptFileCapture：这次调用是否刚刚把内容变成可以直接运行的文件（改名或复制成 .exe、.dll、.ps1 等）。
+// 释放器常在运行后马上删除这类文件，采集端据此立即提交当前批次并读取内容，不等批次攒满。
+bool NeedsPromptFileCapture(const ks::winapi_monitor::ApiMonitorEventPacket& packet);
 
 // 同sample原worker栈上持有；所有方法均在原writer线程执行，不开新项目/线程/采集器。
 class FileArtifactWriter final {

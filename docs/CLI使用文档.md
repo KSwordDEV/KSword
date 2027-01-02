@@ -220,6 +220,8 @@ IOCTL 失败的 `error:` 原因和其后的 `unsupported / unavailable:` 审计�
 | `analyze network-export` | `KswordCLI.exe analyze network-export --project PATH --sample UUID --ordinal N --record-sequence N --format pcap\|jsonl --output PATH --json` | 导出精确历史记录全部保留字节；核验整段后保存新文件并返回摘要。PCAP采用DLT_RAW且要求真实IP字节及可换算的FILETIME；JSONL保留原时钟、归属、捕获状态、损失和归档坐标。拒绝覆盖已有文件，不读取活PID或补齐缺失字节。 |
 | `analyze network-summary` | `KswordCLI.exe analyze network-summary --project PATH --sample UUID [--offset N] [--limit N] --json` | 把采样里的全部网络报文归并成会话，给出进程、端点、双向字节、连接结果、HTTP 请求与响应、TLS 服务器名与 JA3/JA4、DNS 应答，并用当前规则库求值。逐段核验，遇到损坏的段停止并返回退出码 `6`，前面已核验的内容仍然返回。`--limit` 默认 200，范围 1–20000。 |
 | `analyze network-pcap` | `KswordCLI.exe analyze network-pcap --project PATH --sample UUID --output PATH [--format pcapng\|pcap] --json` | 把采样里的全部 IP 报文导出成一个抓包文件，可以用 Wireshark 打开。默认 `pcapng`，时间精度为 100 纳秒，每个报文带方向和所属进程的注释；`pcap` 为经典格式，时间精度为微秒。不覆盖已有文件，没有可导出的报文时不创建文件并返回退出码 `6`。截断的报文保留原长度，不补数据。 |
+| `analyze file summary` | `KswordCLI.exe analyze file summary --project PATH --sample UUID --json` | 列出采样里的落地文件，同一进程多次写同一路径合并成一项，取最后一份完整内容，`versions` 为保存过的份数。每项给出 MD5、SHA-1、SHA-256、类型、熵与 PE 静态信息。内容只取自归档，超过 128 MiB 的文件只保留归档时的 SHA-256 并报告 `skipped=too-large`。 |
+| `analyze file static` | `KswordCLI.exe analyze file static --path PATH --json` | 对磁盘上的一个文件做静态分析：三种哈希、按内容识别的类型、熵，以及 PE 的架构、节表、导入表哈希、能力与结构异常。不运行文件，不联网。 |
 
 入口帮助可用 `KswordCLI.exe help analyze`、`KswordCLI.exe help analyze session` 或 `KswordCLI.exe analyze session --help`。两个后端均支持协议协商、项目读写、采样描述和 Stored 归档段检查。`--backend r3` 另提供持续或显式限时的被动 ETW 采样。调用方进程监视状态为 `not-monitored`。
 

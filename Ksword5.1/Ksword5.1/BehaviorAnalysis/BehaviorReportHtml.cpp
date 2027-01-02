@@ -258,6 +258,7 @@ ol.story::before{background:#999}
             {"timeline", QStringLiteral("时间线")},
             {"network", QStringLiteral("网络")},
             {"process", QStringLiteral("进程")},
+            {"files", QStringLiteral("文件分析")},
             {"objects", QStringLiteral("文件与系统活动")},
             {"iocs", QStringLiteral("IOC 清单")},
             {"bt", QStringLiteral("完整行为树")},
@@ -724,6 +725,7 @@ QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::Sourc
     html::AppendTimelineSection(writer, data);
     html::AppendNetworkSection(writer, data);
     html::AppendProcessSection(writer, data);
+    html::AppendFilesSection(writer, data);
     html::AppendObjectsSection(writer, data);
     html::AppendIocSection(writer, data);
     html::AppendActivitySection(writer, data);

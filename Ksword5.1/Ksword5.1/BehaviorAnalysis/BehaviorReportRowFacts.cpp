@@ -427,7 +427,9 @@ namespace
         QString registry = text(normalized.targetObject); // 注册表对象。
         if (registry.isEmpty() && type == "registry.etw")
         {
-            registry = RegistryValueText(decoded.registryKeyPathText, decoded.registryValueNameText);
+            const bool defaultValue = decoded.registryValueNameText.isEmpty() && normalized.registrySet == rules::RegistrySetState::Succeeded; // 写入了没有名字的默认值。
+            registry = RegistryValueText(decoded.registryKeyPathText,
+                defaultValue ? QString::fromLatin1(kDefaultValueName) : decoded.registryValueNameText);
         }
         AddIoc(facts, ReportIocKind::Registry, registry, operation, operationClass, pid);
         // 4) 网络：目的地址与端口、域名或主机名。

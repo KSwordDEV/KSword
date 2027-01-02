@@ -132,6 +132,13 @@ namespace ksword::evidence::report
     // LooksLikeHostName：文本是否像主机名或域名（标签合法且至少含一个字母；纯数字、IP 字面量返回 false）。
     bool LooksLikeHostName(std::string_view text);
 
+    // UrlHost：取出网址里的主机，去掉协议、账号、端口与 IPv6 方括号；不带 "://" 时返回空串。
+    std::string UrlHost(std::string_view url);
+
+    // IsShareableHost：主机换一个网络后是否仍指同一个地方。公网地址与公共域名返回 true；
+    // 内网与本机地址、localhost、没有点的计算机名，以及 .local、.lan 等只在内网使用的后缀返回 false。
+    bool IsShareableHost(std::string_view host);
+
     // ProcessRelation：一次操作的发起进程与目标进程的关系。
     enum class ProcessRelation : int
     {

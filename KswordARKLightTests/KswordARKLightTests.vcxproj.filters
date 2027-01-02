@@ -122,6 +122,10 @@
     <ClCompile Include="..\shared\evidence\PacketDecode.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\NetworkConversations.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\FileType.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\StixExport.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\ImportOrdinalNames.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp"><Filter>Production\Evidence</Filter></ClCompile>
@@ -149,6 +153,8 @@
     <ClCompile Include="SandboxSemanticEventsTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="NetworkConversationsTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="NetworkArchiveTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="StaticFileFactsTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="StixExportTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\RuleSelectionText.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="RuleSelectionTextTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\CrossViewDiff.cpp"><Filter>Production\Evidence</Filter></ClCompile>

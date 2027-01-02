@@ -92,6 +92,8 @@
     <ClCompile Include="SandboxSemanticEventsTests.cpp" />
     <ClCompile Include="NetworkConversationsTests.cpp" />
     <ClCompile Include="NetworkArchiveTests.cpp" />
+    <ClCompile Include="StaticFileFactsTests.cpp" />
+    <ClCompile Include="StixExportTests.cpp" />
     <ClCompile Include="..\shared\evidence\BehaviorMemoryChain.cpp" />
     <ClCompile Include="..\shared\evidence\AttackCatalog.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp" />
@@ -102,6 +104,10 @@
     <ClCompile Include="..\shared\evidence\PacketDecode.cpp" />
     <ClCompile Include="..\shared\evidence\NetworkConversations.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.cpp" />
+    <ClCompile Include="..\shared\evidence\FileType.cpp" />
+    <ClCompile Include="..\shared\evidence\StixExport.cpp" />
+    <ClCompile Include="..\shared\evidence\ImportOrdinalNames.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp" />

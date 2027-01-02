@@ -1,5 +1,6 @@
 #include "FileArtifactInternal.h"
 #include "../Rules/ApiBehaviorObservation.h"
+#include "../../../shared/evidence/FileType.h"
 
 namespace Ksword::BehaviorAnalysis {
 namespace {
@@ -18,18 +19,34 @@ std::optional<T> Parameter(const Rules::ApiBehaviorObservation& observation, std
     return std::nullopt;
 }
 
+// IsDeferredMove：改名指定了“重启后执行”，文件还没有变化，新路径上没有可保存的内容。
+bool IsDeferredMove(const Rules::ApiBehaviorObservation& observation)
+{
+    constexpr std::uint64_t delayUntilReboot = 4; // MOVEFILE_DELAY_UNTIL_REBOOT。
+    return (Parameter<std::uint64_t>(observation, "file.moveFlags").value_or(0) & delayUntilReboot) != 0;
+}
+
 // 只把原分类器和返回解释器确认的成功复制/同步完成写入作为落地观察。
 std::optional<FileArtifactObservation> Observe(const Evidence::ArchivedApiMonitorClue& clue,
     const ProjectApiCheckpoint& checkpoint, const A::DecodedRecord& record)
 {
-    if (!clue.clue || (clue.clue->family != "file-copy" && clue.clue->family != "file-write")) return std::nullopt;
+    // 改名不在归档线索目录里，按业务目录识别；其它分类沿用归档时的结论。
+    const auto* entry = clue.clue ? clue.clue : Evidence::ClassifyApiMonitorCall(clue.packet);
+    if (!entry || (entry->family != "file-copy" && entry->family != "file-write" && entry->family != "file-rename")) return std::nullopt;
     const auto observation = Rules::ReadApiBehaviorObservation(clue.packet); // 只对文件候选复用原严格布局和BOOL返回。
     if (!observation || !observation->succeeded) return std::nullopt;
     FileArtifactObservation result; // 只在成功事实成立后构造。
-    if (clue.clue->family == "file-copy") {
+    if (entry->family == "file-rename") {
+        // 先写成 .tmp 再改成 .exe 的文件，写入时的内容可能还没写完；扩展名变了就按新名字再保存一份。
+        const auto from = Parameter<std::string>(*observation, "file.sourcePath"); // 改名前的路径。
+        const auto to = Parameter<std::string>(*observation, "file.path"); // 改名后的路径。
+        if (!from || !to || IsDeferredMove(*observation) || Evidence::FileExtension(*from) == Evidence::FileExtension(*to)) return std::nullopt;
+        result.operation = "rename-file";
+        result.path = *to;
+    } else if (entry->family == "file-copy") {
         result.operation = "copy-file";
         result.path = Parameter<std::string>(*observation, "file.path").value_or("");
-    } else if (clue.clue->family == "file-write") {
+    } else if (entry->family == "file-write") {
         result.completedBytes = Parameter<std::uint64_t>(*observation, "file.transferredBytes");
         if (!result.completedBytes || !*result.completedBytes) return std::nullopt; // 未知异步完成或零写入不认定新落地。
         result.operation = "write-file"; // 新字段只来自原Hook句柄查询，不按当前句柄表猜历史路径。
@@ -58,6 +75,18 @@ std::optional<FileArtifactObservation> Observe(const Evidence::ArchivedApiMonito
     return result;
 }
 } // namespace
+
+bool NeedsPromptFileCapture(const ks::winapi_monitor::ApiMonitorEventPacket& packet)
+{
+    const auto* entry = Evidence::ClassifyApiMonitorCall(packet); // 业务分类，先排除绝大多数无关调用。
+    if (!entry || (entry->family != "file-rename" && entry->family != "file-copy"))
+    {
+        return false;
+    }
+    const auto observation = Rules::ReadApiBehaviorObservation(packet); // 严格解码的参数与返回值。
+    const auto path = observation && observation->succeeded && !IsDeferredMove(*observation) ? Parameter<std::string>(*observation, "file.path") : std::nullopt; // 新文件路径。
+    return path && Evidence::IsExecutableExtension(Evidence::FileExtension(*path));
+}
 
 // 同sample原worker构造一次，已有流不覆盖；首写CREATE_NEW负责拒绝旧流。
 FileArtifactWriter::FileArtifactWriter(ProjectDocument& project, std::string sampleId,
@@ -132,7 +161,8 @@ ProjectResult FileArtifactWriter::CaptureObservation(const FileArtifactObservati
     if (!observation.selectedReference && (!source.pid || !source.processCreation100ns ||
         !source.segmentOrdinal || !source.recordSequence || !source.recordOffset || !IsHash(source.segmentSha256) ||
         (source.stream != "raw" && source.stream != "raw-etw") ||
-        (observation.operation != "write-file" && observation.operation != "copy-file" && observation.operation != "etw-file-complete")))
+        (observation.operation != "write-file" && observation.operation != "copy-file" && observation.operation != "rename-file" &&
+            observation.operation != "etw-file-complete")))
         return failure_ = Failure(ProjectError::InvalidArgument, "fileArtifactSource");
     if (observation.selectedReference && (!delivery || observation.operation != "selected-file-reference" || !source.stream.empty()))
         return failure_ = Failure(ProjectError::InvalidArgument, "fileArtifactReferenceSource");
@@ -187,7 +217,7 @@ ProjectResult FileArtifactWriter::AcceptApiSegment(const ProjectApiCheckpoint& c
         for (const auto& record : records) {
             const auto* raw = std::get_if<A::RawRecordV1>(&record.body); // 原包唯一物理来源。
             if (!raw) continue;
-            const auto clue = ReadCommittedApiClue(*raw); // 原解析器保留各子来源创建代次。
+            const auto clue = ReadCommittedApiPacket(*raw); // 原解析器保留各子来源创建代次；改名不在归档线索里，要读全部调用。
             if (!clue) continue;
             if (const auto observation = Observe(*clue, checkpoint, record)) observations.push_back(*observation);
         }

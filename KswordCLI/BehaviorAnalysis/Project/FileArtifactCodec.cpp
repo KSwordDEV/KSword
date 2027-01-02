@@ -102,7 +102,8 @@ bool Decode(const V& value, FileArtifact& artifact)
     }
     if (!GetString(value, "operation", artifact.observation.operation) ||
         (artifact.observation.selectedReference ? artifact.observation.operation != "selected-file-reference" :
-            (artifact.observation.operation != "write-file" && artifact.observation.operation != "copy-file" && artifact.observation.operation != "etw-file-complete")) ||
+            (artifact.observation.operation != "write-file" && artifact.observation.operation != "copy-file" &&
+                artifact.observation.operation != "rename-file" && artifact.observation.operation != "etw-file-complete")) ||
         !GetString(value, "path", artifact.observation.path) || (!artifact.observation.path.empty() && !IsText(artifact.observation.path, 32768)) ||
         !DecodeOptional(value, "completedBytes", artifact.observation.completedBytes) ||
         !DecodeIdentity(value.find("eventIdentity"), artifact.observation.eventIdentity) ||

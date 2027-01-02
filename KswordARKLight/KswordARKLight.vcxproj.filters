@@ -259,6 +259,8 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\FileArtifactCodec.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\FileArtifactExport.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\FileArtifactWriter.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\FileType.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClInclude Include="..\shared\evidence\FileType.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProcessImageIntegrityScan.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProcessImageFollowScan.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Detection\ImageMemoryIntegrity.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>

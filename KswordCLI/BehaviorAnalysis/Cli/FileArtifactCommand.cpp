@@ -1,9 +1,13 @@
 #include "FileArtifactCommand.h"
+#include "../Project/DroppedFiles.h"
 #include "../Project/FileArtifact.h"
 #include "../Project/ArchivedSourceRuleAnalysis.h"
 #include "../Project/ProjectStorage.h"
 #include "../Rules/BehaviorPresets.h"
 #include "../../CommandRegistry.h"
+#include "../../../Ksword5.1/Ksword5.1/ksword/string/string.h"
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 namespace ks::cli::behavior_analysis {
@@ -63,6 +67,48 @@ Result FileRules(const Args& args, const P::ProjectDocument& project, const std:
     return {code, JsonDocument(Ksword::Evidence::JsonValue::makeObject(std::move(fields))), {}};
 }
 
+// Dropped：analyze file summary，每个落地文件一项，附静态信息。
+Result Dropped(const Args& args)
+{
+    const auto sample = Utf8(args.require(L"--sample")); // 采样 UUID。
+    if (!S::IsUuid(sample)) throw std::invalid_argument("--sample must be a canonical UUID");
+    P::ProjectDocument project; // 只读项目。
+    if (const auto status = project.Open(args.require(L"--project")); !status)
+        return {3, Json::object({{L"error", Issue(status)}}), {}};
+    const Cancellation cancel; // Ctrl+C 时停止。
+    const auto list = P::CollectDroppedFiles(project, sample, nullptr, [&] { return cancel.token->load(std::memory_order_relaxed); });
+    std::vector<Json> rows; // 每个文件一项。
+    for (const auto& file : list.files) {
+        rows.push_back(Json::object({{L"path", file.path.empty() ? Json{} : Json::string(ks::str::Utf8ToUtf16(file.path))},
+            {L"operation", Json::string(S::WideAscii(file.artifact.observation.operation))}, {L"pid", Json::number(file.artifact.observation.source.pid)},
+            {L"ordinal", Json::count(file.artifact.ordinal)}, {L"state", Json::string(S::WideAscii(file.artifact.state))},
+            {L"sha256", file.artifact.contentSha256.empty() ? Json{} : Json::string(S::WideAscii(file.artifact.contentSha256))}, {L"versions", Json::number(file.versions)},
+            {L"first", Json::count(file.first)}, {L"skipped", file.skipped.empty() ? Json{} : Json::string(S::WideAscii(file.skipped))},
+            {L"facts", file.facts ? JsonDocument(P::StaticFileFactsDocument(*file.facts)) : Json{}}}));
+    }
+    return {!list.status || list.canceled ? 6 : 0, Json::object({{L"sampleId", Json::string(S::WideAscii(sample))},
+        {L"files", Json::array(rows)}, {L"canceled", Json::boolean(list.canceled)}, {L"error", Issue(list.status)}}), {}};
+}
+
+// Static：analyze file static，对磁盘上的一个文件做静态分析。
+Result Static(const Args& args)
+{
+    const auto path = std::filesystem::absolute(args.require(L"--path")); // 目标文件。
+    std::error_code error; // 查询大小的错误。
+    const auto size = std::filesystem::file_size(path, error); // 文件大小。
+    if (error) return {3, Json::object({{L"error", Json::string(L"file-unavailable")}, {L"win32Error", Json::number(static_cast<unsigned>(error.value()))}}), {}};
+    if (size > P::kStaticFileLimit) return {6, Json::object({{L"error", Json::string(L"too-large")}, {L"size", Json::count(size)}}), {}};
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size)); // 全部内容。
+    std::ifstream input(path, std::ios::binary);
+    // 先确认打开成功：大小为 0 的文件没有内容可读，打不开时不能当成空文件给出哈希。
+    if (!input || (!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))))
+        return {3, Json::object({{L"error", Json::string(L"read-failed")}}), {}};
+    // 查询大小之后文件变长时，读到的只是前一部分，算出的哈希不属于这个文件。
+    if (input.peek() != std::ifstream::traits_type::eof())
+        return {6, Json::object({{L"error", Json::string(L"file-changed")}}), {}};
+    return {0, Json::object({{L"path", Json::string(path.wstring())}, {L"facts", JsonDocument(P::StaticFileFactsDocument(P::AnalyzeStaticFile(bytes)))}}), {}};
+}
+
 // 命令只读原项目，只有export显式写用户选定的输出路径。
 Result Run(const Args& args, unsigned mode)
 {
@@ -112,6 +158,29 @@ void RegisterFileArtifactCommands()
     rules.notes = L"Reads only archived bytes. File offsets start at zero. File size requires a verified complete file. A match does not prove execution. Exit 3 denotes a read or analysis error, 4 a rule load failure, and 6 incomplete evidence or cancellation.";
     rules.run = [](const Args& args) { return Run(args, 3); };
     addCommand(std::move(rules));
+    Command summary; // 落地文件汇总。
+    summary.path = L"analyze file summary";
+    summary.syntax = L"KswordCLI.exe analyze file summary --project PATH --sample UUID [--json]";
+    summary.summary = L"List each dropped file once, with hashes, type and PE static facts.";
+    summary.options = L"Required: --project and --sample.";
+    summary.notes = L"Writes to the same path by one process are merged into the last complete copy; versions counts the saved copies. "
+        L"Content comes only from the archive, never from the current file on disk. Files over 128 MiB keep the archived SHA-256 and report skipped=too-large. "
+        L"capabilities are derived from imported functions and show what the file can do, not what it did. Exit 6 means part of the evidence could not be verified.";
+    summary.defaultBackend = L"offline";
+    summary.supportsR3 = false;
+    summary.run = Dropped;
+    addCommand(std::move(summary));
+    Command inspect; // 单个文件静态分析。
+    inspect.path = L"analyze file static";
+    inspect.syntax = L"KswordCLI.exe analyze file static --path PATH [--json]";
+    inspect.summary = L"Compute hashes, type and PE static facts of one file on disk.";
+    inspect.options = L"--path accepts any readable file up to 128 MiB.";
+    inspect.notes = L"Reads the file without running it and makes no network request. imphash follows the common public definition, so it can be looked up in threat feeds. "
+        L"The COFF timestamp is taken from the file and can be forged.";
+    inspect.defaultBackend = L"offline";
+    inspect.supportsR3 = false;
+    inspect.run = Static;
+    addCommand(std::move(inspect));
     for (unsigned mode = 0; mode != 3; ++mode) {
         Command command; // 每项独立的命令及帮助元数据。
         const auto operation = mode == 0 ? L"list" : mode == 1 ? L"detail" : L"export"; // 稳定CLI子命令。

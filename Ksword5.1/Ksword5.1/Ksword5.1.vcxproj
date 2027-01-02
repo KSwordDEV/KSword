@@ -471,6 +471,16 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.h" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\DroppedFiles.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\DroppedFiles.h" />
+    <ClCompile Include="..\..\shared\evidence\FileType.cpp" />
+    <ClInclude Include="..\..\shared\evidence\FileType.h" />
+    <ClCompile Include="..\..\shared\evidence\ImportOrdinalNames.cpp" />
+    <ClInclude Include="..\..\shared\evidence\ImportOrdinalNames.h" />
+    <ClCompile Include="..\..\shared\evidence\StixExport.cpp" />
+    <ClInclude Include="..\..\shared\evidence\StixExport.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.h" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.h" />
@@ -671,6 +681,9 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSignatures.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlPackets.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlFiles.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportFiles.cpp" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportFiles.h" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportPackets.cpp" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportPackets.h" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp" />

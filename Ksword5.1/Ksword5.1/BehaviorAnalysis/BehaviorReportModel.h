@@ -10,6 +10,7 @@
 // ============================================================
 
 #include "OfflineSegmentReader.h"
+#include "../../../KswordCLI/BehaviorAnalysis/Project/StaticFileFacts.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresets.h"
 #include "../../../shared/evidence/EvidenceJson.h"
 #include "../../../shared/evidence/NetworkConversations.h"
@@ -173,6 +174,24 @@ namespace ks::behavior_analysis::report
         QString skipReason;              // 没有计算的原因键：disabled/no-path/unc/device/relative/remote-drive/link/cloud/missing/read-failed/canceled。
         quint32 error = 0;               // 读取失败时的 Win32 错误码。
         quint64 computedUtc = 0;         // 计算完成时间（FILETIME）。
+        std::optional<Ksword::BehaviorAnalysis::StaticFileFacts> details; // 其它哈希、类型与 PE 静态信息；文件超过分析上限时为空。
+    };
+
+    // ReportDroppedFile：一个落地文件；同一进程多次写同一路径时只列最后写成的内容。
+    struct ReportDroppedFile
+    {
+        QString path;            // 路径，没有采到时为空。
+        QString operation;       // 采用的那份内容来自哪种操作：write-file / copy-file / rename-file / etw-file-complete。
+        quint32 pid = 0;         // 写入文件的进程。
+        quint64 creation = 0;    // 该进程的创建时间。
+        QString processName;     // 该进程的名称，可能为空。
+        quint64 firstUtc = 0;    // 第一次写入的时间。
+        quint32 versions = 1;    // 归档里保存过的份数。
+        quint64 size = 0;        // 文件字节数。
+        QString sha256;          // 归档时计算的 SHA-256；内容不完整时为空。
+        std::optional<Ksword::BehaviorAnalysis::StaticFileFacts> facts; // 静态信息，没有分析时为空。
+        QString skipped;         // 没有分析的原因键：incomplete / too-large / read-failed。
+        bool executed = false;   // 进程树里有进程以这个文件为映像。
     };
 
     // ReportProcessDetails：采集时保存的进程详情（语言无关）；没采到的字段为空。
@@ -562,6 +581,7 @@ namespace ks::behavior_analysis::report
         std::array<ReportIocList, kReportIocKindCount> iocs; // 各类 IOC。
         quint32 iocLimit = 0;                          // 每类 IOC 上限。
         std::vector<ReportSummaryRow> summary;         // 行为汇总。
+        std::vector<ReportDroppedFile> droppedFiles;   // 落地文件（按第一次写入时间排序）。
         quint64 networkFlows = 0;                      // 网络流记录数。
         ReportNetwork network;                         // 网络请求、对端与域名解析。
         ReportPackets packets;                         // 网络报文的解码结果。
