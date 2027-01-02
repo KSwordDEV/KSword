@@ -182,7 +182,7 @@ std::vector<stix::Indicator> ReportIndicators(const ReportData& data)
             {
                 item.value = entry.value.left(slash).toStdString();
                 const auto name = entry.value.mid(slash + 1); // 值名；默认值没有名字，只给出键。
-                item.valueName = name == QLatin1String(kDefaultValueName) ? std::string() : name.toStdString();
+                item.valueName = name == QLatin1String(rowparts::kDefaultValueName) ? std::string() : name.toStdString();
             }
         });
     AddEntries(data, ReportIocKind::Mutex, out, all, kind(stix::IndicatorKind::Mutex));

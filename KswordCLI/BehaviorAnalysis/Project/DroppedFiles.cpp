@@ -41,25 +41,28 @@ std::uint64_t TimeOf(const FileArtifact& artifact)
 }
 
 // Analyze：从归档读出内容并分析；内容不随结果返回。
-void Analyze(FileArtifactDetail::HistoryReader& history, DroppedFile& file)
+// 传出：归档读取失败时的错误；内容不完整或过大属于正常情况，只写进 file.skipped。
+ProjectResult Analyze(FileArtifactDetail::HistoryReader& history, DroppedFile& file)
 {
     if (!file.artifact.complete)
     {
         file.skipped = "incomplete";
-        return;
+        return {};
     }
     if (file.artifact.sampledBytes > kStaticFileLimit)
     {
         file.skipped = "too-large";
-        return;
+        return {};
     }
     FileArtifact content; // 重新核验后读出的完整内容。
-    if (!history.Read(file.artifact.ordinal, content) || !content.complete)
+    const auto status = history.Read(file.artifact.ordinal, content); // 读取结果。
+    if (!status || !content.complete)
     {
         file.skipped = "read-failed";
-        return;
+        return status ? ProjectStorage::Failure(ProjectError::Corrupt, "droppedFileContent") : status;
     }
     file.facts = AnalyzeStaticFile(std::vector<std::uint8_t>(content.bytes.begin(), content.bytes.end()));
+    return {};
 }
 
 } // namespace
@@ -110,7 +113,11 @@ DroppedFileList CollectDroppedFiles(const ProjectDocument& project, std::string_
             out.canceled = true;
             return out;
         }
-        Analyze(history, file);
+        const auto status = Analyze(history, file); // 一个文件读不出来时继续处理其余文件，保留首个错误。
+        if (out.status && !status)
+        {
+            out.status = status;
+        }
     }
     return out;
 }
