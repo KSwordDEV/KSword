@@ -129,8 +129,8 @@ namespace Ksword::Evidence::Net
         // HttpBody：正在经过的 HTTP 正文。知道它在哪里结束，才能读到同一报文里的下一条消息。
         struct HttpBody
         {
-            // Kind：没有正文、长度已知、分块传输、长度未知（直到连接关闭或出现新的头部）。
-            enum class Kind { None, Length, Chunked, Open } kind = Kind::None;
+            // Kind：没有正文、长度已知、分块传输、直到连接关闭、边界丢失（等新的头部出现再继续）。
+            enum class Kind { None, Length, Chunked, UntilClose, Lost } kind = Kind::None;
             std::uint64_t left = 0;             // 正文或当前分块还剩的字节数。
             std::string line;                   // 分块传输里还没收完整的长度行。
             bool lastChunk = false;             // 已经收到长度为 0 的结尾块。
