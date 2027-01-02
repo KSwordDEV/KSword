@@ -6345,6 +6345,8 @@ void ProcessDock::initializeProcessTable()
     m_processTable = createProcessTable(this, m_processTableModel, m_processSortProxy);
     // 进程列表主表在进程名前画判定小图标（判定列不再显示）；深度检测页的表格不设这个属性，保留自己的判定列。
     m_processTable->setProperty("ksword_process_verdict_marker", true);
+    // 页面引导“判定图标”一步指向进程表。
+    m_processTable->setProperty("ks_tour_target", QStringLiteral("ks_process_list_table"));
     m_processTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_processTable->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_processGpuEnabledCheck, &QCheckBox::toggled, this, [this](bool enabled) {
@@ -6800,6 +6802,9 @@ void ProcessDock::initializeConnections()
             << eol;
         rebuildTable();
     });
+
+    // 页面引导讲视图预设时直接切过去演示（只改显示，引导结束后恢复）。
+    registerViewModeTourDemo();
 
     // 视图模式切换：重置默认可见列。
     connect(m_viewModeCombo, &QComboBox::currentIndexChanged, this, [this](const int modeIndex) {

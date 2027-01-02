@@ -9,8 +9,10 @@
 // 主窗口一侧的触发与当前页判断在 MainWindow.PageTour.cpp。
 // ============================================================
 
+#include "PageTourDemo.h"
 #include "PageTourListSteps.h"
 #include "ShortcutRegistry.h"
+#include "SpotlightGeometry.h"
 #include "SpotlightTour.h"
 #include "PageTours/PageTourTables.h"
 
@@ -433,13 +435,46 @@ namespace ks::ui
 
         // ---- 按引导表组装页面自己的步骤 ----
         QVector<SpotlightStep> steps; // 按展示顺序排列的步骤。
+        // demoTargets：本段引导里演示过的控件；引导结束时逐个恢复（同一控件只恢复一次）。
+        const auto demoTargets = std::make_shared<QList<QPointer<QWidget>>>();
         for (int index = 0; index < spec.rows.size(); ++index)
         {
             const PageTourRow& row = spec.rows.at(index);
-            const QString targetName = QString::fromLatin1(row.target != nullptr ? row.target : "");
+            QString targetName; // 查找名。
+            QString demoValue;  // 切换演示的值（目标名写成 “名字#值” 时）。
+            SplitPageTourTarget(QString::fromLatin1(row.target != nullptr ? row.target : ""), &targetName, &demoValue);
             SpotlightStep step;
             step.id = QStringLiteral("%1.%2").arg(tourId).arg(index);
-            if (!targetName.isEmpty())
+            if (!targetName.isEmpty() && !demoValue.isEmpty())
+            {
+                // 切换演示：进入步骤前把目标切到演示值；光圈用演示登记的范围（例如下拉框连同它影响的表头），
+                // 没有登记范围时圈住目标控件。光圈只用矩形给出：同时给目标与矩形时引导会取两者交集。
+                step.prepare = [scopeGuard, targetName, demoValue, demoTargets]()
+                {
+                    QWidget* const target = findVisibleTourTarget(scopeGuard.data(), targetName); // 演示控件。
+                    const PageTourDemo* const demo = FindPageTourDemo(target); // 登记的演示。
+                    if (demo == nullptr || !demo->show)
+                    {
+                        return;
+                    }
+                    if (!demoTargets->contains(QPointer<QWidget>(target)))
+                    {
+                        demoTargets->append(QPointer<QWidget>(target));
+                    }
+                    demo->show(demoValue);
+                };
+                step.rect = [scopeGuard, targetName](QWidget* host) -> QRect
+                {
+                    QWidget* const target = findVisibleTourTarget(scopeGuard.data(), targetName); // 演示控件。
+                    if (target == nullptr || host == nullptr)
+                    {
+                        return QRect();
+                    }
+                    const PageTourDemo* const demo = FindPageTourDemo(target); // 登记的演示。
+                    return demo != nullptr && demo->area ? demo->area(host) : spotlight::WidgetRectInHost(target, host);
+                };
+            }
+            else if (!targetName.isEmpty())
             {
                 step.target = [scopeGuard, targetName]() -> QWidget*
                 {
@@ -474,8 +509,18 @@ namespace ks::ui
                 .arg(tourId, replay ? QStringLiteral("true") : QStringLiteral("false"))
                 .arg(steps.size()).toStdString()
             << eol;
-        QObject::connect(tour, &SpotlightTour::finished, tour, [tour, tourId, logEvent](const SpotlightOutcome outcome)
+        QObject::connect(tour, &SpotlightTour::finished, tour, [tour, tourId, logEvent, demoTargets](const SpotlightOutcome outcome)
         {
+            // 切换演示：不论走完、跳过还是中止，都把演示过的控件恢复到引导开始前的状态。
+            for (const QPointer<QWidget>& target : *demoTargets)
+            {
+                const PageTourDemo* const demo = FindPageTourDemo(target.data()); // 登记的演示。
+                if (demo != nullptr && demo->restore)
+                {
+                    demo->restore();
+                }
+            }
+            demoTargets->clear();
             if (outcome == SpotlightOutcome::Aborted)
             {
                 // 中止（没有可展示步骤或宿主隐藏）：记一次，达到上限后本次运行不再自动尝试。
@@ -507,7 +552,8 @@ namespace ks::ui
         }
         for (const PageTourRow& row : spec.rows)
         {
-            const QString targetName = QString::fromLatin1(row.target != nullptr ? row.target : "");
+            QString targetName; // 查找名（去掉 “#演示值”）。
+            SplitPageTourTarget(QString::fromLatin1(row.target != nullptr ? row.target : ""), &targetName, nullptr);
             QWidget* const target = targetName.isEmpty() ? nullptr : findVisibleTourTarget(scope, targetName);
             // 只认可见区域非空的目标：被切走的标签页里的同名控件此时不可见。
             if (target != nullptr && !target->visibleRegion().isEmpty())

@@ -806,6 +806,10 @@ private:
 
     // viewModeDisplayName 作用：返回内置预设在下拉框中的显示名称。
     static QString viewModeDisplayName(ViewMode viewMode);
+    // registerViewModeTourDemo 作用：在视图预设下拉框上登记页面引导的切换演示（实现见 ProcessDock.ViewTour.cpp）。
+    // 引导讲到每个预设时把下拉框和表格列切过去给用户看，只改显示，不清空也不保存用户的列选择；
+    // 引导结束后恢复引导前的下拉框选项与每一列的显隐。调用方式：下拉框与进程表都创建后调用一次。
+    void registerViewModeTourDemo();
 
     // currentCustomViewIndex 作用：
     // - 返回当前选中的自定义视图下标；

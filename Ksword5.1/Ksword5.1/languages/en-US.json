@@ -55732,6 +55732,18 @@
     "恢复暂停的进程并解除调试。": "Resume paused processes and detach.",
     "我明确授权控制列表及本次追加的进程实例": "I explicitly authorize control of the listed process instances and the instances added by this request",
     "我明确授权控制列表中的全部进程实例": "I explicitly authorize controlling all process instances in the list",
-    "先勾选授权选项。": "Check the authorization option first."
+    "先勾选授权选项。": "Check the authorization option first.",
+    "内核视图": "Kernel view",
+    "判定图标": "Verdict marker",
+    "名字前红色菱形是隐藏，实心点是签名不可信，空心圈是无签名。": "Before the name: a red diamond means hidden, a solid dot an untrusted signature, a ring unsigned.",
+    "安全策略": "Security policy",
+    "看 CPU、内存、磁盘、网络的实时占用，找出占资源的进程。": "Live CPU, memory, disk and network use, to find the processes using the most.",
+    "看 GPU 占用、所用引擎和显存。": "GPU use, the engines in use and video memory.",
+    "看工作集、提交量和页面错误，排查内存占用。": "Working set, commit size and page faults, to investigate memory use.",
+    "看签名、是否提升权限，以及 DEP、CFG 等缓解策略。": "Signature, elevation, and mitigations such as DEP and CFG.",
+    "看读写次数和字节数，找出频繁读写磁盘的进程。": "Read and write counts and bytes, to find processes hitting the disk.",
+    "看路径、命令行、用户和签名，确认进程是谁、从哪启动。": "Path, command line, user and signature, to see what a process is and where it started.",
+    "看驱动读到的保护级别、句柄表等内核字段，需要驱动。": "Kernel fields read by the driver, such as protection level and handle table. Needs the driver.",
+    "磁盘视图": "Disk view"
   }
 }
