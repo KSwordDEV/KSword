@@ -152,6 +152,8 @@ void TestSystem(KswordTests::Suite& suite)
     suite.expect(Succeeded(shellFailed) == false && Field(shellFailed, "process.shellFile") == "a.exe", L"ShellExecute 返回值不大于 32 是失败");
     const auto removed = Packet(L"KernelBase", L"DeleteFileW", EventCategory::File, L"path=C:\\t\\a=b.txt flags=0x0 arg1=0x7FF", 1); // 删除文件。
     suite.expect(Field(removed, "file.path") == "C:\\t\\a=b.txt", L"删除的文件");
+    const auto actual = Packet(L"KernelBase", L"DeleteFileW", EventCategory::File, L"path=C:\\t\\a.txt flags=0x0 input_before.path=C:\\t\\a.txt arg1=0x7FF", 1); // 采集端实际写出的格式。
+    suite.expect(Field(actual, "file.path") == "C:\\t\\a.txt", L"带调用前路径快照的删除记录");
     const auto lookup = [](const wchar_t* tail) // GetAddrInfoW，后面是生成包装器的四个入口参数。
     {
         return Packet(L"Ws2_32", L"GetAddrInfoW", EventCategory::Network, std::wstring(L"node=a.test service=443 result=0x10") + tail + L" arg1=0x1 arg2=0x0 arg3=0x2 arg4=0x3", 0);

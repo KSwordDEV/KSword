@@ -194,6 +194,8 @@ void TestHttpStream(KswordTests::Suite& suite)
         {false, Text("3;x=1\r\nZ12\r\n0\r\n\r\nHTTP/1.1 204 X\r\n\r\n")}}); // 分块正文后面紧跟下一个响应。
     suite.expect(chunked.size() == 2 && chunked[0].response && chunked[0].response->bodyMagic == "MZ" && chunked[1].response && chunked[1].response->status == 204,
         L"分块传输的正文类型与结尾");
+    const auto closing = Exchanges({{true, both}, {false, Text("HTTP/1.1 200 OK\r\n\r\nMZ")}, {false, Text("HTTP/1.1 500 X\r\n\r\n")}}); // 没有长度的正文里出现像头部的内容。
+    suite.expect(closing.size() == 2 && closing[0].response && closing[0].response->bodyMagic == "MZ" && !closing[1].response, L"直到连接关闭的正文不会被当成下一条响应");
     const auto head = Exchanges({{true, Text("HEAD /a HTTP/1.1\r\n\r\n")}, {true, get("/b")}, {false, Text("HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n")},
         {false, Text("HTTP/1.1 201 OK\r\nContent-Length: 0\r\n\r\n")}}); // HEAD 的响应没有正文。
     suite.expect(head.size() == 2 && head[1].response && head[1].response->status == 201, L"HEAD 响应里的长度不是正文");
