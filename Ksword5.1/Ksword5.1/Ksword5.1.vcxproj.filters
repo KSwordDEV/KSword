@@ -1269,6 +1269,7 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.h"><Filter>Header Files</Filter></ClInclude>
@@ -3417,6 +3418,7 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresetFields.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\LiveEtwCapture.h"><Filter>Header Files</Filter></ClInclude>
@@ -6451,6 +6453,7 @@
     <ClCompile Include="..\..\shared\evidence\AttackCatalog.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\evidence\AttackCatalogData.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\evidence\BehaviorScore.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\RuleSelectionText.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6623,5 +6626,6 @@
     <ClInclude Include="..\..\shared\evidence\BehaviorMemoryChain.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\AttackCatalog.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\BehaviorScore.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\RuleSelectionText.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>

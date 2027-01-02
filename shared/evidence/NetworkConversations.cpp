@@ -1,6 +1,7 @@
 #include "NetworkConversations.h"
 
 #include <algorithm>
+#include <charconv>
 
 namespace Ksword::Evidence::Net
 {
@@ -137,6 +138,7 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
         stream.started = true;
         stream.next = packet.sequence + 1;
         stream.partial.clear();
+        stream.body = {};
         return;
     }
     if ((packet.flags & kTcpReset) != 0 && conversation.state == ConnectState::NoAnswer)
@@ -169,7 +171,7 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
     }
     if (ahead > 0)
     {
-        stream.partial.clear(); // 中间缺了一段，已等待的头部无法继续。
+        SkipBytes(stream, static_cast<std::uint64_t>(ahead)); // 中间缺了一段。
     }
     stream.next += static_cast<std::uint32_t>((std::max)(ahead, 0)) + declared;
     (input.outbound ? conversation.bytesOut : conversation.bytesIn) += declared;
@@ -179,7 +181,7 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
     }
     if (payload.size() < declared)
     {
-        stream.partial.clear(); // 抓包截断了这一段，后面的内容接不上。
+        SkipBytes(stream, declared - payload.size()); // 抓包截断了这一段。
     }
 }
 
@@ -199,74 +201,244 @@ void ConversationBuilder::AddPayload(Entry& entry, Stream& stream, Bytes payload
         }
         return;
     }
-    // 2) 正在等待的头部接上本段；否则从本段开头识别。
-    const bool continuing = !stream.partial.empty(); // 是否在接续上一段。
-    if (continuing)
+    // 2) 正在等待的头部接上本段。
+    std::vector<std::uint8_t> joined; // 接好的字节，rest 可能指向它。
+    Bytes rest = payload;             // 还没有处理的字节。
+    if (!stream.partial.empty())
     {
-        stream.partial.insert(stream.partial.end(), payload.begin(), payload.end());
+        joined = std::move(stream.partial);
+        stream.partial.clear();
+        joined.insert(joined.end(), payload.begin(), payload.end());
+        rest = joined;
     }
-    const Bytes data = continuing ? Bytes(stream.partial) : payload; // 待识别的连续字节。
-    const auto wait = [&] // 头部还没收完整，保留到下一段；太长时放弃等待。
+    const auto wait = [&] // 内容还没收完整，保留到下一段；太长时放弃等待。
     {
-        if (data.size() > kMaxPartial)
+        if (rest.size() <= kMaxPartial)
         {
-            stream.partial.clear();
-            return false;
+            stream.partial.assign(rest.begin(), rest.end());
         }
-        if (!continuing)
-        {
-            stream.partial.assign(payload.begin(), payload.end());
-        }
-        return true;
     };
-    // 3) TLS：只看第一条 ClientHello，由发起连接的一方发出。
-    if (!conversation.tls && LooksLikeTlsClientHello(data))
+    // 3) 一个报文里可能有几条消息，逐条处理到读完为止。
+    while (!rest.empty())
     {
-        if (auto hello = ReadTlsClientHello(data))
+        if (stream.body.kind != HttpBody::Kind::None)
         {
-            conversation.tls = std::move(*hello);
-            conversation.application = "tls";
-            stream.partial.clear();
+            // 正文长度未知时，只能靠新的头部判断它已经结束。
+            if (stream.body.kind == HttpBody::Kind::Open && ReadHttpHead(rest))
+            {
+                stream.body = {};
+            }
+            rest = TakeBody(conversation, stream.body, rest);
+            if (stream.body.kind != HttpBody::Kind::None || rest.empty())
+            {
+                return;
+            }
+        }
+        // TLS：只看第一条 ClientHello，由发起连接的一方发出；之后都是密文。
+        if (conversation.tls)
+        {
             return;
         }
-        wait();
-        return;
-    }
-    // 4) HTTP：请求新增一项，响应配给最早一个还没有响应的请求。
-    auto head = ReadHttpHead(data); // 头部。
-    if (!head || (head->headBytes == 0 && wait()))
-    {
+        if (LooksLikeTlsClientHello(rest))
+        {
+            if (auto hello = ReadTlsClientHello(rest))
+            {
+                conversation.tls = std::move(*hello);
+                conversation.application = "tls";
+                return;
+            }
+            wait();
+            return;
+        }
+        // HTTP：头部不完整时等下一段；长到超过上限时，保留已经读到的字段。
+        auto head = ReadHttpHead(rest);
+        if (!head ? MayStartMessage(rest) : head->headBytes == 0 && rest.size() <= kMaxPartial)
+        {
+            wait();
+            return;
+        }
         if (!head)
         {
-            stream.partial.clear();
+            return;
         }
-        return;
+        const auto used = head->headBytes; // 头部字节数。
+        AcceptHead(conversation, stream, std::move(*head), input);
+        if (used == 0)
+        {
+            return;
+        }
+        rest = rest.subspan(used);
     }
-    stream.partial.clear();
+}
+
+void ConversationBuilder::AcceptHead(Conversation& conversation, Stream& stream, HttpHead head, const PacketInput& input)
+{
     conversation.application = "http";
-    if (head->response)
+    stream.body = {};
+    std::optional<std::size_t> exchange; // 这条头部属于第几个请求。
+    bool bodiless = false;               // 按协议规定没有正文。
+    if (head.response)
     {
+        // 100 到 199 是临时响应，正式响应还在后面；101 是例外，它结束 HTTP 并切换协议。
+        if (head.status < 200 && head.status != 101)
+        {
+            return;
+        }
         const auto waiting = std::find_if(conversation.http.begin(), conversation.http.end(),
-            [](const HttpExchange& exchange) { return !exchange.response; }); // 还没有响应的请求。
+            [](const HttpExchange& item) { return !item.response; }); // 最早一个还没有响应的请求。
         if (waiting != conversation.http.end())
         {
-            waiting->response = std::move(*head);
+            exchange = static_cast<std::size_t>(waiting - conversation.http.begin());
+            bodiless = waiting->request.method == "HEAD" || (waiting->request.method == "CONNECT" && head.status < 300);
         }
-        return;
+        bodiless = bodiless || head.status == 101 || head.status == 204 || head.status == 304;
     }
-    if (conversation.http.size() >= kMaxExchanges)
+    else if (conversation.http.size() >= kMaxExchanges)
     {
         m_out.truncated = true;
+    }
+    else
+    {
+        exchange = conversation.http.size();
+    }
+    // 正文的结束方式：分块优先于长度；响应两者都没有时一直到连接关闭，请求则没有正文。
+    auto& body = stream.body; // 接下来的正文。
+    if (!bodiless)
+    {
+        body.left = head.chunked ? 0 : head.contentLength.value_or(0);
+        body.kind = head.chunked ? HttpBody::Kind::Chunked : body.left != 0 ? HttpBody::Kind::Length
+            : head.response && !head.contentLength ? HttpBody::Kind::Open : HttpBody::Kind::None;
+        body.exchange = exchange;
+        body.response = head.response;
+    }
+    head.bodyMagic.clear(); // 由正文处理填写，那里才知道分块边界，也能跨报文。
+    if (!exchange)
+    {
         return;
     }
-    conversation.http.push_back({input.time, input.source, std::move(*head), std::nullopt});
+    if (head.response)
+    {
+        conversation.http[*exchange].response = std::move(head);
+    }
+    else
+    {
+        conversation.http.push_back({input.time, input.source, std::move(head), std::nullopt});
+    }
+}
+
+Bytes ConversationBuilder::TakeBody(Conversation& conversation, HttpBody& body, Bytes data)
+{
+    // note：记下正文开头的几个字节，认出文件类型后写回头部。
+    const auto note = [&](Bytes part)
+    {
+        constexpr std::size_t enough = 8; // 判断文件类型最多需要的字节数。
+        if (!body.exchange || *body.exchange >= conversation.http.size())
+        {
+            return;
+        }
+        body.head.insert(body.head.end(), part.begin(), part.begin() + static_cast<std::ptrdiff_t>((std::min)(part.size(), enough - body.head.size())));
+        const auto magic = FileMagic(body.head); // 文件类型，认不出时为空。
+        auto& exchange = conversation.http[*body.exchange]; // 对应的请求。
+        if (!magic.empty())
+        {
+            (body.response ? *exchange.response : exchange.request).bodyMagic = magic;
+        }
+        if (!magic.empty() || body.head.size() >= enough)
+        {
+            body.exchange.reset();
+        }
+    };
+    while (!data.empty() && body.kind != HttpBody::Kind::None)
+    {
+        if (body.kind == HttpBody::Kind::Open)
+        {
+            note(data);
+            return {};
+        }
+        if (body.left != 0)
+        {
+            const auto count = static_cast<std::size_t>((std::min<std::uint64_t>)(body.left, data.size())); // 本段里属于正文的字节数。
+            note(data.first(count));
+            data = data.subspan(count);
+            body.left -= count;
+            if (body.left == 0 && body.kind == HttpBody::Kind::Length)
+            {
+                body = {};
+            }
+            continue;
+        }
+        // 分块传输：逐字节收一行。长度行是十六进制长度加可选的扩展，结尾块之后还可以有几行附加头。
+        const char character = static_cast<char>(data.front()); // 当前字符。
+        data = data.subspan(1);
+        if (character != '\n')
+        {
+            if (body.line.size() < 32)
+            {
+                body.line.push_back(character);
+            }
+            continue;
+        }
+        if (!body.line.empty() && body.line.back() == '\r')
+        {
+            body.line.pop_back();
+        }
+        if (body.lastChunk && body.line.empty())
+        {
+            body = {}; // 结尾块与附加头都读完了。
+            continue;
+        }
+        if (!body.lastChunk && !body.line.empty())
+        {
+            const auto parsed = std::from_chars(body.line.data(), body.line.data() + body.line.size(), body.left, 16); // 分块长度。
+            if (parsed.ec != std::errc{})
+            {
+                body.kind = HttpBody::Kind::Open; // 不是合法的长度行，后面的边界无从得知。
+                body.left = 0;
+                return {};
+            }
+            body.lastChunk = body.left == 0;
+        }
+        body.line.clear(); // 空行是上一块数据后面的换行。
+    }
+    return data;
+}
+
+void ConversationBuilder::SkipBytes(Stream& stream, std::uint64_t count)
+{
+    stream.partial.clear(); // 已等待的头部无法继续。
+    auto& body = stream.body; // 正在经过的正文。
+    if (body.kind == HttpBody::Kind::None || body.kind == HttpBody::Kind::Open)
+    {
+        return;
+    }
+    body.exchange.reset(); // 正文开头可能就在缺失的部分里，不再判断类型。
+    if (body.left > count)
+    {
+        body.left -= count;
+        return;
+    }
+    const bool exact = body.left == count && body.kind == HttpBody::Kind::Length; // 正好缺到正文结尾。
+    body = {};
+    body.kind = exact ? HttpBody::Kind::None : HttpBody::Kind::Open; // 缺口越过了边界，等下一条头部。
 }
 
 void ConversationBuilder::AddDns(const DnsMessage& message, const Conversation& conversation, std::string_view application,
     const PacketInput& input)
 {
-    const auto key = std::make_tuple(std::string(application), message.name, message.type); // 同一域名与类型合并。
-    auto found = m_names.find(key);
+    // 同一进程向同一台服务器解析同一域名的报文合并成一项；组播解析的应答来自别的主机，不比较服务器。
+    const auto server = application == "dns" ? conversation.remote : std::string(); // 服务器地址。
+    const auto keyFor = [&](std::uint32_t pid) { return std::make_tuple(std::string(application), message.name, message.type, server, pid); };
+    auto found = m_names.find(keyFor(conversation.pid));
+    if (found == m_names.end() && conversation.pid != 0)
+    {
+        // 查询时还不知道归属，应答时才知道：沿用原来那一项并补上进程。
+        if (const auto unknown = m_names.find(keyFor(0)); unknown != m_names.end())
+        {
+            m_out.dns[unknown->second].pid = conversation.pid;
+            found = m_names.emplace(keyFor(conversation.pid), unknown->second).first;
+            m_names.erase(unknown);
+        }
+    }
     if (found == m_names.end())
     {
         if (m_out.dns.size() >= kMaxNames)
@@ -279,10 +451,10 @@ void ConversationBuilder::AddDns(const DnsMessage& message, const Conversation& 
         lookup.type = message.type;
         lookup.server = conversation.remote;
         lookup.application = application;
-        lookup.pid = input.pid;
+        lookup.pid = conversation.pid;
         lookup.first = input.time;
         lookup.source = input.source;
-        found = m_names.emplace(key, m_out.dns.size()).first;
+        found = m_names.emplace(keyFor(conversation.pid), m_out.dns.size()).first;
         m_out.dns.push_back(std::move(lookup));
     }
     auto& lookup = m_out.dns[found->second]; // 当前域名。

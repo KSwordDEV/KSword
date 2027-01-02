@@ -83,6 +83,7 @@ namespace Ksword::Evidence::Net
         std::string server;                        // 响应的 Server 头。
         unsigned status = 0;                       // 响应状态码。
         std::optional<std::uint64_t> contentLength; // Content-Length 头。
+        bool chunked = false;                      // 正文按分块传输。
         std::string bodyMagic;                     // 正文开头的文件类型：MZ、PK、PDF、ELF、RAR、7Z、GZIP；不认识或没有抓到时为空。
         std::size_t headBytes = 0;                 // 头部字节数（含空行）；头部没有收完整时为 0。
     };
@@ -90,6 +91,10 @@ namespace Ksword::Evidence::Net
     // ReadHttpHead：正文以 HTTP 请求行或状态行开头时读取头部。
     // 传入 payload：TCP 正文。传出：头部；不是 HTTP 时返回空。头部被截断时已经读到的字段仍然保留。
     std::optional<HttpHead> ReadHttpHead(Bytes payload);
+
+    // MayStartMessage：内容太短，还判断不了是不是 HTTP 或 TLS，但目前为止都对得上。
+    // 传入 stream：从消息开头起的字节。传出：true 表示应当等下一段再判断。
+    bool MayStartMessage(Bytes stream);
 
     // TlsClientHello：TLS 握手的第一条消息。
     struct TlsClientHello

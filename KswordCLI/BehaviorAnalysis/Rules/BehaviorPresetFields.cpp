@@ -119,6 +119,7 @@ constexpr FieldBinding Catalog[] = {
     {"file.volumeSerial", FieldType::U64, Phase::Observation}, // 同步成功写入后原句柄FileIdInfo。
     {"file.fileId", FieldType::Text, Phase::Observation}, // 原128位ID的字节序小写hex。
     {"file.sourcePath", FieldType::Text, Phase::Observation},
+    {"file.moveFlags", FieldType::U64, Phase::Observation}, // MoveFileEx 的标志，4 表示重启后才执行。
     {"file.desiredAccess", FieldType::U64, Phase::Observation},
     {"file.creationDisposition", FieldType::U64, Phase::Observation},
     // WriteFile 的请求及完成计数只来自成功返回的完整数值布局，不证明内容、路径或持久落盘。
@@ -139,15 +140,18 @@ constexpr FieldBinding Catalog[] = {
     {"network.remote", FieldType::Text, Phase::Observation}, // 套接字连接的对端，“地址:端口”。
     {"network.remoteAddress", FieldType::Text, Phase::Observation},
     {"network.remotePort", FieldType::U64, Phase::Observation},
-    {"network.url", FieldType::Text, Phase::Observation}, // URLDownloadToFile 的完整地址。
     {"network.addresses", FieldType::Text, Phase::Observation}, // 域名解析得到的地址，逗号分隔。
     {"network.recordType", FieldType::U64, Phase::Observation}, // DnsQuery 请求的记录类型编号。
+    {"network.socketType", FieldType::U64, Phase::Observation}, // 套接字类型：1 流式（TCP），2 数据报（UDP），0 未知。
+    {"network.url", FieldType::Text, Phase::Observation}, // URLDownloadToFile 或已发送的 HTTP 请求的网址。
+    {"network.urlCut", FieldType::U64, Phase::Observation}, // 1 表示 network.url 只有前一部分。
     // 外壳启动、互斥体、令牌特权与 COM 类。
     {"process.shellFile", FieldType::Text, Phase::Observation},
     {"process.shellVerb", FieldType::Text, Phase::Observation},
     {"process.shellParameters", FieldType::Text, Phase::Observation},
     {"mutex.name", FieldType::Text, Phase::Observation},
-    {"token.enabledPrivileges", FieldType::Text, Phase::Observation}, // 要启用的特权编号，逗号分隔。
+    {"token.enabledPrivileges", FieldType::Text, Phase::Observation}, // 确认已启用的特权编号，逗号分隔；没有全部启用时不采用。
+    {"token.privilegesAssigned", FieldType::U64, Phase::Observation}, // 1 表示请求的特权全部生效。
     {"com.classId", FieldType::Text, Phase::Observation}, // 创建的 COM 类标识，带花括号的大写十六进制。
     // 仅同包已采地址和预算元数据；count是保存帧数，depth只在预算完整时存在。
     {"stack.count", FieldType::U64, Phase::Observation},

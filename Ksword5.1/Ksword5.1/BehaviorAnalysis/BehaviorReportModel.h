@@ -140,6 +140,9 @@ namespace ks::behavior_analysis::report
         QString historyError;                            // 全采样命中历史的诊断码。
         QString replayPresetSet;                         // 回放用的规则集标识。
         QString replaySourceSha256;                      // 回放用的规则文件摘要。
+        QStringList replayDisabledRules;                 // 回放规则文件里停用的规则 ID（规则选择器）。
+        QStringList replayDisabledSources;               // 回放规则文件里停用的来源 ID。
+        qsizetype replayDisabledRuleCount = 0;           // 因停用而没有运行的规则条数（含来源规则包）。
         QString recordedPresetSet;                       // 采集时计划声明的规则集。
         QString recordedSourceSha256;                    // 采集时计划声明的规则文件摘要。
         std::map<Ksword::BehaviorAnalysis::ProjectEvidenceLane, quint64> eligibleRows; // 全采样命中规则的行数。

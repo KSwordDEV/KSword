@@ -162,6 +162,76 @@ void TestConversations(KswordTests::Suite& suite)
     suite.expect(gap.Finish().conversations.at(0).http.empty(), L"中间缺一段时不拼接头部");
 }
 
+// Exchanges：把 out 与 in 两个方向的报文正文依次送入一个会话，返回其中的 HTTP 请求。
+std::vector<HttpExchange> Exchanges(const std::vector<std::pair<bool, Data>>& parts)
+{
+    ConversationBuilder builder; // 归并器。
+    std::uint32_t next[2]{1, 1}; // 两个方向的下一个序号。
+    std::uint64_t time = kStart; // 报文时间。
+    for (const auto& [outbound, body] : parts)
+    {
+        auto& sequence = next[outbound ? 1 : 0]; // 本方向的序号。
+        Feed(builder, Tcp(outbound, 50010, 80, sequence, kTcpAck, body), outbound, ++time);
+        sequence += static_cast<std::uint32_t>(body.size());
+    }
+    return builder.Finish().conversations.at(0).http;
+}
+
+// TestHttpStream：一个连接上的多条消息、临时响应、跨报文的正文与分块传输。
+void TestHttpStream(KswordTests::Suite& suite)
+{
+    const auto get = [](const std::string& path) { return Text("GET " + path + " HTTP/1.1\r\nHost: a.test\r\n\r\n"); }; // 一个请求。
+    const auto interim = Exchanges({{true, get("/a")}, {false, Text("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nMZ12")}}); // 临时响应后面紧跟正式响应。
+    suite.expect(interim.size() == 1 && interim[0].response && interim[0].response->status == 200 && interim[0].response->bodyMagic == "MZ", L"临时响应不占用请求");
+    const auto split = Exchanges({{true, get("/a")}, {false, Text("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")}, {false, Text("M")}, {false, Text("Z12")}}); // 正文拆开。
+    suite.expect(split.size() == 1 && split[0].response && split[0].response->bodyMagic == "MZ", L"正文类型可以跨报文判断");
+    auto both = get("/a"); // 两个请求在同一个报文里。
+    Add(both, get("/b"));
+    const auto piped = Exchanges({{true, both}, {false, Text("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n")}});
+    suite.expect(piped.size() == 2 && piped[1].request.target == "/b" && piped[0].response && piped[1].response && piped[1].response->status == 404,
+        L"同一报文里的两个请求与两个响应");
+    const auto chunked = Exchanges({{true, both}, {false, Text("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nM\r\n")},
+        {false, Text("3;x=1\r\nZ12\r\n0\r\n\r\nHTTP/1.1 204 X\r\n\r\n")}}); // 分块正文后面紧跟下一个响应。
+    suite.expect(chunked.size() == 2 && chunked[0].response && chunked[0].response->bodyMagic == "MZ" && chunked[1].response && chunked[1].response->status == 204,
+        L"分块传输的正文类型与结尾");
+    const auto head = Exchanges({{true, Text("HEAD /a HTTP/1.1\r\n\r\n")}, {true, get("/b")}, {false, Text("HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n")},
+        {false, Text("HTTP/1.1 201 OK\r\nContent-Length: 0\r\n\r\n")}}); // HEAD 的响应没有正文。
+    suite.expect(head.size() == 2 && head[1].response && head[1].response->status == 201, L"HEAD 响应里的长度不是正文");
+    const auto upload = Exchanges({{true, Text("POST /u HTTP/1.1\r\nContent-Length: 20\r\n\r\nGET /")}, {true, Text("x HTTP/1.1\r\n\r\nab")}}); // 正文看起来像请求。
+    suite.expect(upload.size() == 1, L"正文里的内容不当作新请求");
+    const auto tiny = Exchanges({{true, Text("G")}, {true, Text("ET /a HT")}, {true, Text("TP/1.1\r\n\r\n")}, {false, Text("HTTP")}, {false, Text("/1.1 200 OK\r\n\r\n")}}); // 首行拆得很碎。
+    suite.expect(tiny.size() == 1 && tiny[0].request.target == "/a" && tiny[0].response && tiny[0].response->status == 200, L"首行拆成几段也能接上");
+
+    ConversationBuilder tls; // 第一段只有 TLS 记录头。
+    const auto hello = BrowserHello();
+    Feed(tls, Tcp(true, 50011, 443, 1, kTcpAck, Data(hello.begin(), hello.begin() + 5)), true);
+    Feed(tls, Tcp(true, 50011, 443, 6, kTcpAck, Data(hello.begin() + 5, hello.end())), true);
+    const auto secure = tls.Finish(); // 结果。
+    suite.expect(secure.conversations.at(0).tls && secure.conversations[0].tls->serverName == "login.example.com", L"只有记录头的第一段要保留");
+
+    ConversationBuilder lost; // 正文中间丢了一段，后面还有下一条响应。
+    Feed(lost, Tcp(true, 50012, 80, 1, kTcpAck, both), true);
+    const auto first = Text("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"); // 第一条响应的头部，正文 100 字节全部丢失。
+    Feed(lost, Tcp(false, 50012, 80, 1, kTcpAck, first), false, kStart + 1);
+    Feed(lost, Tcp(false, 50012, 80, static_cast<std::uint32_t>(1 + first.size() + 100), kTcpAck, Text("HTTP/1.1 500 X\r\n\r\n")), false, kStart + 2);
+    const auto gap = lost.Finish().conversations.at(0).http; // 结果。
+    suite.expect(gap.size() == 2 && gap[1].response && gap[1].response->status == 500, L"正文缺失时按长度找到下一条响应");
+}
+
+// TestDnsOwners：不同进程、不同服务器的解析分开列。
+void TestDnsOwners(KswordTests::Suite& suite)
+{
+    ConversationBuilder builder; // 归并器。
+    builder.Add({kStart, true, 11, 0, false, Udp(true, 50020, 53, Dns("a.test", 1, false))});
+    builder.Add({kStart + 1, true, 22, 0, false, Udp(true, 50021, 53, Dns("a.test", 1, false))});
+    builder.Add({kStart + 2, false, 22, 0, false, Udp(false, 50021, 53, Dns("a.test", 1, true, 3))});
+    builder.Add({kStart + 3, true, 0, 0, false, Udp(true, 50022, 53, Dns("b.test", 1, false))}); // 查询时不知道归属。
+    builder.Add({kStart + 4, false, 33, 0, false, Udp(false, 50022, 53, Dns("b.test", 1, true, 3))});
+    const auto out = builder.Finish().dns; // 结果。
+    suite.expect(out.size() == 3 && out[0].pid == 11 && !out[0].answered && out[1].pid == 22 && out[1].answered, L"两个进程解析同一域名分开列");
+    suite.expect(out.size() == 3 && out[2].pid == 33 && out[2].queries == 1 && out[2].answered, L"应答时才知道归属的查询合并成一项");
+}
+
 // Hits：对一组会话换算出的事件求值，返回命中的规则 ID。
 std::set<std::string> Hits(const std::vector<rules::SandboxBehaviorRulePtr>& official, const NetworkConversations& network)
 {
@@ -233,6 +303,8 @@ int RunNetworkConversationsTests()
     TestHttp(suite);
     TestTls(suite);
     TestConversations(suite);
+    TestHttpStream(suite);
+    TestDnsOwners(suite);
     TestRules(suite);
     suite.report();
     return suite.failures();

@@ -461,7 +461,9 @@ v3正则可写 `Regex.IsMatch(api.name, "Write(File|ProcessMemory)")`，已采�
 
 模式限256字节ASCII，支持字面量、`.`、`^/$`、普通分组、`|`、字符类及范围、`*+?`、转义元字符和 `\d/\w/\s`。不支持的Unicode模式、回溯引用、lookaround或计数重复在准备时返回 `expression-invalid-regex`，不静默改变模式。匹配采用区分大小写的搜索语义；非ASCII输入保持Unknown。程序准备一次并共享，匹配无堆分配，消耗原谓词工作预算；耗尽仍为原 `budget` 故障。同快照任意已知帧命中即可为真；没有命中但缺符号、展开失败或截断时保持Unknown，只有完整且各帧名称均已知时才能判假。
 
-`analyze api-rule-catalog --rules PATH --json` 可在应用前只读验证编辑或导入的同格式JSON，返回指定文件的实际目录和原字节摘要。它与Qt／Win32管理器共用解析器；文件大小、规则条数及求值输入行数不设固定准入门槛，容量按实际原字节及平台可表示范围推导，实际分配失败、溢出与谓词工作预算分别报告；无效文件返回退出码4及`configError`，不回退到正式配置，也不改写任何配置或活动采样。省略`--rules`继续读取EXE同目录的正式profile。
+`analyze api-rule-catalog --rules PATH --json` 可在应用前只读验证编辑或导入的同格式JSON，返回指定文件的实际目录和原字节摘要。它与Qt／Win32管理器共用解析器；文件大小、规则条数及求值输入行数不设固定准入门槛，容量按实际原字节及平台可表示范围推导，实际分配失败、溢出与谓词工作预算分别报告；无效文件返回退出码4及`configError`，不回退到正式配置，也不改写任何配置或活动采样。省略`--rules`继续读取EXE同目录的正式profile。成功回执另有 `warnings` 数组，列出不影响运行的提示，例如 `rules-profile-ambiguous-family/<分组>/<分类>`：同一分类被多条分类规则同时匹配时，求值按文件里先出现的一条处理，不拒绝整份规则。
+
+规则选择：规则文件根对象可写 `"disabledRules": [规则ID, ...]` 与 `"disabledSources": [来源ID, ...]`（来源ID如 `sigma`、`ksword-sandbox`）。停用的规则仍出现在目录里，条目带 `enabled: false`，求值时跳过；来源规则包里的 Sigma/YARA 规则同样按规则ID或来源ID停用。回执的 `disabledRules`、`disabledSources` 列出实际生效的停用项，`disabledRuleCount` 是不运行的规则条数（含来源规则包）。分类规则决定每条调用归到哪一类，不能停用，写进列表时忽略并提示 `rules-profile-disable-classification/<ID>`；找不到对应规则的ID提示 `rules-profile-disabled-rule-unknown/<ID>` 或 `rules-profile-disabled-source-unknown/<ID>`，列表类型写错提示 `rules-profile-invalid-disabled-list/<键名>`。这些都只记提示，不拒绝整份规则。
 
 API 栈变量的 `count` 表示实际保存的帧地址数；`depth` 仅在预算已知、采集成功且未截断时为已知值。旧 KST1 栈缺少完整性元数据，不能把前8帧当作完整深度。栈模块名、函数名、集合遍历及正则函数当前尚未提供。增加条件不会让目录查询采集或解析符号；目录中的不可用条目仍须补足真实输入后才能使用。
 

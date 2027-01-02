@@ -208,16 +208,23 @@ namespace
         result.valid = true;
         result.presetSet = Wide(database.presetSet);
         result.expressionProfile = Wide(database.expressionProfile);
+        result.warnings.clear();
+        for (const auto& warning : database.warnings)
+        {
+            result.warnings.append(Wide(warning));
+        }
         AppendDefinitions(result, positions, database.profiles[0], QStringLiteral("/profiles/grouped"), QStringLiteral("grouped"));
         AppendDefinitions(result, positions, database.profiles[1], QStringLiteral("/profiles/by-category"), QStringLiteral("by-category"));
         AppendDefinitions(result, positions, database.behaviorRules, QStringLiteral("/behaviorRules"), QStringLiteral("behaviorRules"));
         AppendDefinitions(result, positions, database.sandboxRules, QStringLiteral("/sandboxRules"), QStringLiteral("sandboxRules"));
-        if (!database.sandboxOriginalRules)
+        // 列出全部原规则（含规则选择器停用的），停用状态由管理页按草稿里的停用列表标出。
+        const auto& originals = database.sandboxOriginalCatalog ? database.sandboxOriginalCatalog : database.sandboxOriginalRules; // 完整原规则列表。
+        if (!originals)
         {
             return;
         }
         int index = 0; // 原规则在规则文件中的顺序。
-        for (const auto& prepared : *database.sandboxOriginalRules)
+        for (const auto& prepared : *originals)
         {
             const auto& identity = prepared->identity(); // 原规则身份。
             const auto text = rules::SandboxOriginalDisplayText(database, identity); // 与命中结果共用的显示文字。
@@ -451,31 +458,33 @@ QString DisplaySummary(const RuleRow& row)
     return summary == DisplayName(row) ? QString() : summary;
 }
 
-// 来源列：KSword 自带规则和第三方来源分别显示，第三方附作者。
-QString DisplaySource(const RuleRow& row)
+// 来源名称：KSword 自带、沙箱规则库与已知第三方来源用固定名称，其余显示来源 ID。
+QString DisplaySourceName(const QString& sourceId)
 {
-    QString name; // 来源名称。
-    if (row.sourceId.isEmpty())
+    if (sourceId.isEmpty())
     {
         return sourceText(QStringLiteral("KSword 自带"));
     }
-    if (row.sourceId == QStringLiteral("ksword-sandbox"))
+    if (sourceId == QStringLiteral("ksword-sandbox"))
     {
-        name = sourceText(QStringLiteral("KSword 沙箱规则库"));
+        return sourceText(QStringLiteral("KSword 沙箱规则库"));
     }
-    else if (row.sourceId == QStringLiteral("sigma"))
+    if (sourceId == QStringLiteral("sigma"))
     {
-        name = QStringLiteral("Sigma");
+        return QStringLiteral("Sigma");
     }
-    else if (row.sourceId == QStringLiteral("yara-forge"))
+    if (sourceId == QStringLiteral("yara-forge"))
     {
-        name = QStringLiteral("YARA Forge");
+        return QStringLiteral("YARA Forge");
     }
-    else
-    {
-        name = row.sourceId;
-    }
-    return row.author.isEmpty() ? name : name + QStringLiteral(" · ") + row.author;
+    return sourceId;
+}
+
+// 来源列：KSword 自带规则和第三方来源分别显示，第三方附作者。
+QString DisplaySource(const RuleRow& row)
+{
+    const auto name = DisplaySourceName(row.sourceId); // 来源名称。
+    return row.sourceId.isEmpty() || row.author.isEmpty() ? name : name + QStringLiteral(" · ") + row.author;
 }
 
 // 来源全文：名称、版本、作者、许可，缺失项不显示。
@@ -498,16 +507,54 @@ QString DisplaySourceLong(const RuleRow& row)
     return parts.join(QStringLiteral(" · "));
 }
 
+// 分类规则的两个分组码。
+bool IsClassificationGroup(const QString& group)
+{
+    return group == QStringLiteral("grouped") || group == QStringLiteral("by-category");
+}
+
+// 原规则在统一 ID 空间里带前缀，停用列表里两种写法都认；停用时写原 ID（与目录显示一致）。
+QStringList SelectionIds(const RuleRow& row)
+{
+    QStringList ids{row.id}; // 停用时写入的 ID 在最前。
+    if (row.group == QStringLiteral("sandboxOriginalRules"))
+    {
+        ids << QStringLiteral("ksword.sandbox.original.") + row.id;
+    }
+    return ids;
+}
+
+// 来源停用优先：整源停用时单条勾选没有意义。
+RuleSelectionState SelectionState(const RuleRow& row, const QSet<QString>& disabledRules, const QSet<QString>& disabledSources)
+{
+    if (IsClassificationGroup(row.group))
+    {
+        return RuleSelectionState::Classification;
+    }
+    if (!row.sourceId.isEmpty() && disabledSources.contains(row.sourceId))
+    {
+        return RuleSelectionState::DisabledBySource;
+    }
+    for (const auto& id : SelectionIds(row))
+    {
+        if (disabledRules.contains(id))
+        {
+            return RuleSelectionState::DisabledByRule;
+        }
+    }
+    return RuleSelectionState::Enabled;
+}
+
 // 平面目录：父项有效时没有子行。
 int CatalogModel::rowCount(const QModelIndex& parent) const
 {
     return parent.isValid() ? 0 : static_cast<int>(visible.size());
 }
 
-// 固定四列：名称、分类、来源、可否编辑。
+// 固定五列：启用、名称、分类、来源、可否编辑。
 int CatalogModel::columnCount(const QModelIndex& parent) const
 {
-    return parent.isValid() ? 0 : 4;
+    return parent.isValid() ? 0 : 5;
 }
 
 // 单元格文字现场计算，语言切换后刷新表格即可。
@@ -522,7 +569,22 @@ QVariant CatalogModel::data(const QModelIndex& index, int role) const
     {
         return visible[index.row()];
     }
-    if (role == Qt::ToolTipRole && index.column() == 0)
+    if (index.column() == 0)
+    {
+        // 启用列只有勾选框：勾选表示会运行，悬停说明为什么不能切换。
+        const auto state = SelectionState(row, disabledRules, disabledSources); // 当前运行状态。
+        if (role == Qt::CheckStateRole)
+        {
+            return state == RuleSelectionState::Classification || state == RuleSelectionState::Enabled ? Qt::Checked : Qt::Unchecked;
+        }
+        if (role == Qt::ToolTipRole)
+        {
+            const auto tip = stateTips.value(static_cast<int>(state)); // 当前语言的状态释义。
+            return state == RuleSelectionState::DisabledBySource ? tip.arg(DisplaySourceName(row.sourceId)) : tip;
+        }
+        return {};
+    }
+    if (role == Qt::ToolTipRole && index.column() == 1)
     {
         // 名称列悬停显示说明，帮助区分名称相近的规则。
         const auto summary = DisplaySummary(row); // 当前语言说明。
@@ -541,14 +603,58 @@ QVariant CatalogModel::headerData(int section, Qt::Orientation orientation, int 
     return orientation == Qt::Horizontal && role == Qt::DisplayRole ? headings.value(section) : QVariant();
 }
 
-// 各列显示文字；排序使用同一份文字，保证所见即所排。
+// 启用列：能切换的规则才带勾选标志；选中与可用保持默认，整行仍可选。
+Qt::ItemFlags CatalogModel::flags(const QModelIndex& index) const
+{
+    auto result = QAbstractTableModel::flags(index); // 默认可选、可用。
+    if (!index.isValid() || index.column() != 0 || index.row() >= visible.size())
+    {
+        return result;
+    }
+    const auto state = SelectionState(entries[visible[index.row()]], disabledRules, disabledSources); // 当前运行状态。
+    if (state == RuleSelectionState::Enabled || state == RuleSelectionState::DisabledByRule)
+    {
+        result |= Qt::ItemIsUserCheckable;
+    }
+    return result;
+}
+
+// 勾选变化只通知页面；页面改写草稿后调用 setSelection 刷新，模型不自行保存状态。
+bool CatalogModel::setData(const QModelIndex& index, const QVariant& value, int role)
+{
+    if (role != Qt::CheckStateRole || !index.isValid() || index.column() != 0 || index.row() >= visible.size() || !toggled)
+    {
+        return false;
+    }
+    toggled(visible[index.row()], value.toInt() == Qt::Checked);
+    return true;
+}
+
+// 换停用列表：只有启用列的勾选和释义会变，发一次整列变化。
+void CatalogModel::setSelection(const QSet<QString>& rules, const QSet<QString>& sources)
+{
+    disabledRules = rules;
+    disabledSources = sources;
+    if (!visible.isEmpty())
+    {
+        emit dataChanged(index(0, 0), index(static_cast<int>(visible.size()) - 1, 0), {Qt::CheckStateRole, Qt::ToolTipRole});
+    }
+}
+
+// 各列显示文字；排序使用同一份文字，保证所见即所排。启用列按“停用在前”的状态码排序。
 QString CatalogModel::cellText(const RuleRow& row, int column) const
 {
     switch (column)
     {
-    case 0: return DisplayName(row);
-    case 1: return BehaviorRuleGroupText(row.group);
-    case 2: return DisplaySource(row);
+    case 0:
+    {
+        const auto state = SelectionState(row, disabledRules, disabledSources); // 运行状态。
+        const bool running = state == RuleSelectionState::Classification || state == RuleSelectionState::Enabled; // 是否运行。
+        return running ? QStringLiteral("1") : QStringLiteral("0");
+    }
+    case 1: return DisplayName(row);
+    case 2: return BehaviorRuleGroupText(row.group);
+    case 3: return DisplaySource(row);
     default: return row.editable ? sourceText(QStringLiteral("可编辑")) : sourceText(QStringLiteral("只读"));
     }
 }

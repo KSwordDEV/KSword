@@ -592,6 +592,7 @@ int wmain() {
     failures += RunApiBehaviorDecodeTests();
     failures += RunNetworkConversationsTests();
     failures += RunNetworkArchiveTests();
+    failures += RunRuleSelectionTextTests();
     failures += RunMemoryTamperCrossViewTests();
     failures += RunDmaProcessOpPlanTests();
     failures += RunArkRiskScoreTests();
