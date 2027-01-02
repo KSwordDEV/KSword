@@ -342,6 +342,10 @@ namespace ks::behavior_analysis::report::html
     QStringList ProcessDetailParts(const Writer& writer, const ReportProcessDetails& details);
     // ParentText：启动者的名称、PID 与路径（已转义）；没有记录时为空串。
     QString ParentText(const Writer& writer, const ReportData& data, const ReportProcessDetails& details);
+    // AppendPacketTables：网络一节里由报文解码得到的部分（抓包文件、HTTP、TLS、会话）；没有报文时不写任何内容。
+    void AppendPacketTables(Writer& writer, const ReportData& data);
+    // PacketLeaves：某个进程发往某个对端的 HTTP 请求与 TLS 握手，每条已转义，供行为树挂在对端下面。port 为 0 时不限端口。
+    QStringList PacketLeaves(const Writer& writer, const ReportData& data, quint32 pid, const QString& address, quint32 port);
     // ActionCell：事件的“动作”单元格内容（操作类 + API 或事件名，已转义）。
     QString ActionCell(const Writer& writer, const ReportEventRef& event);
     // ObjectCell：事件的“对象”单元格内容（路径、端点或目标进程，已转义）。

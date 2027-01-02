@@ -162,9 +162,10 @@ namespace
             const auto address = endpoint->port != 0
                 ? endpoint->address + QLatin1Char(':') + QString::number(endpoint->port) : endpoint->address; // 对端。
             QString line = writer.label(QStringLiteral("连接")) + QLatin1Char(' ') + writer.value(address, 200) + QLatin1Char(' ')
-                + writer.scopeChip(endpoint->scope);
-            // 同一对端下挂发往它的请求。
-            QStringList children; // 请求叶子。
+                + writer.scopeChip(endpoint->scope)
+                + (endpoint->domain.isEmpty() ? QString() : QStringLiteral(" ") + writer.value(endpoint->domain, 300));
+            // 同一对端下挂实际抓到的通信内容，再挂发往它的请求调用。
+            QStringList children = PacketLeaves(writer, data, pid, endpoint->address, endpoint->port); // 请求叶子。
             for (const auto* request : requests)
             {
                 if (request->host.compare(endpoint->address, Qt::CaseInsensitive) == 0 && (request->port == 0 || request->port == endpoint->port))
@@ -209,6 +210,7 @@ namespace
         for (const auto* query : dns)
         {
             Leaf(writer, writer.label(QStringLiteral("域名解析")) + QLatin1Char(' ') + writer.value(query->name, 200)
+                + (query->answers.isEmpty() ? QString() : QStringLiteral(" → ") + writer.value(query->answers.join(QStringLiteral(", ")), 400))
                 + (query->validName ? QString() : QStringLiteral(" <span class=\"small\">") + writer.label(QStringLiteral("（不是有效的主机名）")) + QStringLiteral("</span>")));
         }
         CloseCategory(writer);

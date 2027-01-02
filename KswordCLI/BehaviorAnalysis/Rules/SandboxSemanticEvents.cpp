@@ -479,6 +479,16 @@ Events FromNameQuery(const Record& record, const std::string_view domain)
     }
     Put(result, "queryLength", std::to_string(domain.size()));
     PutAll(result, {"maxLabelLength", "longestLabelLength"}, std::to_string(longest));
+    if (const auto addresses = record.NonEmpty("network.addresses"))
+    {
+        PutAll(result, {"answers", "answerSummary"}, *addresses); // 解析得到的地址。
+    }
+    if (const auto type = record.Integer("network.recordType")) // 显式指定了记录类型的查询。
+    {
+        constexpr std::pair<std::uint64_t, std::string_view> names[] = {{1, "A"}, {5, "CNAME"}, {10, "NULL"}, {15, "MX"}, {16, "TXT"}, {28, "AAAA"}}; // 常见类型。
+        const auto known = std::find_if(std::begin(names), std::end(names), [&type](const auto& item) { return item.first == *type; });
+        PutAll(result, {"recordType", "queryType", "qtype"}, known == std::end(names) ? std::to_string(*type) : std::string(known->second));
+    }
     Events events;
     events.push_back(std::move(result));
     return events;

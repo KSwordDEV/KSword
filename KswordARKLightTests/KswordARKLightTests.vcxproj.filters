@@ -119,6 +119,24 @@
     <ClCompile Include="..\shared\evidence\BehaviorScore.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\PacketDecode.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\NetworkConversations.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\SampleCatalog.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CaptureTargetScope.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentReader.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentWriter.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxNetworkEvents.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRuleValues.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorMatch.cpp"><Filter>Production\Evidence</Filter></ClCompile>
@@ -129,6 +147,8 @@
     <ClCompile Include="CapturedProcessDetailsTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="ApiBehaviorDecodeTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="SandboxSemanticEventsTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="NetworkConversationsTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="NetworkArchiveTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\CrossViewDiff.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\EvidenceEnvelope.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\EvidenceJson.cpp"><Filter>Production\Evidence</Filter></ClCompile>
@@ -150,6 +170,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="TestSupport.h"><Filter>Tests</Filter></ClInclude>
+    <ClInclude Include="OfficialRules.h"><Filter>Tests</Filter></ClInclude>
+    <ClInclude Include="NetworkPacketBuilders.h"><Filter>Tests</Filter></ClInclude>
     <ClInclude Include="..\KswordARKLight\Features\Kernel\CallbackEnumeration.h"><Filter>Production</Filter></ClInclude>
     <ClInclude Include="..\KswordARKLight\Features\Kernel\KernelPageLayout.h"><Filter>Production</Filter></ClInclude>
     <ClInclude Include="..\shared\driver\KswordArkHvmEptSwitch.h"><Filter>Production\Evidence</Filter></ClInclude>

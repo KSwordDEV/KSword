@@ -140,6 +140,8 @@ constexpr FieldBinding Catalog[] = {
     {"network.remoteAddress", FieldType::Text, Phase::Observation},
     {"network.remotePort", FieldType::U64, Phase::Observation},
     {"network.url", FieldType::Text, Phase::Observation}, // URLDownloadToFile 的完整地址。
+    {"network.addresses", FieldType::Text, Phase::Observation}, // 域名解析得到的地址，逗号分隔。
+    {"network.recordType", FieldType::U64, Phase::Observation}, // DnsQuery 请求的记录类型编号。
     // 外壳启动、互斥体、令牌特权与 COM 类。
     {"process.shellFile", FieldType::Text, Phase::Observation},
     {"process.shellVerb", FieldType::Text, Phase::Observation},

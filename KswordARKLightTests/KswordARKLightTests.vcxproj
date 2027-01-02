@@ -90,6 +90,8 @@
     <ClCompile Include="CapturedProcessDetailsTests.cpp" />
     <ClCompile Include="ApiBehaviorDecodeTests.cpp" />
     <ClCompile Include="SandboxSemanticEventsTests.cpp" />
+    <ClCompile Include="NetworkConversationsTests.cpp" />
+    <ClCompile Include="NetworkArchiveTests.cpp" />
     <ClCompile Include="..\shared\evidence\BehaviorMemoryChain.cpp" />
     <ClCompile Include="..\shared\evidence\AttackCatalog.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp" />
@@ -97,6 +99,24 @@
     <ClCompile Include="..\shared\evidence\BehaviorScore.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp" />
+    <ClCompile Include="..\shared\evidence\PacketDecode.cpp" />
+    <ClCompile Include="..\shared\evidence\NetworkConversations.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\SampleCatalog.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CaptureTargetScope.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentReader.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentWriter.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxNetworkEvents.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRuleValues.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorMatch.cpp" />
@@ -197,6 +217,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="TestSupport.h" />
+    <ClInclude Include="OfficialRules.h" />
+    <ClInclude Include="NetworkPacketBuilders.h" />
     <ClInclude Include="..\KswordARKLight\Features\Kernel\CallbackEnumeration.h" />
     <ClInclude Include="..\KswordARKLight\Features\Kernel\KernelPageLayout.h" />
     <ClInclude Include="..\shared\driver\KswordArkHvmEptSwitch.h" />

@@ -209,6 +209,10 @@ QString ReportNetworkCollector::observe(const ReportRowFacts& facts, quint64 wal
         {
             found->second.pids.insert(pid);
         }
+        for (const auto& address : fact.addresses)
+        {
+            AppendUnique(found->second.answers, address);
+        }
         TouchTime(wallUtc, found->second.firstUtc);
         return {};
     }
@@ -224,13 +228,25 @@ QString ReportNetworkCollector::observe(const ReportRowFacts& facts, quint64 wal
 // 输出：补对端范围键，三份清单各自按首次时间排序。
 void ReportNetworkCollector::finish(ReportNetwork& out)
 {
+    std::map<QString, QString> domains; // 地址 → 第一个解析到它的域名。
+    for (const auto& [key, query] : m_dns)
+    {
+        Q_UNUSED(key);
+        for (const auto& address : query.answers)
+        {
+            domains.try_emplace(address.toLower(), query.name);
+        }
+    }
     out.requests = std::move(m_requests);
     std::stable_sort(out.requests.begin(), out.requests.end(), ByFirstTime<ReportNetworkRequest>);
     out.endpoints.clear();
     for (auto& [key, endpoint] : m_endpoints)
     {
-        Q_UNUSED(key);
         endpoint.scope = ScopeOf(endpoint.address);
+        if (const auto domain = domains.find(key.first); domain != domains.end())
+        {
+            endpoint.domain = domain->second;
+        }
         out.endpoints.push_back(std::move(endpoint));
     }
     std::stable_sort(out.endpoints.begin(), out.endpoints.end(), ByFirstTime<ReportNetworkEndpoint>);

@@ -927,6 +927,16 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxNetworkEvents.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxNetworkEvents.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\shared\evidence\PacketDecode.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\shared\evidence\PacketDecode.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\shared\evidence\NetworkConversations.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\shared\evidence\NetworkConversations.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="BehaviorAnalysis\NativeStopMemoryArchive.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\NativeStopMemoryCandidates.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\PrivateExecutionCandidatesPane.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -1146,6 +1156,9 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportSignatures.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSignatures.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlPackets.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportPackets.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportPackets.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
       <Filter>Source Files</Filter>

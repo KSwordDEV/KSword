@@ -142,6 +142,15 @@ void TestSystem(KswordTests::Suite& suite)
     suite.expect(Succeeded(shellFailed) == false && Field(shellFailed, "process.shellFile") == "a.exe", L"ShellExecute 返回值不大于 32 是失败");
     const auto removed = Packet(L"KernelBase", L"DeleteFileW", EventCategory::File, L"path=C:\\t\\a=b.txt flags=0x0 arg1=0x7FF", 1); // 删除文件。
     suite.expect(Field(removed, "file.path") == "C:\\t\\a=b.txt", L"删除的文件");
+    const auto lookup = [](const wchar_t* tail) // GetAddrInfoW，后面是生成包装器的四个入口参数。
+    {
+        return Packet(L"Ws2_32", L"GetAddrInfoW", EventCategory::Network, std::wstring(L"node=a.test service=443 result=0x10") + tail + L" arg1=0x1 arg2=0x0 arg3=0x2 arg4=0x3", 0);
+    };
+    suite.expect(Field(lookup(L" addresses=198.51.100.7,2001:db8::1 end=1"), "network.addresses") == "198.51.100.7,2001:db8::1" &&
+        Field(lookup(L" addresses=198.51.100.7 end=1"), "network.domainLower") == "a.test", L"解析得到的地址与域名");
+    suite.expect(Field(lookup(L""), "network.domainLower") == "a.test" && !Field(lookup(L""), "network.addresses"), L"没有地址的旧记录照常读取域名");
+    const auto dns = Packet(L"Dnsapi", L"DnsQuery_W", EventCategory::Network, L"name=b.test type=16 options=0x0", 0); // 文本记录查询。
+    suite.expect(Field(dns, "network.domainLower") == "b.test" && Field(dns, "network.recordType") == "16", L"DnsQuery 的域名与记录类型");
     const auto renamed = Packet(L"KernelBase", L"MoveFileExW", EventCategory::File, L"src=C:\\a.tmp dst=C:\\a.exe flags=0x1", 1); // 改名。
     suite.expect(Field(renamed, "file.sourcePath") == "C:\\a.tmp" && Field(renamed, "file.path") == "C:\\a.exe", L"改名前后的路径");
 }

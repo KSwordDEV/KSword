@@ -268,6 +268,8 @@ inline const ApiMonitorClue* ClassifyApiMonitorCall(const ks::winapi_monitor::Ap
         {L"MoveFileExW", "file-rename", C::File, false},
         {L"MoveFileExA", "file-rename", C::File, false},
         {L"MoveFileWithProgressW", "file-rename", C::File, false},
+        {L"DnsQuery_W", "network-name-query", C::Network, false, L"dnsapi"},
+        {L"DnsQuery_A", "network-name-query", C::Network, false, L"dnsapi"},
         // 注册表新建键、删除键与删除值。
         {L"RegCreateKeyExW", "registry-create", C::Registry, false, L"advapi32"},
         {L"RegCreateKeyExA", "registry-create", C::Registry, false, L"advapi32"},

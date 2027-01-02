@@ -491,6 +491,8 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
         arguments = 2;
     } else if (api == L"GetModuleHandleW" || api == L"GetModuleHandleA" || api == L"DeleteService") {
         arguments = 1;
+    } else if (api.starts_with(L"DnsQuery_")) {
+        arguments = 0; // 专用处理器，没有入口参数尾。
     } else if (family == "system-query" || family == "network-name-query" || api == L"WinHttpConnect") {
         arguments = 4;
     } else if (api == L"CreateServiceW" || api == L"CreateServiceA" ||
@@ -764,9 +766,15 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
     } else if (api == L"InternetConnectW" || api == L"InternetConnectA") {
         decoded = Layout(result, detail, ansi, {{L"root=", E::Hex}, {L" host=", E::Text, "network.host"},
             {L" port=", E::Decimal, "network.port"}, {L" service=", E::Decimal}, {L" handle=", E::Hex}});
+    } else if (api.starts_with(L"DnsQuery_")) {
+        // 解析成功且放得下时摘要带地址；两种写法都完整，按有没有地址分别读取。
+        decoded = Layout(result, detail, ansi, {{L"name=", E::Text, "network.host"}, {L" type=", E::Decimal, "network.recordType"},
+                {L" options=", E::Hex}, {L" addresses=", E::Text, "network.addresses"}, {L" end=", E::Decimal}}) ||
+            Layout(result, detail, ansi, {{L"name=", E::Text, "network.host"}, {L" type=", E::Decimal, "network.recordType"}, {L" options=", E::Hex}});
     } else if (family == "network-name-query") {
-        decoded = Layout(result, detail, ansi, {{L"node=", E::Text, "network.host"},
-            {L" service=", E::Text}, {L" result=", E::Hex}});
+        decoded = Layout(result, detail, ansi, {{L"node=", E::Text, "network.host"}, {L" service=", E::Text}, {L" result=", E::Hex},
+                {L" addresses=", E::Text, "network.addresses"}, {L" end=", E::Decimal}}) ||
+            Layout(result, detail, ansi, {{L"node=", E::Text, "network.host"}, {L" service=", E::Text}, {L" result=", E::Hex}});
     } else if (api == L"WinHttpOpenRequest" || api == L"HttpOpenRequestW" || api == L"HttpOpenRequestA") {
         // 只发布完整方法及对象；响应状态、正文和上下游连接均没有当前包证据。
         decoded = Layout(result, detail, ansi, {{L"connect=", E::Hex}, {L" verb=", E::Text, "network.method"},

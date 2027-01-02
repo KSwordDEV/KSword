@@ -4,6 +4,7 @@
 #include "BehaviorReportFileWrite.h"
 #include "BehaviorReportHtml.h"
 #include "BehaviorReportJson.h"
+#include "BehaviorReportPackets.h"
 #include "OfflineSegmentReader.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
@@ -20,6 +21,7 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QUrl>
@@ -54,6 +56,7 @@ namespace
         ks::i18n::SourceTextSnapshot texts;    // UI 线程冻结的词条快照。
         QString htmlPath;                      // HTML 目标路径。
         QString jsonPath;                      // JSON 目标路径。
+        QString capturePath;                   // 抓包文件目标路径，采样有网络报文时才会写。
         QString productVersion;                // KSword 版本（UI 线程读取）。
     };
 
@@ -75,6 +78,8 @@ namespace
         quint32 osError = 0;                              // 读取失败的 Win32 错误码。
         ReportVerdict verdict = ReportVerdict::RulesNotRun; // 总体判定。
         bool incomplete = false;                          // 数据不完整。
+        QString capturePath;                              // 已保存的抓包文件，没有时为空。
+        bool captureFailed = false;                       // 采样有网络报文，但抓包文件没能保存。
     };
 
     // StageSource：阶段的中文源文（后台只传源文，UI 线程翻译）。
@@ -248,7 +253,22 @@ namespace
             result.osError = data.coverage.osError;
             return result;
         }
-        // 2) 生成 JSON 与 HTML。
+        // 2) 抓包文件先写进临时文件，报告里要写它的文件名；报告保存成功后才改成正式名字。
+        QSaveFile capture(job.capturePath); // 没有提交时析构会删除临时文件。
+        bool captureReady = false;          // 抓包内容是否已写好。
+        if (data.packets.network)
+        {
+            const auto saved = capture.open(QIODevice::WriteOnly) ? SaveReportCapture(job.request, capture, canceled)
+                : ReportCaptureResult{0, true, false}; // 写入结果。
+            if (saved.canceled)
+            {
+                return result;
+            }
+            captureReady = !saved.failed && saved.packets != 0;
+            result.captureFailed = saved.failed;
+            data.packets.captureFile = captureReady ? QFileInfo(job.capturePath).fileName() : QString();
+        }
+        // 3) 生成 JSON 与 HTML。
         data.identity.productVersion = job.productVersion;
         progress(ReportStage::Render, 0);
         const auto json = BuildBehaviorReportJson(data); // JSON 文档。
@@ -257,13 +277,20 @@ namespace
         {
             return result;
         }
-        // 3) 写两份文件。
+        // 4) 写两份文件。
         progress(ReportStage::Write, 0);
         result.write = WriteBehaviorReportFiles(job.htmlPath, job.jsonPath, html, json, canceled);
         result.verdict = data.verdict;
         result.incomplete = data.incomplete;
         result.outcome = result.write.saved ? ExportOutcome::Saved
             : result.write.canceled ? ExportOutcome::Canceled : ExportOutcome::WriteFailed;
+        // 5) 报告已就位，抓包文件改成正式名字；失败时报告仍然有效，只在提示里说明。
+        if (result.write.saved && captureReady)
+        {
+            const bool committed = capture.commit(); // 是否已替换到目标位置。
+            result.capturePath = committed ? job.capturePath : QString();
+            result.captureFailed = !committed;
+        }
         return result;
     }
 }
@@ -388,9 +415,13 @@ bool BehaviorReportExporter::exportSample(QWidget* parent, const ReportRequest& 
     {
         existing.append(QDir::toNativeSeparators(htmlPath));
     }
-    if (QFileInfo::exists(jsonPath))
+    const auto capturePath = QDir(htmlInfo.absolutePath()).filePath(htmlInfo.completeBaseName() + QStringLiteral(".pcapng")); // 抓包文件路径。
+    for (const auto& path : {jsonPath, capturePath})
     {
-        existing.append(QDir::toNativeSeparators(jsonPath));
+        if (QFileInfo::exists(path))
+        {
+            existing.append(QDir::toNativeSeparators(path));
+        }
     }
     if (!existing.isEmpty())
     {
@@ -428,6 +459,7 @@ bool BehaviorReportExporter::exportSample(QWidget* parent, const ReportRequest& 
     job.texts = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
     job.htmlPath = htmlPath;
     job.jsonPath = jsonPath;
+    job.capturePath = capturePath;
     job.productVersion = QCoreApplication::applicationVersion();
     m_parent = parent;
     m_strip = stripAlive.data();
@@ -455,6 +487,9 @@ bool BehaviorReportExporter::exportSample(QWidget* parent, const ReportRequest& 
                     + sourceText(QStringLiteral("判定：%1")).arg(verdict) + QLatin1Char('\n')
                     + sourceText(QStringLiteral("网页报告：%1")).arg(QDir::toNativeSeparators(result.write.htmlPath)) + QLatin1Char('\n')
                     + sourceText(QStringLiteral("数据文件：%1")).arg(QDir::toNativeSeparators(result.write.jsonPath))
+                    + (result.capturePath.isEmpty() ? QString() : QLatin1Char('\n')
+                        + sourceText(QStringLiteral("抓包文件：%1")).arg(QDir::toNativeSeparators(result.capturePath)))
+                    + (result.captureFailed ? QLatin1Char('\n') + sourceText(QStringLiteral("抓包文件没有保存，报告本身不受影响。")) : QString())
                     + LeftoverText(result.write); // 结果说明（被替换下来的旧文件没删掉时附在最后）。
                 showMessage(true, text, result.write.htmlPath);
             }

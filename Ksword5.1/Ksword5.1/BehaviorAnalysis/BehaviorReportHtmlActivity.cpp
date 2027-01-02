@@ -158,7 +158,9 @@ namespace
         {
             QStringList keys = endpoint.protocols; // 协议与方向键。
             keys.append(endpoint.directions);
-            writer.raw(QStringLiteral("<tr>") + MonoCell(writer.value(endpoint.address, 512))
+            const auto domain = endpoint.domain.isEmpty() ? QString()
+                : QStringLiteral("<span class=\"alias\">") + writer.value(endpoint.domain, 300) + QStringLiteral("</span>"); // 对应的域名。
+            writer.raw(QStringLiteral("<tr>") + MonoCell(writer.value(endpoint.address, 512) + domain)
                 + QStringLiteral("<td class=\"num\">") + (endpoint.port != 0 ? QString::number(endpoint.port) : QStringLiteral("—")) + QStringLiteral("</td>")
                 + Cell(writer.scopeChip(endpoint.scope)) + Cell(KeyList(writer, keys)) + Cell(writer.sourceList(endpoint.sources))
                 + NumCell(endpoint.count) + Cell(writer.relative({QStringLiteral("filetime"), endpoint.firstUtc}))
@@ -177,8 +179,8 @@ namespace
             writer.raw(QStringLiteral("<p class=\"small\">") + writer.label(QStringLiteral("没有记录到域名解析。")) + QStringLiteral("</p>\n"));
             return;
         }
-        TableHead(writer, {writer.label(QStringLiteral("名字")), writer.label(QStringLiteral("次数")), writer.label(QStringLiteral("首次")),
-            writer.label(QStringLiteral("进程"))});
+        TableHead(writer, {writer.label(QStringLiteral("名字")), writer.label(QStringLiteral("解析结果")), writer.label(QStringLiteral("次数")),
+            writer.label(QStringLiteral("首次")), writer.label(QStringLiteral("进程"))});
         for (const auto& query : queries)
         {
             QString name = writer.value(query.name, 512); // 名字列。
@@ -186,7 +188,9 @@ namespace
             {
                 name += QStringLiteral(" <span class=\"chip\">") + writer.label(QStringLiteral("不是有效的主机名")) + QStringLiteral("</span>");
             }
-            writer.raw(QStringLiteral("<tr>") + MonoCell(name) + NumCell(query.count)
+            const auto answers = !query.answers.isEmpty() ? writer.value(query.answers.join(QStringLiteral(", ")), 1024)
+                : query.failed ? writer.label(QStringLiteral("解析失败")) : QStringLiteral("—"); // 解析结果列。
+            writer.raw(QStringLiteral("<tr>") + MonoCell(name) + MonoCell(answers) + NumCell(query.count)
                 + Cell(writer.relative({QStringLiteral("filetime"), query.firstUtc})) + Cell(PidSetText(query.pids, false, writer))
                 + QStringLiteral("</tr>\n"));
         }
@@ -325,12 +329,13 @@ void AppendNetworkSection(Writer& writer, const ReportData& data)
     writer.raw(QStringLiteral("<section id=\"network\"><h2>") + writer.label(QStringLiteral("网络")) + QStringLiteral("</h2>\n"));
     AppendWindowOnlyNote(writer, data);
     const auto& network = data.network; // 网络活动。
-    if (network.requests.empty() && network.endpoints.empty() && network.dns.empty())
+    if (network.requests.empty() && network.endpoints.empty() && network.dns.empty() && !data.packets.network)
     {
         writer.note(writer.label(QStringLiteral("没有记录到网络活动。")));
         writer.raw(QStringLiteral("</section>\n"));
         return;
     }
+    AppendPacketTables(writer, data); // 抓到报文时先给出实际通信内容，再列调用记录。
     AppendRequests(writer, data);
     AppendEndpoints(writer, data);
     AppendDns(writer, data);
