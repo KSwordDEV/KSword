@@ -139,6 +139,15 @@ namespace Ksword::Evidence::Net
             std::vector<std::uint8_t> head;     // 正文开头的几个字节，用来判断文件类型。
         };
 
+        // Segment：一段先到的正文，前面还缺数据，等缺的部分到了再处理。
+        struct Segment
+        {
+            std::uint32_t sequence = 0;      // 第一个字节的序号。
+            std::uint32_t declared = 0;      // 按头部声明的长度，抓包截断时大于 data 的字节数。
+            std::vector<std::uint8_t> data;  // 保存下来的正文。
+            PacketInput input;               // 报文说明，不含正文。
+        };
+
         // Stream：会话的一个方向，用来接续跨报文的头部。
         struct Stream
         {
@@ -147,6 +156,7 @@ namespace Ksword::Evidence::Net
             std::uint32_t next = 0;            // 下一个期望的 TCP 序号。
             std::vector<std::uint8_t> partial; // 还没有收完整的 HTTP 头或 ClientHello。
             HttpBody body;                     // 正在经过的 HTTP 正文。
+            std::vector<Segment> waiting;      // 先到的后续数据。
         };
 
         // Entry：一个会话与它两个方向的接续状态。
@@ -159,6 +169,12 @@ namespace Ksword::Evidence::Net
 
         // AddTcp：处理 TCP 标志与正文接续。
         void AddTcp(Entry& entry, const IpPacket& packet, const PacketInput& input);
+
+        // AcceptSegment：处理一段正文；它前面仍有缺口时，缺的部分按没有抓到处理。
+        void AcceptSegment(Entry& entry, Stream& stream, std::uint32_t sequence, std::uint32_t declared, Bytes payload, const PacketInput& input);
+
+        // ReleaseWaiting：依次处理已经接得上的等待数据。giveUp 为真时先放弃最前面的一个缺口。
+        void ReleaseWaiting(Entry& entry, Stream& stream, bool giveUp);
 
         // AddPayload：识别一段按顺序到达的正文。
         void AddPayload(Entry& entry, Stream& stream, Bytes payload, const PacketInput& input);
