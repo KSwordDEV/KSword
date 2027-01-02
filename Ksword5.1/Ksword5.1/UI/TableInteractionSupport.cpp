@@ -89,7 +89,6 @@ namespace
 
     constexpr char kInstalledProperty[] = "KSWORD_TABLE_INTERACTION_SUPPORT_INSTALLED";
     constexpr char kActionBarProperty[] = "KSWORD_TABLE_INTERACTION_ACTION_BAR";
-    constexpr char kConfigurationPendingProperty[] = "ksword_table_interaction_configuration_pending";
     constexpr char kInitialConfigurationProperty[] = "ksword_table_interaction_initial_configuration_done";
     constexpr char kInitialPaintWaitingProperty[] = "ksword_table_interaction_initial_paint_waiting";
     constexpr char kInitialPaintReleasedProperty[] = "ksword_table_interaction_initial_paint_released";
@@ -2656,20 +2655,16 @@ namespace
             if (previous != m_pendingTables.cend() && previous.value()) return;
             const QPointer<QTableView> guardedTable(tableView);
             m_pendingTables.insert(tableView, guardedTable);
-            tableView->setProperty(kConfigurationPendingProperty, true);
-            if (!guardedTable)
-            {
-                m_pendingTables.remove(tableView);
-                return;
-            }
+            // 队列由映射独立跟踪，避免每次排队都向应用事件过滤器发送属性变化。
             QTimer::singleShot(0, this, [this, guardedTable, tableView]()
             {
                 const auto pending = m_pendingTables.constFind(tableView);
                 if (pending == m_pendingTables.cend() || pending.value() != guardedTable) return;
                 m_pendingTables.remove(tableView);
-                if (!guardedTable) return;
-                guardedTable->setProperty(kConfigurationPendingProperty, false);
-                if (guardedTable) configureTable(guardedTable.data());
+                if (guardedTable)
+                {
+                    configureTable(guardedTable.data());
+                }
             });
         }
 
@@ -2769,9 +2764,27 @@ namespace
                 }
             }
 
-            const QEvent::Type eventType = eventObject->type();
-            QAbstractItemView* contextItemView = itemViewForEventObject(watchedObject);
-            if (contextItemView != nullptr && eventType == QEvent::ContextMenu)
+            const QEvent::Type eventType = eventObject->type(); // 只处理会影响表格的事件。
+            switch (eventType)
+            {
+            case QEvent::ContextMenu:
+            case QEvent::Paint:
+            case QEvent::UpdateRequest:
+            case QEvent::Show:
+            case QEvent::Polish:
+            case QEvent::LayoutRequest:
+            case QEvent::StyleChange:
+            case QEvent::Resize:
+            case QEvent::KeyPress:
+                break;
+            default:
+                return false;
+            }
+
+            // 普通布局、按键和绘制不需要查找右键菜单的来源视图。
+            QAbstractItemView* const contextItemView = eventType == QEvent::ContextMenu
+                ? itemViewForEventObject(watchedObject) : nullptr;
+            if (contextItemView != nullptr)
             {
                 // 业务菜单显示前记录来源；QTableView 与 QTreeView 共用同一生命周期屏障。
                 m_pendingContextItemView = contextItemView;
@@ -2823,18 +2836,16 @@ namespace
                 return QObject::eventFilter(watchedObject, eventObject);
             }
 
-            const bool comparisonActive = tableView->property(kComparisonActiveProperty).toBool();
-            if (tableView->property(
-                    ks::ui::visible_table_detail::ComparisonSourceActiveProperty).toBool() &&
-                watchedObject == tableView->viewport() &&
-                (eventType == QEvent::Paint || eventType == QEvent::UpdateRequest))
+            if ((eventType == QEvent::Paint || eventType == QEvent::UpdateRequest) &&
+                watchedObject == tableView->viewport() && tableView->property(
+                    ks::ui::visible_table_detail::ComparisonSourceActiveProperty).toBool())
             {
                 if (TableActionBar* actionBar = actionBarForTable(tableView))
                 {
                     actionBar->updatePosition();
                 }
             }
-            if (comparisonActive && eventType == QEvent::ContextMenu)
+            if (eventType == QEvent::ContextMenu && tableView->property(kComparisonActiveProperty).toBool())
             {
                 auto* contextMenuEvent = static_cast<QContextMenuEvent*>(eventObject);
                 const QModelIndex clickedIndex = m_pendingContextCell; // 比对视图也复制实际命中格。
@@ -2860,10 +2871,10 @@ namespace
                     keyEvent->accept();
                     return true;
                 }
-                if (comparisonActive &&
-                    (keyEvent->key() == Qt::Key_Return ||
+                if ((keyEvent->key() == Qt::Key_Return ||
                         keyEvent->key() == Qt::Key_Enter ||
-                        keyEvent->key() == Qt::Key_Space))
+                        keyEvent->key() == Qt::Key_Space) &&
+                    tableView->property(kComparisonActiveProperty).toBool())
                 {
                     keyEvent->accept();
                     return true;
