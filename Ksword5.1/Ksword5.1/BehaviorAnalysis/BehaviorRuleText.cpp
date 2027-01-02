@@ -145,6 +145,7 @@ namespace
         {"rules-profile-invalid-sandbox-original-source", u"导入的原规则来源信息无效"},
         {"rules-profile-invalid-sandbox-original-id", u"导入的原规则编号无效或重复"},
         {"rules-profile-invalid-sandbox-display-text", u"导入的原规则缺少显示名称或说明"},
+        {"rules-profile-invalid-sandbox-severity", u"规则级别调整的格式不对，已忽略"},
         {"rules-profile-sha256-failed", u"无法计算规则文件摘要"},
         {"rules-profile-too-large", u"规则文件超过 4 MiB，无法打开"},
         {"rules-profile-invalid-utf8", u"规则文件不是 UTF-8 编码。转为 UTF-8 后重试"},
@@ -331,6 +332,15 @@ namespace
         if (base == QLatin1String("rules-profile-invalid-disabled-list") && parts.size() == 2)
         {
             return tr(QStringLiteral("%1 应当是由 ID 组成的列表，格式不对，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        // 显示文字与级别调整里多出来或写错的一条：忽略这一条，规则沿用来源原文。
+        if (base == QLatin1String("rules-profile-invalid-sandbox-display-text") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("显示文字里的 %1 没有对应规则，或文字不完整，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-sandbox-severity") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("级别调整里的 %1 没有对应规则，或级别写错，已忽略（%2）")).arg(parts.value(1), code);
         }
         return {};
     }
