@@ -39,7 +39,7 @@
     { "name": "BA process details",  "minAssertions": 16 },
     { "name": "BA api decode",       "minAssertions": 34 },
     { "name": "BA network decode",   "minAssertions": 56 },
-    { "name": "BA network archive",  "minAssertions": 13 },
+    { "name": "BA network archive",  "minAssertions": 14 },
     { "name": "BA rule selection",   "minAssertions": 20 },
     { "name": "T memory tamper cross-view", "minAssertions": 40 },
     { "name": "DMA process op plan", "minAssertions": 35 },

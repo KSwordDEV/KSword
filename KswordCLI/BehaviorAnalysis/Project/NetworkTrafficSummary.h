@@ -17,9 +17,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace Ksword::BehaviorAnalysis {
 
@@ -27,6 +29,7 @@ namespace Ksword::BehaviorAnalysis {
 struct NetworkTrafficSummary {
     ProjectResult status;                                // 首个不能核验的段的错误；没有抓过网络时为成功且没有会话。
     Evidence::Net::NetworkConversations conversations;   // 会话与域名解析。
+    std::map<std::pair<std::uint32_t, std::uint64_t>, std::string> images; // PID 与创建时间 → 采集时保存的映像路径。
     std::uint64_t segments = 0;                          // 已核验的段数。
     std::uint64_t lostPackets = 0;                       // 采集时已知丢失的报文数（队列与来源合计）。
     bool lossUnknown = false;                            // 来源报告过丢失但没有给出数量。
