@@ -151,6 +151,7 @@
     <ClCompile Include="CapturedProcessDetailsTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="ApiBehaviorDecodeTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="SandboxSemanticEventsTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="BoundedRegexTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="NetworkConversationsTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="NetworkArchiveTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="StaticFileFactsTests.cpp"><Filter>Tests</Filter></ClCompile>

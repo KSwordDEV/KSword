@@ -71,6 +71,7 @@ int RunAttackCatalogTests();      // 行为分析 ATT&CK 目录与威胁分（sh
 int RunCapturedProcessDetailsTests(); // 行为分析进程详情（shared/evidence 与 KswordCLI/BehaviorAnalysis/Project）
 int RunApiBehaviorDecodeTests();   // 行为分析 API 调用摘要解码（KswordCLI/BehaviorAnalysis/Rules）
 int RunSandboxSemanticEventsTests(); // 行为分析语义事件换算（KswordCLI/BehaviorAnalysis/Rules，用正式规则文件求值）
+int RunBoundedRegexTests();       // 行为规则正则引擎（KswordCLI/BehaviorAnalysis/Rules，与标准库对照）
 int RunNetworkConversationsTests(); // 行为分析网络报文解码、会话归并与报文规则（shared/evidence 与 KswordCLI/BehaviorAnalysis）
 int RunNetworkArchiveTests();       // 行为分析网络归档往返：写入、核验、汇总、导出抓包（KswordCLI/BehaviorAnalysis/Project）
 int RunStaticFileFactsTests();      // 行为分析文件静态信息：类型、哈希、PE（shared/evidence 与 KswordCLI/BehaviorAnalysis/Project）

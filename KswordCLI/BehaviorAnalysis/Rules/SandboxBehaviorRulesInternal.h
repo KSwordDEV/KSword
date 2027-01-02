@@ -18,7 +18,7 @@ struct NumericRange {
 
 struct Pattern {
     std::string original; // 保存原模式用于诊断，绝不把支持子集改写回原JSON。
-    std::optional<PreparedRegex> program; // 与ASCII小写输入配对的等价IgnoreCase程序；不支持时保留空值和诊断。
+    std::optional<PreparedRegex> program; // 忽略ASCII大小写的程序，输入用RegexInput转换；不支持时保留空值和诊断。
     std::optional<SandboxRuleDiagnostic> diagnostic;
 };
 
@@ -78,5 +78,8 @@ inline bool Spend(std::size_t& remaining, std::size_t amount = 1) noexcept
 [[nodiscard]] Truth CompareText(std::string_view value, std::string_view expected,
     Operation operation, std::size_t& remaining);
 [[nodiscard]] Pattern PreparePattern(std::string pattern, std::string_view condition);
+// 把UTF-8文本转成正则引擎的输入：ASCII保持原样，其它字符按字母、数字、空白、其它换成替代符号，
+// 路径里的中文等字符因此不影响匹配。不是有效UTF-8，或含有替代符号表达不了的零宽连接符、开尔文符号、长s时返回空。
+[[nodiscard]] std::optional<std::string> RegexInput(std::string_view value);
 
 } // namespace Ksword::BehaviorAnalysis::Rules::sandbox_behavior_detail

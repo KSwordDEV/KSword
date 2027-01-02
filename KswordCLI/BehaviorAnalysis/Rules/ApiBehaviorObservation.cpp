@@ -490,6 +490,19 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
     if (family == "module-load") {
         // 既有加载器格式经detailLimitChars截断且未归档独立完整性位；保留摘要而不猜完整路径。
         if (detail.starts_with(L"path=")) result.moduleLoadSummary = std::wstring(detail);
+        // 路径后面还有字段并且能完整解析时，路径一定没有被截断，可以作为模块名；
+        // LoadLibraryW/A 的摘要只有路径，仍不采用，它们内部的 LdrLoadDll 会给出完整记录。
+        using E = Encoding;
+        // 每个接口只按自己写出的格式解析，文件名里恰好含 " flags=" 时不会认错。
+        const bool ansiName = api == L"LoadLibraryExA"; // 名称是否来自 ANSI 接口。
+        const bool whole = detail.size() + 1 < std::size(packet.detailText); // 摘要没有写满，末尾字段完整。
+        const bool native = whole && api == L"LdrLoadDll" && Layout(result, detail, false,
+            {{L"path=", E::Text, "module.name"}, {L" search=", E::Text}, {L" flags=", E::Hex}, {L" handle=", E::Hex}}); // 系统底层加载接口。
+        const bool extended = whole && (ansiName || api == L"LoadLibraryExW") && Layout(result, detail, ansiName,
+            {{L"path=", E::Text, "module.name"}, {L" flags=", E::Hex}}); // 带标志的加载接口。
+        if (native || extended) {
+            ComparisonFields(result);
+        }
         return result;
     }
     if (detail.empty() || detail.size() + 1 >= std::size(packet.detailText)) {

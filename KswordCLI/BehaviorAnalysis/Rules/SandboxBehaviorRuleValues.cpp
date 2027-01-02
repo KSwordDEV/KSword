@@ -13,6 +13,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 namespace Ksword::BehaviorAnalysis::Rules::sandbox_behavior_detail {
 namespace {
@@ -44,44 +45,6 @@ std::optional<std::wstring> Wide(std::string_view value)
 bool Ascii(std::string_view value) noexcept
 {
     return std::all_of(value.begin(), value.end(), [](unsigned char ch) { return ch < 128; });
-}
-
-// 输出ASCII字符类字面量；紧凑范围仅是等价编码，不裁剪、不删除原条件。
-void ClassChar(std::string& result, unsigned char value)
-{
-    if (std::string_view{R"(\[]^-)"}.find(static_cast<char>(value)) != std::string_view::npos)
-        result.push_back('\\');
-    result.push_back(static_cast<char>(value));
-}
-
-std::string ClassText(const std::array<bool, 128>& members)
-{
-    if (std::none_of(members.begin(), members.end(), [](bool member) { return member; }))
-    {
-        std::string emptySet = "[^"; // ASCII全集取反表示空集合，不把[]误当字面右括号。
-        emptySet.push_back('\0');
-        emptySet.push_back('-');
-        emptySet.push_back('\x7F');
-        emptySet.push_back(']');
-        return emptySet;
-    }
-    std::string result = "[";
-    for (unsigned first = 0; first < members.size(); ++first)
-    {
-        if (!members[first]) continue;
-        unsigned last = first;
-        while (last + 1 < members.size() && members[last + 1]) ++last;
-        ClassChar(result, static_cast<unsigned char>(first));
-        if (last > first + 1)
-        {
-            result.push_back('-');
-            ClassChar(result, static_cast<unsigned char>(last));
-        }
-        else if (last > first) ClassChar(result, static_cast<unsigned char>(last));
-        first = last;
-    }
-    result.push_back(']');
-    return result;
 }
 
 } // namespace
@@ -184,85 +147,52 @@ Pattern PreparePattern(std::string pattern, std::string_view condition)
 {
     Pattern result;
     result.original = std::move(pattern);
-    const auto fail = [&](std::string detail, std::size_t offset) {
-        result.diagnostic = SandboxRuleDiagnostic{"unsupported-regex", std::string(condition),
-            std::move(detail) + ": " + result.original, offset};
-    };
-    const auto original = CompileRegex(result.original); // 先拒绝原语法，绝不通过替换删掉lookaround等限制。
-    if (!original.ok())
+    // 来源规则按忽略大小写匹配，开头的(?i)没有额外含义；诊断仍使用原模式与原偏移。
+    constexpr std::string_view option = "(?i)"; // 行内选项。
+    const std::size_t skipped = result.original.starts_with(option) ? option.size() : 0; // 跳过的字节数。
+    const auto compiled = CompileRegex(std::string_view(result.original).substr(skipped), true);
+    if (compiled.ok())
     {
-        std::string reason;
-        switch (original.error)
-        {
-        case RegexCompileError::PatternTooLong: reason = "Pattern exceeds 256 ASCII bytes"; break;
-        case RegexCompileError::InvalidPattern: reason = "Invalid regex syntax"; break;
-        case RegexCompileError::UnsupportedPattern: reason = "Unsupported regex syntax or non-ASCII pattern"; break;
-        case RegexCompileError::StateLimit: reason = "Regex state limit exceeded"; break;
-        default: reason = "Regex could not be prepared"; break;
-        }
-        fail(std::move(reason), original.byteOffset);
+        result.program = compiled.program;
         return result;
     }
-    std::string insensitive;
-    for (std::size_t index = 0; index < result.original.size(); ++index)
+    std::string reason;
+    switch (compiled.error)
     {
-        const auto ch = static_cast<unsigned char>(result.original[index]);
-        if (ch == '\\')
-        {
-            insensitive.append(result.original, index, 2); // 控制/集合转义不做字母大小写改写。
-            ++index;
-        }
-        else if (ch == '[')
-        {
-            const auto start = index;
-            ++index;
-            const bool negate = result.original[index] == '^';
-            if (negate) ++index;
-            bool first = true;
-            while (index < result.original.size())
-            {
-                if (result.original[index] == ']' && !first) break;
-                first = false;
-                if (result.original[index] == '\\') ++index;
-                ++index;
-            }
-            const auto singleClass = CompileRegex(std::string_view(result.original).substr(start, index - start + 1));
-            if (!singleClass.ok()) { fail("Character class cannot be prepared", start); return result; }
-            std::array<bool, 128> members{};
-            for (unsigned value = 0; value < members.size(); ++value)
-            {
-                const char input = static_cast<char>(value);
-                std::size_t budget = MaxPredicateWork;
-                const auto matched = MatchRegex(*singleClass.program, std::string_view(&input, 1), budget);
-                if (matched != RegexMatchResult::Matched && matched != RegexMatchResult::NotMatched)
-                { fail("Character class preparation exceeded bound", start); return result; }
-                members[value] = matched == RegexMatchResult::Matched;
-            }
-            for (unsigned letter = 'A'; letter <= 'Z'; ++letter)
-            {
-                const auto lower = Lower(static_cast<unsigned char>(letter));
-                const bool accepted = negate ? members[letter] && members[lower] : members[letter] || members[lower];
-                members[letter] = false;
-                members[lower] = accepted; // 输入同样折为ASCII小写；否定类先对排除集合做闭包再取反。
-            }
-            insensitive += ClassText(members);
-        }
-        else if (Lower(ch) >= 'a' && Lower(ch) <= 'z')
-        {
-            insensitive.push_back(static_cast<char>(Lower(ch)));
-        }
-        else insensitive.push_back(static_cast<char>(ch));
-        if (insensitive.size() > MaxRegexPatternBytes)
-        { fail("Equivalent ASCII IgnoreCase program exceeds bounded pattern size", index); return result; }
+    case RegexCompileError::PatternTooLong: reason = "Pattern exceeds " + std::to_string(MaxRegexPatternBytes) + " ASCII bytes"; break;
+    case RegexCompileError::InvalidPattern: reason = "Invalid regex syntax"; break;
+    case RegexCompileError::UnsupportedPattern: reason = "Unsupported regex syntax or non-ASCII pattern"; break;
+    case RegexCompileError::StateLimit: reason = "Regex state limit exceeded"; break;
+    default: reason = "Regex could not be prepared"; break;
     }
-    const auto prepared = CompileRegex(insensitive);
-    if (!prepared.ok())
-    {
-        fail("Equivalent ASCII IgnoreCase program cannot be prepared", 0);
-        return result;
-    }
-    result.program = prepared.program;
+    result.diagnostic = SandboxRuleDiagnostic{"unsupported-regex", std::string(condition), std::move(reason) + ": " + result.original, compiled.byteOffset + skipped};
     return result;
+}
+
+std::optional<std::string> RegexInput(std::string_view value)
+{
+    if (Ascii(value)) return std::string(value);
+    const auto wide = Wide(value); // 逐个UTF-16单元判断，与.NET对代理对的处理一致。
+    if (!wide) return std::nullopt;
+    std::vector<WORD> types(wide->size()), marks(wide->size()); // 每个单元的字符类别与附加符号类别。
+    if (!::GetStringTypeW(CT_CTYPE1, wide->data(), static_cast<int>(wide->size()), types.data()) ||
+        !::GetStringTypeW(CT_CTYPE3, wide->data(), static_cast<int>(wide->size()), marks.data())) return std::nullopt;
+    constexpr std::wstring_view connectors = L"\x203F\x2040\x2054\xFE33\xFE34\xFE4D\xFE4E\xFE4F\xFF3F"; // 非ASCII连接标点，.NET把它们算作\w。
+    std::string out; // 输出。
+    out.reserve(wide->size());
+    for (std::size_t index = 0; index < wide->size(); ++index)
+    {
+        const auto character = (*wide)[index]; // 当前单元。
+        const auto type = types[index];        // 它的类别。
+        // 零宽连接符只影响\b而不属于\w；开尔文符号与长s不区分大小写时等同于k与s。替代符号都表达不了，整段按未知处理。
+        // 土耳其语的İ是否等同于i取决于区域设置，这里按普通字母处理，含它的路径仍可匹配。
+        if (character == 0x200C || character == 0x200D || character == 0x212A || character == 0x017F) return std::nullopt;
+        const bool word = (type & C1_ALPHA) != 0 || (marks[index] & C3_NONSPACING) != 0 || connectors.find(character) != connectors.npos; // 字母、非间距附加符号与连接标点。
+        const auto symbol = type & C1_DIGIT ? RegexSymbol::Digit : word ? RegexSymbol::Letter
+            : type & C1_SPACE ? RegexSymbol::Space : RegexSymbol::Other; // 非ASCII字符的替代符号。
+        out.push_back(static_cast<char>(character < 128 ? static_cast<unsigned char>(character) : static_cast<unsigned char>(symbol)));
+    }
+    return out;
 }
 
 } // namespace Ksword::BehaviorAnalysis::Rules::sandbox_behavior_detail
