@@ -100,7 +100,8 @@ Result Static(const Args& args)
     if (size > P::kStaticFileLimit) return {6, Json::object({{L"error", Json::string(L"too-large")}, {L"size", Json::count(size)}}), {}};
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size)); // 全部内容。
     std::ifstream input(path, std::ios::binary);
-    if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) && !bytes.empty())
+    // 先确认打开成功：大小为 0 的文件没有内容可读，打不开时不能当成空文件给出哈希。
+    if (!input || (!bytes.empty() && !input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))))
         return {3, Json::object({{L"error", Json::string(L"read-failed")}}), {}};
     // 查询大小之后文件变长时，读到的只是前一部分，算出的哈希不属于这个文件。
     if (input.peek() != std::ifstream::traits_type::eof())
