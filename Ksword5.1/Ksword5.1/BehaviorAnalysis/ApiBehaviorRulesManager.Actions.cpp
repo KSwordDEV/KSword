@@ -3,6 +3,7 @@
 #include "BehaviorRuleText.h"
 #include "RuleConditionEditor.h"
 #include "../../../shared/evidence/EvidenceJson.h"
+#include "../../../shared/evidence/RuleSelectionText.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/CodeEditorWidget.h"
@@ -10,6 +11,7 @@
 #include "../UI/UI_All.h"
 #include "../UI/VisibleTableWidget.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
@@ -24,7 +26,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <string>
 #include <utility>
+#include <vector>
 
 // 本文件：规则管理页的动作——保存、放弃、新建、恢复默认、导入导出、原文查看与按 ID 定位。
 // 界面搭建与状态刷新见 ApiBehaviorRulesManager.cpp。
@@ -295,8 +299,11 @@ namespace
                     m_catalog.hash = result.hash;
                     m_catalog.presetSet = result.presetSet;
                     m_catalog.expressionProfile = result.expressionProfile;
+                    m_catalog.warnings = result.warnings;
                     m_catalog.valid = true;
                     m_snapshot = result.text;
+                    // 规则选择器：启用列与来源开关按刚检查通过的草稿刷新。
+                    applySelection(m_snapshot);
                 }
                 if (result.sourcesLoaded)
                 {
@@ -475,6 +482,136 @@ namespace
             m_table->scrollTo(index, QAbstractItemView::PositionAtCenter);
         }
         return true;
+    }
+
+    // 启用列勾选：停用写入规则 ID，启用时把两种写法都移出；整源停用与分类规则由模型挡住。
+    void ApiBehaviorRulesManager::toggleRule(int entry, bool enabled)
+    {
+        const auto& source = scopeRows(); // 当前范围目录。
+        if (entry < 0 || entry >= source.size())
+        {
+            return;
+        }
+        const auto ids = rules_catalog::SelectionIds(source[entry]); // 停用列表里可能出现的写法。
+        if (enabled)
+        {
+            rewriteSelection(Ksword::Evidence::RuleSelection::kDisabledRulesKey.data(), {}, ids);
+        }
+        else
+        {
+            rewriteSelection(Ksword::Evidence::RuleSelection::kDisabledRulesKey.data(), {ids.first()}, {});
+        }
+    }
+
+    // 来源开关：整源停用写入 disabledSources；失败时把勾选框恢复成草稿里的真实状态。
+    void ApiBehaviorRulesManager::toggleSource(const QString& sourceId, bool enabled)
+    {
+        const bool changed = enabled
+            ? rewriteSelection(Ksword::Evidence::RuleSelection::kDisabledSourcesKey.data(), {}, {sourceId})
+            : rewriteSelection(Ksword::Evidence::RuleSelection::kDisabledSourcesKey.data(), {sourceId}, {}); // 是否改写成功。
+        if (!changed)
+        {
+            sourceBar();
+        }
+    }
+
+    // 改写草稿里的一个停用列表：先合入条件修改，只替换这个数组的文本，再提交检查刷新目录。
+    bool ApiBehaviorRulesManager::rewriteSelection(const char* key, const QStringList& add, const QStringList& remove)
+    {
+        if (m_worker->isBusy() || !mergeCondition())
+        {
+            return false;
+        }
+        std::vector<std::string> addList; // 要加入的 ID（UTF-8）。
+        for (const auto& id : add)
+        {
+            addList.push_back(id.toStdString());
+        }
+        std::vector<std::string> removeList; // 要移出的 ID（UTF-8）。
+        for (const auto& id : remove)
+        {
+            removeList.push_back(id.toStdString());
+        }
+        const auto updated = Ksword::Evidence::RuleSelection::UpdateTopLevelStringList(text().toStdString(), key, addList, removeList); // 改写后的全文。
+        if (!updated)
+        {
+            status(QStringLiteral("JSON 草稿现在无法解析，先在“编辑 JSON（高级）”里修正，再启用或停用规则。"), {}, false,
+                ks::ui::StatusRole::Error);
+            return false;
+        }
+        const auto draft = QString::fromStdString(*updated); // 新草稿。
+        m_json->setRawText(draft);
+        applySelection(draft);
+        // 详情里的“运行状态”立即跟着变；此时目录与表格仍对应同一份快照。
+        if (const auto* row = currentRow())
+        {
+            m_fields->setDocument(ruleDocument(*row), true);
+        }
+        submit(Action::Validate);
+        return true;
+    }
+
+    // 从草稿读出两个停用列表；草稿无法解析时读到空列表（全部显示为启用），检查失败会另行提示。
+    void ApiBehaviorRulesManager::applySelection(const QString& text)
+    {
+        const auto bytes = text.toStdString(); // 草稿 UTF-8 全文。
+        QSet<QString> disabledRules; // 停用的规则 ID。
+        for (const auto& id : Ksword::Evidence::RuleSelection::ReadTopLevelStringList(bytes,
+            Ksword::Evidence::RuleSelection::kDisabledRulesKey).values)
+        {
+            disabledRules.insert(QString::fromStdString(id));
+        }
+        QSet<QString> disabledSources; // 停用的来源 ID。
+        for (const auto& id : Ksword::Evidence::RuleSelection::ReadTopLevelStringList(bytes,
+            Ksword::Evidence::RuleSelection::kDisabledSourcesKey).values)
+        {
+            disabledSources.insert(QString::fromStdString(id));
+        }
+        m_model->setSelection(disabledRules, disabledSources);
+        sourceBar();
+    }
+
+    // 来源开关：来源集合变化时重建勾选框，否则只同步勾选、条数与当前语言文字。
+    void ApiBehaviorRulesManager::sourceBar()
+    {
+        QStringList ids; // 当前范围里出现的来源，按首次出现顺序（KSword 自带与分类规则不参与）。
+        QHash<QString, qsizetype> counts; // 每个来源的规则条数。
+        for (const auto& row : scopeRows())
+        {
+            if (row.sourceId.isEmpty() || rules_catalog::IsClassificationGroup(row.group))
+            {
+                continue;
+            }
+            if (!counts.contains(row.sourceId))
+            {
+                ids << row.sourceId;
+            }
+            ++counts[row.sourceId];
+        }
+        if (ids != m_sourceIds)
+        {
+            qDeleteAll(m_sourceChecks);
+            m_sourceChecks.clear();
+            for (const auto& id : ids)
+            {
+                auto* check = new QCheckBox(m_sourceBar); // 一个来源的整体开关。
+                m_sourceBar->layout()->addWidget(check);
+                // clicked 只在用户操作时发出，程序同步勾选不会反过来改草稿。
+                connect(check, &QCheckBox::clicked, this, [this, id](bool checked) { toggleSource(id, checked); });
+                m_sourceChecks.append(check);
+            }
+            m_sourceIds = ids;
+        }
+        for (qsizetype index = 0; index < m_sourceChecks.size(); ++index)
+        {
+            auto* check = m_sourceChecks[index]; // 当前来源的开关。
+            const auto& id = m_sourceIds[index]; // 来源 ID。
+            check->setText(sourceText(QStringLiteral("%1（%2 条）")).arg(rules_catalog::DisplaySourceName(id)).arg(counts.value(id)));
+            check->setToolTip(sourceText(QStringLiteral("勾选表示运行这个来源的全部规则；取消勾选后整个来源停用，保存规则后生效")));
+            const QSignalBlocker block(check); // 同步勾选不触发信号。
+            check->setChecked(!m_model->disabledSources.contains(id));
+        }
+        m_sourceBar->setVisible(!m_sourceIds.isEmpty());
     }
 
 }

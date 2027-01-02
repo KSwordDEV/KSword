@@ -280,7 +280,8 @@ Events FileEvent(const Record& record, const std::string_view type, const std::s
     return events;
 }
 
-// FromFileOpen：以新建或覆盖方式打开 → file.created；以写权限截断或按需新建 → file.modified。
+// FromFileOpen：以新建或覆盖方式打开 → file.created；以写权限截断 → file.modified。
+// OPEN_ALWAYS 打开已有文件时内容没有变化，调用结果又分不出是否新建，所以这里不换算，由随后的写入记录给出 file.modified。
 Events FromFileOpen(const Record& record)
 {
     const auto path = record.NonEmpty("file.path"); // 请求路径。
@@ -295,7 +296,7 @@ Events FromFileOpen(const Record& record)
     {
         return FileEvent(record, "file.created", *path);
     }
-    if ((*disposition == 4 || *disposition == 5) && access && (*access & writeAccess))
+    if (*disposition == 5 && access && (*access & writeAccess))
     {
         return FileEvent(record, "file.modified", *path);
     }

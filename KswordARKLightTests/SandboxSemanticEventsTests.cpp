@@ -195,6 +195,7 @@ void TestFiles(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRuleP
     suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericRead, 3)).empty(), L"读取已有文件不是落地");
     suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericWrite, 3)).empty(), L"只以写权限打开已有文件，不算已经改动");
     suite.expect(TypeOf(FileCall("C:\\a.txt", kGenericWrite, 5)) == "file.modified", L"截断已有文件是改动");
+    suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericWrite, 4)).empty(), L"按需新建的打开方式分不出有没有改动，等写入记录");
     suite.expect(TypeOf(FileCall("\\\\.\\PhysicalDrive0", kGenericWrite, 2)).empty(), L"设备路径不是落地文件");
     suite.expect(TypeOf(FileCall("C:\\t\\KswordApiMon\\config_1.ini", kGenericWrite, 2)).empty(), L"监控自身的文件不换算");
 
