@@ -600,6 +600,95 @@ namespace
         }
         return json::JsonValue::makeObject(std::move(map));
     }
+
+    // AddressJson：地址写成 "0x…" 十六进制字符串；未知时为 null。
+    json::JsonValue AddressJson(bool known, quint64 value)
+    {
+        return known ? Str(QStringLiteral("0x") + QString::number(value, 16).toUpper()) : Null();
+    }
+
+    // MemoryKindKey：内存加载链输入种类的稳定键。
+    QString MemoryKindKey(int kind)
+    {
+        switch (kind)
+        {
+        case 0: return QStringLiteral("allocate");
+        case 1: return QStringLiteral("protect");
+        case 2: return QStringLiteral("free");
+        case 3: return QStringLiteral("unmap");
+        case 4: return QStringLiteral("map-view");
+        case 5: return QStringLiteral("thread-start");
+        case 6: return QStringLiteral("context-restore");
+        default: return QStringLiteral("other");
+        }
+    }
+
+    // MemoryJson：内存加载链（分析范围、每条结论与依据调用）。
+    json::JsonValue MemoryJson(const ReportData& data)
+    {
+        Array findings; // 结论。
+        for (const auto& finding : data.memoryFindings)
+        {
+            Array calls; // 依据调用。
+            for (const auto& call : finding.calls)
+            {
+                calls.push_back(json::JsonValue::makeObject(Object{
+                    {"event", EventJson(call.event)},
+                    {"kind", Str(MemoryKindKey(call.kind))},
+                    {"base", AddressJson(call.baseKnown, call.base)},
+                    {"bytes", call.bytesKnown ? Num(call.bytes) : Null()},
+                    {"new_protection", AddressJson(call.newProtectionKnown, call.newProtection)},
+                    {"old_protection", AddressJson(call.oldProtectionKnown, call.oldProtection)},
+                    {"succeeded", Flag(call.succeeded)},
+                    {"remote", Flag(call.remote)}}));
+            }
+            findings.push_back(json::JsonValue::makeObject(Object{
+                {"pattern", Str(finding.key)},
+                {"severity", Num(static_cast<quint64>(finding.severity))},
+                {"pid", Num(finding.pid)},
+                {"process_creation", Big(finding.creation)},
+                {"process_name", Str(finding.processName)},
+                {"remote", Flag(finding.remote)},
+                {"region_base", AddressJson(true, finding.regionBase)},
+                {"region_bytes", finding.regionBytes != 0 ? Num(finding.regionBytes) : Null()},
+                {"target_address", AddressJson(finding.targetAddress != 0, finding.targetAddress)},
+                {"count", Num(finding.count)},
+                {"first_utc", Utc(finding.firstUtc)},
+                {"last_utc", Utc(finding.lastUtc)},
+                {"attack", Str(finding.attack)},
+                {"calls_total", Num(finding.callsTotal)},
+                {"calls", json::JsonValue::makeArray(std::move(calls))}}));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"analyzed_calls", Num(data.memoryEventTotal)},
+            {"calls_in_chains", Num(data.memoryEventsInChains)},
+            {"truncated", Flag(data.memoryEventsTruncated)},
+            {"level", Num(static_cast<quint64>(data.memoryLevel))},
+            {"findings", json::JsonValue::makeArray(std::move(findings))}});
+    }
+
+    // StoryJson：行为概览主线节点（下标指向同一文档里的 timeline、memory.findings、processes）。
+    json::JsonValue StoryJson(const ReportData& data)
+    {
+        Array steps; // 节点。
+        const auto index = [](int value) { return value >= 0 ? Num(static_cast<quint64>(value)) : Null(); };
+        for (const auto& step : data.story)
+        {
+            steps.push_back(json::JsonValue::makeObject(Object{
+                {"kind", Str(step.kind)},
+                {"utc", Utc(step.utc)},
+                {"pid", Num(step.pid)},
+                {"process_creation", Big(step.creation)},
+                {"process_name", Str(step.processName)},
+                {"severity", Num(static_cast<quint64>(step.severity))},
+                {"timeline_index", index(step.timelineIndex)},
+                {"memory_index", index(step.memoryIndex)},
+                {"process_index", index(step.processIndex)}}));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"candidates", Num(data.storyCandidates)},
+            {"steps", json::JsonValue::makeArray(std::move(steps))}});
+    }
 }
 
 // 组装完整文档：身份 → 判定 → 要点 → 覆盖范围 → 目标 → 监控方式 → 进程 → 网络 → 活动图 → 时间线 → 规则 → 汇总 → IOC。
@@ -612,8 +701,10 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
         {"identity", IdentityJson(data.identity)},
         {"verdict", json::JsonValue::makeObject(Object{
             {"level", Str(ReportVerdictKey(data.verdict))},
+            {"rule_level", Str(ReportVerdictKey(data.ruleVerdict))},
+            {"memory_level", Num(static_cast<quint64>(data.memoryLevel))},
             {"incomplete", Flag(data.incomplete)},
-            {"basis", json::JsonValue::makeString("highest-matched-rule-severity")}})},
+            {"basis", json::JsonValue::makeString("highest-of-rule-severity-and-memory-chain")}})},
         {"highlights", HighlightsJson(data)},
         {"coverage", CoverageJson(data.coverage)},
         {"volume_map", VolumeMapJson(data)},
@@ -622,6 +713,8 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
         {"processes", ProcessJson(data)},
         {"network", NetworkJson(data)},
         {"activity", ActivityJson(data)},
+        {"story", StoryJson(data)},
+        {"memory", MemoryJson(data)},
         {"timeline", TimelineJson(data)},
         {"rules", RulesJson(data)},
         {"behavior_summary", SummaryJson(data)},

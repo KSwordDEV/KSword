@@ -396,6 +396,16 @@ void BuildReportHighlights(ReportData& data)
         }
         AddHighlight(data, QStringLiteral("rule-hit"), data.ruleStats.size(), data.hitRowsListed, ruleIds, severity);
     }
+    // 1b) 内存加载链：示例是结论下标（HTML 换成标题与区域），级别取最高的一条。
+    if (!data.memoryFindings.empty())
+    {
+        QStringList indexes; // 结论下标（已按严重程度排序）。
+        for (std::size_t index = 0; index < data.memoryFindings.size(); ++index)
+        {
+            indexes.append(QString::number(index));
+        }
+        AddHighlight(data, QStringLiteral("memory-chain"), data.memoryFindings.size(), data.memoryEventsInChains, indexes, data.memoryLevel);
+    }
     // 2) 网络请求：按次数从多到少取示例。
     auto requests = data.network.requests; // 副本，排序用。
     std::stable_sort(requests.begin(), requests.end(), [](const ReportNetworkRequest& left, const ReportNetworkRequest& right)

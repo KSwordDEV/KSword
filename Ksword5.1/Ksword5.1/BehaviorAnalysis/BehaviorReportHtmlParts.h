@@ -219,6 +219,7 @@ namespace ks::behavior_analysis::report::html
     // kHighlightTexts：行为要点的句式（%1 为对象个数，%2 为出现次数）。
     inline constexpr KeyText kHighlightTexts[] = {
         {"rule-hit", u"命中 %1 条规则，共 %2 条记录"},
+        {"memory-chain", u"内存加载链 %1 条，涉及 %2 次调用"},
         {"network-request", u"发出 %1 种网络请求，共 %2 次"},
         {"connect-remote", u"连接 %1 个公网地址或主机"},
         {"connect-private", u"连接 %1 个内网地址"},
@@ -327,4 +328,22 @@ namespace ks::behavior_analysis::report::html
     void AppendIocSection(Writer& writer, const ReportData& data);
     // AppendWindowOnlyNote：数据没有覆盖全部记录时的统一说明。
     void AppendWindowOnlyNote(Writer& writer, const ReportData& data);
+
+    // AppendStorySection：行为概览——左侧按时间排列的主线，每个节点向右分出简略的后果分支；
+    // 点分支打开完整行为树（锚点与 AppendBehaviorTree 一致）。
+    void AppendStorySection(Writer& writer, const ReportData& data);
+    // AppendMemorySection：内存与代码执行——每条加载链的结论、区域与依据调用。
+    void AppendMemorySection(Writer& writer, const ReportData& data);
+    // AppendBehaviorTree：完整行为树（进程 → 类别 → 对象 → 调用），默认隐藏，点概览分支或“打开完整行为树”时显示；
+    // 打印时直接展开在正文末尾。不用脚本，靠锚点 :target 显示。
+    void AppendBehaviorTree(Writer& writer, const ReportData& data);
+
+    // MemoryFindingTitle：内存加载链结论的短标题（已翻译、已转义）。
+    QString MemoryFindingTitle(const Writer& writer, const ReportMemoryFinding& finding);
+    // MemoryFindingConsequence：内存加载链结论的后果说明（已翻译、已转义）。
+    QString MemoryFindingConsequence(const Writer& writer, const ReportMemoryFinding& finding);
+    // MemoryRegionText：区域文字“0x… （N 字节）”（已转义）。
+    QString MemoryRegionText(const Writer& writer, quint64 base, quint64 bytes);
+    // MemoryCallsTable：加载链依据调用表（时间、调用、地址、长度、保护、结果）。
+    void MemoryCallsTable(Writer& writer, const ReportMemoryFinding& finding);
 }

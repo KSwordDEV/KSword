@@ -390,6 +390,32 @@ void ComputeReportVerdict(ReportData& data)
             : highest == 2 ? ReportVerdict::Medium
             : highest == 1 ? ReportVerdict::Low : ReportVerdict::Hint;
     }
+    data.ruleVerdict = data.verdict;
+
+    // 2b) 内存加载链：与规则结论取较高者。规则没有运行时也照样按加载链给出结论，
+    //     规则本身的问题由 ruleVerdict 保留，概要里单独说明。
+    const auto rank = [](ReportVerdict verdict)
+    {
+        switch (verdict)
+        {
+        case ReportVerdict::High: return 5;
+        case ReportVerdict::Medium: return 4;
+        case ReportVerdict::Low: return 3;
+        case ReportVerdict::Hint: return 2;
+        case ReportVerdict::NoHits: return 1;
+        case ReportVerdict::RulesNotRun: return 0;
+        }
+        return 0;
+    };
+    if (data.memoryLevel > 0)
+    {
+        const ReportVerdict memoryVerdict = data.memoryLevel >= 3 ? ReportVerdict::High
+            : data.memoryLevel == 2 ? ReportVerdict::Medium : ReportVerdict::Low; // 加载链给出的结论。
+        if (rank(memoryVerdict) > rank(data.verdict))
+        {
+            data.verdict = memoryVerdict;
+        }
+    }
 
     // 3) 数据不完整：采样没读完、某条通道没读完、IOC 或命中没有覆盖全部记录。
     const auto& coverage = data.coverage; // 覆盖范围。

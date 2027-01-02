@@ -1,5 +1,6 @@
 #include "BehaviorReportIoc.h"
 #include "BehaviorReportActivity.h"
+#include "BehaviorReportMemory.h"
 #include "BehaviorReportNetwork.h"
 #include "BehaviorReportRowParts.h"
 
@@ -164,6 +165,7 @@ struct ReportIocCollector::Impl
     quint64 untimedRows = 0;        // 没有墙上时间的记录数。
     ReportNetworkCollector network;   // 网络活动汇总。
     ReportActivityCollector activity; // 活动图。
+    ReportMemoryTracker memory;       // 内存与执行类调用（加载链分析）。
     std::map<CrossKey, ReportCrossProcess> cross; // 跨进程请求（合并后）。
     quint64 crossTotal = 0;                       // 跨进程请求总次数。
     std::map<SelfKey, ReportSelfOperation> self;  // 同进程操作（合并后）。
@@ -390,6 +392,8 @@ struct ReportIocCollector::Impl
             }
             return;
         }
+        // 内存与执行类调用：不论本行是否折叠都进入加载链分析，按区域串起来后再决定是否值得关注。
+        memory.observe(facts, wall);
         const bool notable = facts.relevance == ReportRelevanceLevel::Notable; // 主对象是否值得关注。
         if (!notable)
         {
@@ -745,6 +749,7 @@ void ReportIocCollector::finish(ReportData& data)
     // 4) 活动图与网络活动。
     impl.activity.finish(data.activity);
     impl.network.finish(data.network);
+    impl.memory.finish(data);
 
     // 5) 跨进程与同进程操作：按次数从多到少。
     data.crossProcess.clear();

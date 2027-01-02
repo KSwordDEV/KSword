@@ -15,7 +15,7 @@
 namespace ks::behavior_analysis::report
 {
     // kReportJsonSchema：报告 JSON 的格式标识。
-    inline constexpr char kReportJsonSchema[] = "ksword.behavior-report/v2";
+    inline constexpr char kReportJsonSchema[] = "ksword.behavior-report/v3";
 
     // BuildBehaviorReportJson：生成完整 JSON 文档（IOC、命中、时间线的完整值都在这里）。
     Ksword::Evidence::JsonValue BuildBehaviorReportJson(const ReportData& data);

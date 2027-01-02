@@ -144,13 +144,16 @@ namespace
         {
             verdict += writer.tr(QStringLiteral("（数据不完整）"));
         }
-        QString sub = writer.label(QStringLiteral("判定只依据命中规则的最高级别，下面的行为要点是记录到的事实。")); // 说明行。
-        if (data.verdict == ReportVerdict::RulesNotRun)
+        QString sub = writer.label(QStringLiteral("判定取命中规则与内存加载链两者的最高级别，下面的行为要点是记录到的事实。")); // 说明行。
+        if (data.ruleVerdict == ReportVerdict::RulesNotRun)
         {
-            sub = data.coverage.behaviorState == SegmentBehaviorState::Failed
+            // 规则没运行：不论判定来自哪里，都写出规则的问题与处理办法。
+            const QString ruleIssue = data.coverage.behaviorState == SegmentBehaviorState::Failed
                 ? writer.text(RuleProfileErrorText(data.coverage.behaviorError, writer.texts()))
                     + QStringLiteral("<br>") + writer.label(QStringLiteral("在规则管理里修正规则文件后，重新导出报告。"))
-                : writer.label(QStringLiteral("这次读取没有运行规则。"));
+                : writer.label(QStringLiteral("这次读取没有运行规则。")); // 规则问题。
+            sub = data.verdict == ReportVerdict::RulesNotRun ? ruleIssue
+                : writer.label(QStringLiteral("判定来自内存加载链；规则没有运行：")) + ruleIssue;
         }
         writer.raw(QStringLiteral("<div class=\"%1\">").arg(verdictClass) + writer.text(verdict)
             + QStringLiteral("<span class=\"verdict-sub\">") + sub + QStringLiteral("</span></div>\n"));
@@ -219,16 +222,31 @@ namespace
                 {
                     continue;
                 }
-                const QString open = highlight.key == QLatin1String("rule-hit") && highlight.severity >= 3 ? QStringLiteral("<li class=\"sev3\">")
-                    : highlight.key == QLatin1String("self-memory") ? QStringLiteral("<li class=\"quiet\">") : QStringLiteral("<li>"); // 带圆点样式的开始标记。
+                const bool severe = (highlight.key == QLatin1String("rule-hit") || highlight.key == QLatin1String("memory-chain"))
+                    && highlight.severity >= 3; // 高危要点用红点。
+                const bool quiet = highlight.key == QLatin1String("self-memory") && data.memoryFindings.empty(); // 没有加载链时自身操作用灰点。
+                const QString open = severe ? QStringLiteral("<li class=\"sev3\">")
+                    : quiet ? QStringLiteral("<li class=\"quiet\">") : QStringLiteral("<li>"); // 带圆点样式的开始标记。
                 QString line = writer.text(writer.tr(source).arg(Writer::number(highlight.count), Writer::number(highlight.occurrences))); // 句子。
-                if (highlight.key == QLatin1String("rule-hit"))
+                if (highlight.key == QLatin1String("rule-hit") || highlight.key == QLatin1String("memory-chain"))
                 {
                     line += QStringLiteral(" ") + writer.severityBadge(highlight.severity);
                 }
                 QStringList samples; // 示例（已转义）。
                 for (const auto& sample : highlight.samples)
                 {
+                    // 内存加载链：示例是结论下标，写成“级别 标题 · 区域”，链接到内存一节。
+                    if (highlight.key == QLatin1String("memory-chain"))
+                    {
+                        const auto index = sample.toULongLong(); // 结论下标。
+                        if (index < data.memoryFindings.size())
+                        {
+                            const auto& finding = data.memoryFindings[static_cast<std::size_t>(index)]; // 加载链结论。
+                            samples.append(QStringLiteral("<a href=\"#memory\">") + MemoryFindingTitle(writer, finding) + QStringLiteral("</a> · ")
+                                + MemoryRegionText(writer, finding.regionBase, finding.regionBytes));
+                        }
+                        continue;
+                    }
                     const auto found = titles.find(sample); // 规则标题。
                     const auto shown = highlight.key == QLatin1String("rule-hit") && found != titles.end() ? found->second
                         : ReportDisplayPath(data, sample); // 显示值。
@@ -248,7 +266,7 @@ namespace
         if (data.coverage.routineRows != 0 || data.coverage.instrumentationRows != 0)
         {
             writer.raw(QStringLiteral("<p class=\"small\">") + writer.text(writer.tr(
-                QStringLiteral("已折叠 %1 条常见系统活动（系统模块、注册表读取、进程对自身的内存操作等），排除 %2 条 KSword 监控自身的记录。"))
+                QStringLiteral("已折叠 %1 条常见系统活动（系统模块、注册表读取等），排除 %2 条 KSword 监控自身的记录。进程对自身的内存操作按区域另行分析，见“内存与代码执行”。"))
                 .arg(Writer::number(data.coverage.routineRows), Writer::number(data.coverage.instrumentationRows))) + QStringLiteral("</p>\n"));
         }
     }

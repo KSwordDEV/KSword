@@ -12,10 +12,12 @@
 // ============================================================
 
 #include "BehaviorReportModel.h"
+#include "../../../shared/evidence/BehaviorMemoryChain.h"
 
 #include <QString>
 #include <QtGlobal>
 
+#include <optional>
 #include <vector>
 
 namespace ks::behavior_analysis::report
@@ -92,6 +94,9 @@ namespace ks::behavior_analysis::report
         bool etwUndecoded = false;              // ETW 记录没能解码字段，只有报头。
         bool networkFlow = false;               // 本记录是网络流记录。
         int relationKind = -1;                  // 同一进程或跨进程操作的关系种类（PropagationRelation::kind），-1 表示没有。
+        // memory：内存与执行类调用（分配、改保护、释放、映射、建线程、恢复上下文）的已采参数，
+        // 供内存加载链分析按区域串起来；其它记录为空。
+        std::optional<Ksword::Evidence::MemoryChain::MemoryEvent> memory;
     };
 
     // ExtractReportRowFacts：提取一条记录的全部事实。

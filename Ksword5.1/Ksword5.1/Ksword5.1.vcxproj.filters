@@ -1141,6 +1141,10 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlOverview.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlCharts.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlActivity.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportMemory.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportStory.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3486,6 +3490,8 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportNetwork.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportActivity.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportRefine.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportMemory.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportStory.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h">
       <Filter>Header Files</Filter>
@@ -6419,6 +6425,7 @@
     </ClCompile>
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassify.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassifyNetwork.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\BehaviorMemoryChain.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6588,5 +6595,6 @@
     <ClInclude Include="..\..\shared\evidence\ApiCallerSnapshot.h" />
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorReportClassify.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\BehaviorMemoryChain.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>

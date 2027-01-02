@@ -655,6 +655,10 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlOverview.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlCharts.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlActivity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportMemory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportStory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -1496,6 +1500,8 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportNetwork.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportActivity.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportRefine.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportMemory.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportStory.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />
@@ -3081,6 +3087,7 @@
     <ClCompile Include="..\..\shared\evidence\NativeStackXmmProjection.cpp" />
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassify.cpp" />
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
+    <ClCompile Include="..\..\shared\evidence\BehaviorMemoryChain.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
   </ItemGroup>
@@ -3144,5 +3151,6 @@
     <ClInclude Include="..\..\shared\evidence\ApiCallerSnapshot.h" />
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorReportClassify.h" />
+    <ClInclude Include="..\..\shared\evidence\BehaviorMemoryChain.h" />
   </ItemGroup>
 </Project>

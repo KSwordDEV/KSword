@@ -249,7 +249,7 @@ namespace
         // 进程对自身的操作：默认折叠，只给 API 与次数。
         if (data.selfOperationTotal != 0)
         {
-            writer.raw(QStringLiteral("<details><summary>") + writer.text(writer.tr(QStringLiteral("进程对自身的内存与线程操作 %1 次（常见，已折叠）"))
+            writer.raw(QStringLiteral("<details><summary>") + writer.text(writer.tr(QStringLiteral("进程对自身的内存与线程操作 %1 次（按 API 计数；按区域串起的加载链见“内存与代码执行”）"))
                 .arg(Writer::number(data.selfOperationTotal))) + QStringLiteral("</summary>\n"));
             TableHead(writer, {writer.label(QStringLiteral("进程")), writer.text(QStringLiteral("API")), writer.label(QStringLiteral("次数"))});
             for (const auto& item : data.selfOperations)

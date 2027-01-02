@@ -402,6 +402,66 @@ namespace ks::behavior_analysis::report
         QStringList samples;     // 最多 5 个示例（显示值）。
     };
 
+    // ReportMemoryCall：内存加载链依据里的一次调用（语言无关）。
+    struct ReportMemoryCall
+    {
+        ReportEventRef event;            // 时间、进程、线程、API 等事件摘要。
+        int kind = 0;                    // Ksword::Evidence::MemoryChain::MemoryEventKind 的数值。
+        bool baseKnown = false;          // base 是否已采。
+        quint64 base = 0;                // 区域基址；线程/上下文类为目标地址。
+        bool bytesKnown = false;         // bytes 是否已采。
+        quint64 bytes = 0;               // 区域长度。
+        bool newProtectionKnown = false; // 新保护是否已采。
+        quint32 newProtection = 0;       // 分配初始保护或修改后的保护。
+        bool oldProtectionKnown = false; // 旧保护是否已采。
+        quint32 oldProtection = 0;       // 修改前的保护。
+        bool succeeded = true;           // 调用是否成功。
+        bool remote = false;             // 目标是其它进程。
+    };
+
+    // ReportMemoryFinding：一条内存加载链结论（语言无关；HTML 按 key 选句式）。
+    struct ReportMemoryFinding
+    {
+        QString key;                     // 模式键：rwx-allocation / write-then-execute / execute-in-loaded-region /
+                                         // protection-cycling / sleep-obfuscation / executable-map-view。
+        int severity = 1;                // 1 提示、2 可疑、3 高危。
+        quint32 pid = 0;                 // 进程 PID。
+        quint64 creation = 0;            // 进程创建时间，0 表示未知。
+        QString processName;             // 进程名，可能为空。
+        bool remote = false;             // 依据里有跨进程操作。
+        quint64 regionBase = 0;          // 相关区域基址。
+        quint64 regionBytes = 0;         // 相关区域长度，0 表示未知。
+        quint64 targetAddress = 0;       // 执行类：线程入口或上下文指令地址。
+        quint32 count = 0;               // 次数（含义随模式：来回次数、执行次数、W→X 次数）。
+        quint64 firstUtc = 0;            // 依据里最早的时间（FILETIME），0 表示未知。
+        quint64 lastUtc = 0;             // 依据里最晚的时间。
+        QString attack;                  // MITRE ATT&CK 技术编号。
+        std::vector<ReportMemoryCall> calls; // 依据调用（按时间排序，最多 kReportMemoryCallsPerFinding 条）。
+        quint32 callsTotal = 0;          // 依据调用总数（可能多于 calls）。
+    };
+
+    // ReportStoryStep：行为概览时间线上的一个节点（语言无关；HTML 按 kind 选句式并画出后果分支）。
+    struct ReportStoryStep
+    {
+        QString kind;                    // 节点键：process-start / child-process / network / memory / cross-process /
+                                         // file-write / file-read / file-delete / registry-write / service / module / rule。
+        quint64 utc = 0;                 // 节点时间（FILETIME），0 表示未知。
+        quint32 pid = 0;                 // 所属进程 PID。
+        quint64 creation = 0;            // 所属进程创建时间，0 表示未知。
+        QString processName;             // 所属进程名。
+        int severity = 0;                // 0 事实、1 提示、2 可疑、3 高危（命中规则或加载链级别）。
+        int timelineIndex = -1;          // 对应 ReportData::timeline 下标，-1 表示没有。
+        int memoryIndex = -1;            // 对应 ReportData::memoryFindings 下标，-1 表示没有。
+        int processIndex = -1;           // 对应 ReportData::processes 下标，-1 表示没有。
+    };
+
+    // kReportMemoryCallsPerFinding：每条内存加载链保留的依据调用条数上限。
+    inline constexpr std::size_t kReportMemoryCallsPerFinding = 64;
+    // kReportMemoryEventLimit：参与内存加载链分析的调用条数上限（超出后停止收集并在报告里说明）。
+    inline constexpr std::size_t kReportMemoryEventLimit = 200000;
+    // kReportStoryLimit：行为概览节点上限；其余在完整行为树里查看。
+    inline constexpr std::size_t kReportStoryLimit = 80;
+
     // ReportData：一份报告的全部内容。
     struct ReportData
     {
@@ -433,7 +493,15 @@ namespace ks::behavior_analysis::report
         ReportActivity activity;                       // 活动图数据。
         std::vector<ReportHighlight> highlights;       // 行为要点。
         std::map<QString, QString> volumeMap;          // 从采样本身推出的卷设备名 → 盘符（如 \Device\HarddiskVolume5 → C:）。
-        ReportVerdict verdict = ReportVerdict::RulesNotRun; // 总体判定。
+        std::vector<ReportMemoryFinding> memoryFindings; // 内存加载链结论（按严重程度、时间排序）。
+        quint64 memoryEventTotal = 0;                  // 参与内存加载链分析的调用数。
+        quint64 memoryEventsInChains = 0;              // 其中出现在加载链依据里的调用数。
+        bool memoryEventsTruncated = false;            // 调用过多，超出上限的部分没有参与分析。
+        std::vector<ReportStoryStep> story;            // 行为概览时间线节点（按时间排序）。
+        quint64 storyCandidates = 0;                   // 行为概览候选节点总数（超出 kReportStoryLimit 的在行为树里）。
+        ReportVerdict verdict = ReportVerdict::RulesNotRun; // 总体判定（命中规则与内存加载链两者的最高级别）。
+        ReportVerdict ruleVerdict = ReportVerdict::RulesNotRun; // 只按命中规则给出的判定。
+        int memoryLevel = 0;                           // 内存加载链的最高级别（0 表示没有结论）。
         bool incomplete = false;                       // 数据不完整。
     };
 

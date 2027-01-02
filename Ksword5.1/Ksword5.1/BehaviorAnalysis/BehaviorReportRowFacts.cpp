@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "BehaviorReportRowFacts.h"
+#include "BehaviorReportMemory.h"
 #include "BehaviorReportRowParts.h"
 #include "BehaviorAnalysisPropagationProjection.h"
 #include "SegmentEventPresentation.h"
@@ -560,6 +561,8 @@ ReportRowFacts ExtractReportRowFacts(const SegmentRow& row)
     if (row.archivedApi)
     {
         FillApiFacts(row, facts);
+        // 内存与执行类调用的已采参数，供内存加载链分析（不改变本行的关注程度与折叠原因）。
+        facts.memory = ReportMemoryEventFromRow(row);
     }
     else if (row.archivedEtw || row.liveEtw)
     {

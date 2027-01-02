@@ -96,6 +96,51 @@ ul.tree li,ul.treeroot li{margin:4px 0}
 .hit{border:1px solid var(--grid);border-radius:8px;padding:10px 12px;margin:8px 0;break-inside:avoid}
 ol.basis{margin:4px 0;padding-left:22px}
 footer{color:var(--ink2);font-size:12px;text-align:center;padding:8px 0 16px}
+ol.story{list-style:none;margin:10px 0;padding:0;position:relative}
+ol.story::before{content:"";position:absolute;left:101px;top:6px;bottom:6px;width:2px;background:#d5dae3}
+li.st{display:grid;grid-template-columns:88px 24px minmax(0,1fr);column-gap:4px;padding:5px 0}
+.st-t{font:12px Consolas,"Courier New",monospace;color:var(--ink2);text-align:right;padding-top:4px;white-space:nowrap}
+.st-dot{width:12px;height:12px;border-radius:50%;background:#fff;border:2px solid #9aa3b5;margin:5px 0 0 5px;position:relative;z-index:1}
+li.sev3>.st-dot{border-color:var(--crit);background:var(--crit)}
+li.sev2>.st-dot{border-color:#d98a1c;background:#d98a1c}
+li.sev1>.st-dot{border-color:#c9b12a}
+.st-b{position:relative;min-width:0}
+.st-b::before{content:"";position:absolute;left:-14px;top:12px;width:12px;border-top:2px solid #d5dae3}
+a.st-h{display:inline-block;text-decoration:none;color:var(--ink);font-weight:600;padding:2px 10px;border-radius:6px;background:var(--soft);overflow-wrap:anywhere}
+a.st-h:hover{background:#e6edfb}
+li.sev3 a.st-h{background:#fdecec}
+li.sev2 a.st-h{background:#fff3e0}
+.st-c{display:inline-block;font-size:11.5px;font-weight:600;color:#fff;background:#6b7588;border-radius:4px;padding:0 6px;margin-right:6px;vertical-align:1px}
+.st-c.c-net{background:#00866b}
+.st-c.c-mem{background:#c0392b}
+.st-c.c-file{background:#1f6fd1}
+.st-c.c-reg{background:#c85a17}
+.st-c.c-proc{background:#8a6a00}
+.st-c.c-svc{background:#b5457d}
+.st-c.c-thr{background:#5a3fd0}
+.st-c.c-rule{background:#a11616}
+.st-p{margin-left:10px;color:var(--ink2);font-size:12px;white-space:nowrap}
+ul.st-sub{list-style:none;margin:3px 0 4px 12px;padding:0 0 0 14px;border-left:1px solid #c3c9d4}
+ul.st-sub>li{position:relative;padding:1px 0 1px 4px;font-size:13px;overflow-wrap:anywhere}
+ul.st-sub>li::before{content:"";position:absolute;left:-14px;top:11px;width:12px;border-top:1px solid #c3c9d4}
+a.bt-open{display:inline-block;margin-top:6px;padding:4px 12px;border:1px solid var(--accent);border-radius:6px;text-decoration:none;font-weight:600}
+.bt{display:none}
+.bt:target,.bt:has(:target){display:block;position:fixed;inset:0;z-index:20;margin:0;border-radius:0;background:rgba(20,24,33,.55);overflow:auto;padding:24px}
+.bt-panel{max-width:1240px;margin:0 auto;background:var(--surface);border-radius:8px;padding:16px 24px}
+.bt-top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.bt-top h2{flex:1}
+a.bt-close{text-decoration:none;font-weight:600;padding:2px 10px;border:1px solid #c3c9d4;border-radius:6px}
+ul.bt-tree,ul.bt-tree ul{list-style:none;margin:0;padding-left:18px}
+ul.bt-tree{padding-left:0}
+ul.bt-tree li{position:relative;padding-left:14px;margin:2px 0}
+ul.bt-tree ul>li::before{content:"";position:absolute;left:0;top:0;bottom:0;border-left:1px solid #c3c9d4}
+ul.bt-tree ul>li::after{content:"";position:absolute;left:0;top:13px;width:12px;border-top:1px solid #c3c9d4}
+ul.bt-tree ul>li:last-child::before{bottom:auto;height:13px}
+ul.bt-tree summary{color:var(--ink);font-size:13.5px}
+ul.bt-tree li.sev3>details>summary,ul.bt-tree li.sev3>.bt-leaf{color:#a11616}
+ul.bt-tree li.sev2>details>summary,ul.bt-tree li.sev2>.bt-leaf{color:#8a4b00}
+ul.bt-tree li:target>details>summary,ul.bt-tree li:target>.bt-leaf{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.bt-leaf{font-size:13px;overflow-wrap:anywhere}
 @page{size:A4;margin:14mm}
 @media print{
 body{background:#fff;font-size:11pt}
@@ -108,6 +153,10 @@ h2,h3,h4{break-after:avoid}
 section{break-before:page}
 section#summary{break-before:auto}
 .note,.note-warn,thead th{background:none}
+.bt{display:block;position:static;background:none;padding:0}
+.bt-panel{padding:0}
+a.bt-close,a.bt-open{display:none}
+ol.story::before{background:#999}
 }
 )KSCSS";
 
@@ -180,13 +229,15 @@ section#summary{break-before:auto}
         // 目录：锚点是固定标识，不含样本内容。
         const std::pair<const char*, QString> links[] = {
             {"summary", QStringLiteral("概要")},
-            {"activity", QStringLiteral("活动概览")},
+            {"story", QStringLiteral("行为概览")},
+            {"memory", QStringLiteral("内存与代码执行")},
             {"timeline", QStringLiteral("时间线")},
             {"network", QStringLiteral("网络")},
             {"process", QStringLiteral("进程")},
             {"rules", QStringLiteral("规则命中")},
             {"objects", QStringLiteral("文件与系统活动")},
             {"iocs", QStringLiteral("IOC 清单")},
+            {"bt", QStringLiteral("完整行为树")},
             {"technical", QStringLiteral("技术信息")}}; // 锚点与标题。
         QString nav = QStringLiteral("<nav>"); // 目录。
         for (const auto& [anchor, title] : links)
@@ -613,7 +664,8 @@ namespace html
     }
 }
 
-// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 活动 → 时间线 → 网络 → 进程 → 规则 → 文件与系统活动 → IOC → 技术信息 → 页脚。
+// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 行为概览 → 内存与代码执行 → 时间线 → 网络 → 进程 → 规则 →
+// 文件与系统活动 → IOC → 操作统计 → 技术信息 → 完整行为树（浮层，打印时展开）→ 页脚。
 QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::SourceTextSnapshot& texts)
 {
     html::Writer writer(texts); // 书写器。
@@ -630,14 +682,17 @@ QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::Sourc
     // 2) 正文。
     AppendHeader(writer, data);
     html::AppendOverviewSection(writer, data);
-    html::AppendActivitySection(writer, data);
+    html::AppendStorySection(writer, data);
+    html::AppendMemorySection(writer, data);
     html::AppendTimelineSection(writer, data);
     html::AppendNetworkSection(writer, data);
     html::AppendProcessSection(writer, data);
     html::AppendRulesSection(writer, data);
     html::AppendObjectsSection(writer, data);
     html::AppendIocSection(writer, data);
+    html::AppendActivitySection(writer, data);
     AppendTechnicalSection(writer, data);
+    html::AppendBehaviorTree(writer, data);
     // 3) 页脚。
     writer.raw(QStringLiteral("<footer>") + writer.label(QStringLiteral("这份报告不含脚本，可直接打印或另存为 PDF。"))
         + QStringLiteral("</footer>\n</main>\n</body>\n</html>\n"));
