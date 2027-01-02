@@ -191,7 +191,10 @@ namespace Ksword::Evidence::Net
         // AddDns：并入一条 DNS 报文。
         void AddDns(const DnsMessage& message, const Conversation& conversation, std::string_view application, const PacketInput& input);
 
-        std::map<std::tuple<std::uint8_t, std::string, std::uint16_t, std::string, std::uint16_t>, std::size_t> m_index; // 五元组 → 下标。
+        // FindEntry：在同一五元组的会话里找这条报文所属的一个；需要另起会话时返回空。
+        std::optional<std::size_t> FindEntry(const std::vector<std::size_t>& sessions, const IpPacket& packet, const PacketInput& input) const;
+
+        std::map<std::tuple<std::uint8_t, std::string, std::uint16_t, std::string, std::uint16_t>, std::vector<std::size_t>> m_index; // 五元组 → 各会话的下标，按出现顺序。
         std::vector<Entry> m_entries;                                                     // 会话，按出现顺序。
         std::map<std::tuple<std::string, std::string, std::string, std::string, std::uint32_t>, std::size_t> m_names; // （协议、域名、类型、服务器、进程）→ 下标。
         NetworkConversations m_out;                                                       // 计数与域名清单。
