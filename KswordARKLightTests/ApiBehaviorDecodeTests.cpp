@@ -163,6 +163,10 @@ void TestSystem(KswordTests::Suite& suite)
     suite.expect(Field(lookup(L""), "network.domainLower") == "a.test" && !Field(lookup(L""), "network.addresses"), L"没有地址的旧记录照常读取域名");
     const auto dns = Packet(L"Dnsapi", L"DnsQuery_W", EventCategory::Network, L"name=b.test type=16 options=0x0", 0); // 文本记录查询。
     suite.expect(Field(dns, "network.domainLower") == "b.test" && Field(dns, "network.recordType") == "16", L"DnsQuery 的域名与记录类型");
+    const auto load = [](const wchar_t* module, const wchar_t* api, const std::wstring& detail, std::uint64_t bits) { return Packet(module, api, EventCategory::Loader, detail, bits); }; // 加载模块。
+    suite.expect(Field(load(L"Kernel32", L"LoadLibraryExW", L"path=C:\\t\\a b.dll flags=0x800", 0x10), "module.name") == "C:\\t\\a b.dll" &&
+        Field(load(L"ntdll", L"LdrLoadDll", L"path=y.dll search=tagged:0x801 flags=0x0 handle=0x7FF", 0), "module.name") == "y.dll", L"加载接口的模块名");
+    suite.expect(!Field(load(L"Kernel32", L"LoadLibraryW", L"path=C:\\t\\a.dll", 0x10), "module.name"), L"无法确认完整的路径不采用");
     const auto renamed = Packet(L"KernelBase", L"MoveFileExW", EventCategory::File, L"src=C:\\a.tmp dst=C:\\a.exe flags=0x1", 1); // 改名。
     suite.expect(Field(renamed, "file.sourcePath") == "C:\\a.tmp" && Field(renamed, "file.path") == "C:\\a.exe", L"改名前后的路径");
     suite.expect(Field(renamed, "file.moveFlags") == "1", L"改名标志");

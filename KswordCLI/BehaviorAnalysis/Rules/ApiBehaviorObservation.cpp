@@ -490,6 +490,15 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
     if (family == "module-load") {
         // 既有加载器格式经detailLimitChars截断且未归档独立完整性位；保留摘要而不猜完整路径。
         if (detail.starts_with(L"path=")) result.moduleLoadSummary = std::wstring(detail);
+        // 路径后面还有字段并且能完整解析时，路径一定没有被截断，可以作为模块名；
+        // LoadLibraryW/A 的摘要只有路径，仍不采用，它们内部的 LdrLoadDll 会给出完整记录。
+        using E = Encoding;
+        const bool ansiName = api == L"LoadLibraryExA"; // 名称是否来自 ANSI 接口。
+        if (detail.size() + 1 < std::size(packet.detailText) &&
+            (Layout(result, detail, ansiName, {{L"path=", E::Text, "module.name"}, {L" search=", E::Text}, {L" flags=", E::Hex}, {L" handle=", E::Hex}}) ||
+                Layout(result, detail, ansiName, {{L"path=", E::Text, "module.name"}, {L" flags=", E::Hex}}))) {
+            ComparisonFields(result);
+        }
         return result;
     }
     if (detail.empty() || detail.size() + 1 >= std::size(packet.detailText)) {
