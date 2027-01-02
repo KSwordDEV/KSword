@@ -67,7 +67,7 @@ namespace
             line += QStringLiteral("<br><span class=\"small v\">") + writer.value(ReportDisplayPath(data, node.imagePath)) + QStringLiteral("</span>");
         }
         // 该进程触发的行为签名，点击跳到签名说明与依据。
-        const auto chips = SignatureChips(writer, data, node.pid); // 签名标签（已转义）。
+        const auto chips = SignatureChips(writer, data, node.pid, node.creation); // 签名标签（已转义）。
         if (!chips.isEmpty())
         {
             line += QStringLiteral("<br>") + chips;

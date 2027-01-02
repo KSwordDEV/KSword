@@ -326,8 +326,9 @@ namespace ks::behavior_analysis::report::html
     void AppendAttackSection(Writer& writer, const ReportData& data);
     // StatTitle：规则统计的标题（按语言选中文或默认标题，未转义）。
     QString StatTitle(const Writer& writer, const ReportRuleStat& stat);
-    // SignatureChips：某个进程触发的行为签名标签（已转义，带跳转）；没有时为空串。
-    QString SignatureChips(const Writer& writer, const ReportData& data, quint32 pid);
+    // SignatureChips：某个进程实例触发的行为签名标签（已转义，带跳转）；没有时为空串。
+    // creation 为进程创建时间；任意一边未知（0）时只按 PID 对应。
+    QString SignatureChips(const Writer& writer, const ReportData& data, quint32 pid, quint64 creation);
     // ActionCell：事件的“动作”单元格内容（操作类 + API 或事件名，已转义）。
     QString ActionCell(const Writer& writer, const ReportEventRef& event);
     // ObjectCell：事件的“对象”单元格内容（路径、端点或目标进程，已转义）。
