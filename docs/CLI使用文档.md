@@ -222,6 +222,8 @@ IOCTL 失败的 `error:` 原因和其后的 `unsupported / unavailable:` 审计�
 | `analyze network-pcap` | `KswordCLI.exe analyze network-pcap --project PATH --sample UUID --output PATH [--format pcapng\|pcap] --json` | 把采样里的全部 IP 报文导出成一个抓包文件，可以用 Wireshark 打开。默认 `pcapng`，时间精度为 100 纳秒，每个报文带方向和所属进程的注释；`pcap` 为经典格式，时间精度为微秒。不覆盖已有文件，没有可导出的报文时不创建文件并返回退出码 `6`。截断的报文保留原长度，不补数据。 |
 | `analyze file summary` | `KswordCLI.exe analyze file summary --project PATH --sample UUID --json` | 列出采样里的落地文件，同一进程多次写同一路径合并成一项，取最后一份完整内容，`versions` 为保存过的份数。每项给出 MD5、SHA-1、SHA-256、类型、熵与 PE 静态信息。内容只取自归档，超过 128 MiB 的文件只保留归档时的 SHA-256 并报告 `skipped=too-large`。 |
 | `analyze file static` | `KswordCLI.exe analyze file static --path PATH --json` | 对磁盘上的一个文件做静态分析：三种哈希、按内容识别的类型、熵，以及 PE 的架构、节表、导入表哈希、能力与结构异常。不运行文件，不联网。 |
+| `analyze screenshot list` | `KswordCLI.exe analyze screenshot list --project PATH --sample UUID --json` | 列出采集期间保存的窗口截图：时间、进程、窗口标题、尺寸和 SHA-256。只有采集时加了 `--screenshots 1` 才有。 |
+| `analyze screenshot export` | `KswordCLI.exe analyze screenshot export --project PATH --sample UUID --ordinal N --output PATH --json` | 核对摘要后把一张截图存成 PNG 文件，不覆盖已有文件。 |
 
 入口帮助可用 `KswordCLI.exe help analyze`、`KswordCLI.exe help analyze session` 或 `KswordCLI.exe analyze session --help`。两个后端均支持协议协商、项目读写、采样描述和 Stored 归档段检查。`--backend r3` 另提供持续或显式限时的被动 ETW 采样。调用方进程监视状态为 `not-monitored`。
 
@@ -242,6 +244,8 @@ IOCTL 失败的 `error:` 原因和其后的 `unsupported / unavailable:` 审计�
 同采样网络使用同一授权历史，但原来源没有 TID 时只能接受全进程窗口；线程专属流量为 Unknown 并排除，不能借同采样关系推定线程归属。毫秒来源要求整个时间桶落窗，WFP 保留原 100ns FILETIME。检查点保存范围快照、分辨率和累计过滤／未知数，`network-read` 按原检查点核验。此筛选不改变 `endpoint-table-hint/native-pid-hint` 及缺失事件时创建时间的原语义，不添加采集来源、解密或实时控制权。
 
 默认附加、显式起点与同采样追加：`attach --pid PID --creation-filetime N` 和显式 `--target-kind process` 使用同一个原Process请求，无地址时由 `observationOnly` 根owner观察后续应用异常。`attach --tid TID` 从真实线程句柄解析所属进程与双创建代次，可用 `--pid`、`--creation-filetime`、`--thread-creation-filetime` 进一步核对。`--address ADDR` 为进程/线程的可选执行点，不选时保留无断点观察。`attach --shellcode-file FILE --pid PID --creation-filetime N` 读取用户提供的原始字节（1字节至1MiB），默认只监控新建线程；`--whole-process` 才扩为进程范围，`--hold-at-start` 在 Agent/owner Ready 后保留本次创建挂起。每次attach仅生成一个初始目标；显式线程、shellcode或地址目标替换默认解析，不叠加全进程owner或扩大原授权范围。初始目标通过 `initialTarget` 在根 Agent Ready 后提交，requestId 固定为1，追加请求从2开始。初始 PE/PowerShell 继续使用原 `launch`，同样保留根 requestId 1；根状态关联原bootstrap的一次主线程挂起，不再次创建进程或owner。
+
+`api-evidence capture`、`attach`、`launch` 加 `--screenshots 1` 时保存目标窗口的截图，默认关闭。只截目标进程自己的、没有被遮挡的可见窗口，不截半透明窗口和整个桌面，也不向目标发送消息。画面有变化才保存，同一窗口至少间隔一秒，每次采样最多 60 张。回执的 `screenshots` 给出保存数、跳过数和错误；截图失败不影响其它证据。会话接口的 `apiCapture.captureScreenshots` 为同一开关。
 
 普通附加的栈异常观察以 `transferHandoff.explicitTargets` 中requestId=1的真实 `ownerReady` 和 `agentReady` 为准，分别查看 `error`、`stage` 和 `cleanupComplete`。Agent Ready只表示原API来源就绪，不替代原生附加成功；调试占用、权限不足、目标退出或观察owner未Ready不会静默报告完整成功，沿原Handoff不完整状态及CLI失败/partial退出码传播。异常事实、实际Continue与前序关联复用同采样 `raw-native`、正式栈规则、strict回读、精确队首ACK和原清退；用 `analyze execution history/read` 查看 `native.stackBehavior`／`document.stackBehavior`。首次 `transferHandoff` 保留原结果，当前恢复看 `cleanup.handoff`；未结恢复或归档债继续持有原owner和writer。仅在原生owner实际附加后观察事件，不能回溯附加前异常，也不因单次异常、合法栈切换或不精确定位宣称栈破坏、任意对象边界或近全覆盖。合作驻留capture与bound native的既有owner语义不变。
 

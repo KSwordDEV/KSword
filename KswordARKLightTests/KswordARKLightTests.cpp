@@ -593,6 +593,7 @@ int wmain() {
     failures += RunNetworkConversationsTests();
     failures += RunNetworkArchiveTests();
     failures += RunStaticFileFactsTests();
+    failures += RunWindowScreenshotsTests();
     failures += RunStixExportTests();
     failures += RunRuleSelectionTextTests();
     failures += RunMemoryTamperCrossViewTests();

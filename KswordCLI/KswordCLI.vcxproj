@@ -633,6 +633,10 @@
     <ClCompile Include="BehaviorAnalysis\Project\StaticFileFacts.cpp" />
     <ClInclude Include="BehaviorAnalysis\Project\StaticFileFacts.h" />
     <ClCompile Include="BehaviorAnalysis\Project\DroppedFiles.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\WindowScreenshots.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\WindowScreenshots.h" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ScreenshotCommand.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ScreenshotCommand.h" />
     <ClInclude Include="BehaviorAnalysis\Project\DroppedFiles.h" />
     <ClCompile Include="..\shared\evidence\FileType.cpp" />
     <ClInclude Include="..\shared\evidence\FileType.h" />

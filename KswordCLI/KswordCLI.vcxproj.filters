@@ -519,6 +519,10 @@
     <ClCompile Include="BehaviorAnalysis\Project\StaticFileFacts.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClInclude Include="BehaviorAnalysis\Project\StaticFileFacts.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClCompile Include="BehaviorAnalysis\Project\DroppedFiles.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\WindowScreenshots.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClInclude Include="BehaviorAnalysis\Project\WindowScreenshots.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
+    <ClCompile Include="BehaviorAnalysis\Cli\ScreenshotCommand.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClInclude Include="BehaviorAnalysis\Cli\ScreenshotCommand.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Project\DroppedFiles.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClCompile Include="..\shared\evidence\FileType.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClInclude Include="..\shared\evidence\FileType.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>

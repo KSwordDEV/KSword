@@ -1335,6 +1335,9 @@ Result CaptureEvidence(const Args& args, bool attached, bool launch = false, Ses
     if (args.has(L"--kernel-thread-source") && !autoTransfer)
         return Failure(1, L"kernel-thread-source-requires-auto-transfer");
     const bool captureKernelThreads = args.has(L"--kernel-thread-source") && args.get(L"--kernel-thread-source") == L"1";
+    if (args.has(L"--screenshots") && args.get(L"--screenshots") != L"0" && args.get(L"--screenshots") != L"1")
+        return Failure(1, L"invalid-screenshots");
+    const bool captureScreenshots = args.has(L"--screenshots") && args.get(L"--screenshots") == L"1"; // 目标窗口截图，默认关闭。
     const bool holdBreakpointExceptions = args.has(L"--hold-breakpoint-exceptions");
     if (holdBreakpointExceptions && !autoTransfer)
         return Failure(1, L"hold-breakpoint-exceptions-requires-auto-transfer");
@@ -1486,6 +1489,7 @@ Result CaptureEvidence(const Args& args, bool attached, bool launch = false, Ses
         request.rawOptions = rawOptions; // PE及PowerShell沿相同启动封装传递，不能丢回Agent默认。
         request.holdBreakpointExceptions = holdBreakpointExceptions;
         request.captureKernelThreads = captureKernelThreads;
+        request.captureScreenshots = captureScreenshots;
         if (targetStdio)
         {
             request.onProcessCreated = [&](HANDLE process) { return targetStdio->Start(process); };
@@ -1537,6 +1541,7 @@ Result CaptureEvidence(const Args& args, bool attached, bool launch = false, Ses
         request.rawOptions = rawOptions; // 根实际发布并沿Handoff继承，不仅写入计划metadata。
         request.holdBreakpointExceptions = holdBreakpointExceptions;
         request.captureKernelThreads = captureKernelThreads;
+        request.captureScreenshots = captureScreenshots;
         (void)project::CaptureAttachedApi(document, request,
             cancel, onReady, onCommitted, onTransfers, onStartup, onControl, &run); // 返回值复制失败仍由原槽持有来源。
     }
@@ -1544,7 +1549,7 @@ Result CaptureEvidence(const Args& args, bool attached, bool launch = false, Ses
     {
         (void)project::CaptureCooperativeApi(document, {pid, creation, duration, title, revision, captureEtw,
             project::ApiCaptureMode::CooperativeResident, {}, autoTransfer, networkTraffic, transferControl, filters.pre, networkFilter,
-            etwFilter, {}, rawOptions, holdBreakpointExceptions, captureKernelThreads},
+            etwFilter, {}, rawOptions, holdBreakpointExceptions, captureKernelThreads, captureScreenshots},
             cancel, onReady, onCommitted, onTransfers, onStartup, onControl, &run);
     }
     transferReader.Stop();
@@ -1615,6 +1620,7 @@ Result CaptureEvidence(const Args& args, bool attached, bool launch = false, Ses
         {L"imageFollow", CaptureReceiptJson(run.imageFollow)},
         {L"imageIntegrityExitCode", run.imageIntegrityRequested ? Json::number(run.imageIntegrityExitCode) : Json{}},
         {L"networkTraffic", CaptureReceiptJson(project::ApiCaptureNetworkJson(run.networkTraffic))},
+        {L"screenshots", CaptureReceiptJson(run.screenshots)},
         {L"residentVerified", Json::boolean(captured.reusedResident)},
         {L"captureMode", Json::string(launch ? L"launched-r3-attachment" : attached ? L"explicit-r3-attachment" : L"cooperative-resident")},
         {L"launch", launched ? CaptureReceiptJson(project::LaunchedApiProgressJson(*launched)) : Json{}},
@@ -1785,7 +1791,8 @@ Result RunSessionApiEvidence(project::ProjectDocument& document, const Args& arg
 std::wstring ApiThreadControlNotes()
 {
     // 与全局/成员控制共用原4KiB文件槽；八字段必须来自本轮实际worker状态。
-    return L" --kernel-thread-source 0|1 requires --auto-transfer. Default 0 uses API-based discovery and reports transferHandoff.captureKernelThreads=false, without kernel notification coverage or backfilling missed API calls. Explicit 1 additionally requests the existing kernel thread notification source; driver unavailability then remains incomplete. It does not change --agent-etw or other completeness checks. "
+    return L" --screenshots 1 saves pictures of the target's own visible windows into the same sample, default 0. Only uncovered windows of authorized targets are copied from the screen, no message is sent to them, and at most 60 changed pictures are kept; read them with analyze screenshot."
+        L" --kernel-thread-source 0|1 requires --auto-transfer. Default 0 uses API-based discovery and reports transferHandoff.captureKernelThreads=false, without kernel notification coverage or backfilling missed API calls. Explicit 1 additionally requests the existing kernel thread notification source; driver unavailability then remains incomplete. It does not change --agent-etw or other completeness checks. "
         L"--hold-breakpoint-exceptions requires --auto-transfer and explicitly freezes ordinary STATUS_BREAKPOINT retention for this capture's process-scoped owners before creation. Default is false, including when --auto-transfer is enabled. Thread-scoped owners keep their original scope; bootstrap, loader, helper and Ready checks are unchanged. targets[].holdBreakpointExceptions reports the actual site policy. Ordinary breakpoint exceptions remain Held until an explicit execution Resume or original Close; automatic trace and global/member Resume never consume them. "
         L"The same --transfer-control document also accepts a threads array. Each entry requires sampleId, sessionId, epoch, backendInstanceId, pid, processCreation, tid, threadCreation, revision and action. Read sampleId/sessionId/epoch/backendInstanceId together from one live transferHandoff.targets entry, mapping targetPid/targetCreationFileTime to pid/processCreation; pair it with the verified tid/threadCreation from that same process instance. "
         L"The owner fields come from the original native member, including while running; do not combine explicitTargets, retiredTargets, memberControls or a controller/Agent session to fill missing fields. Native execution-group control.query already returns each original identity in members[].owner and sessionToken.owner; it is not a separate owner for an API capture. "
@@ -1821,7 +1828,7 @@ void RegisterApiMonitorEvidenceCommands()
     capture.path = L"analyze api-evidence capture";
     capture.syntax = L"KswordCLI.exe analyze api-evidence capture --project PATH --title TITLE --pid PID --creation-filetime VALUE --confirm [--auto-transfer] [--transfer-control PATH] [--network-traffic raw-socket|existing-wfp] [--agent-etw 0|1] [--duration-ms MS] [--startup-progress 1] [--capture-progress 1] [--json]";
     capture.syntax += L" [--filter-file PATH] [--network-filter-file PATH] [--etw-filter-file FILE] [--target-control FILE]";
-    capture.syntax += L" [--options-file PATH] [--hold-breakpoint-exceptions] [--kernel-thread-source 0|1]";
+    capture.syntax += L" [--options-file PATH] [--hold-breakpoint-exceptions] [--kernel-thread-source 0|1] [--screenshots 0|1]";
     capture.options = L"Requires an existing project, an explicitly selected cooperative target with the resident product Agent, "
                        L"and its private KSWORD_APIMON_COOPERATIVE_SESSION_V1 directory.";
     capture.options += L" --options-file PATH freezes only [monitor] enable_raw_fallback, raw_use_default_denylist, raw_modules, raw_denylist and capture_call_stack for the root and every recursive Agent. Missing keys use dedicated typed hooks, disable export-wide Raw fallback and call stacks, and keep smart filtering configured. Set enable_raw_fallback=1 explicitly for Raw coverage; capture_call_stack accepts only 0 or 1. Explicit values and empty lists are preserved. Other INI options are not imported.";
@@ -1854,7 +1861,7 @@ void RegisterApiMonitorEvidenceCommands()
     launch.path = L"analyze api-evidence launch";
     launch.syntax = L"KswordCLI.exe analyze api-evidence launch --project PATH --title TITLE [--exe PATH | --powershell-command TEXT] [--arguments TEXT] [--administrator] [--explorer-parent] [--hold-at-start] --confirm [--rva RVA] [--auto-transfer] [--transfer-control PATH] [--network-traffic raw-socket|existing-wfp] [--agent-etw 0|1] [--duration-ms MS] [--startup-progress 1] [--capture-progress 1] [--json]";
     launch.syntax += L" [--filter-file PATH] [--network-filter-file PATH] [--etw-filter-file FILE] [--target-control FILE]";
-    launch.syntax += L" [--options-file PATH] [--hold-breakpoint-exceptions] [--kernel-thread-source 0|1] [--stdio pipe|console]";
+    launch.syntax += L" [--options-file PATH] [--hold-breakpoint-exceptions] [--kernel-thread-source 0|1] [--screenshots 0|1] [--stdio pipe|console]";
     launch.summary = L"Launch an AMD64 EXE or system PowerShell suspended, hand its entry stop to the product Agent, then archive API calls.";
     launch.options = L"Select an existing project and a plain EXE, or use --powershell-command TEXT to start the system PowerShell with an encoded command. --exe and --powershell-command are mutually exclusive. Without --administrator, actively launch with a non-elevated token even when KSwordCLI is elevated; failure to obtain this token rejects the launch. Optional --arguments TEXT, --administrator, --explorer-parent and --hold-at-start select arguments, elevation, the real Explorer parent and user-retained suspension. Optional nonzero --rva overrides PE AddressOfEntryPoint. No cooperative exports or manually supplied PID are required. Duration: uint32 milliseconds, 0 until cancellation or exit and positive values finite after Ready (default 3,000); no 120-second cap.";
     launch.options += L" --filter-file PATH freezes Qt API pre (reject) rules before startup; replay applies post (hide) rules. --network-filter-file PATH requires --network-traffic and imports Qt wireshark.cfg. ETW is enabled by default for all existing providers; --agent-etw 0 disables it. --etw-filter-file FILE uses the existing Qt ETW v1/v2 pre rules before same-sample archival and conflicts with --agent-etw 0; omission accepts all events.";

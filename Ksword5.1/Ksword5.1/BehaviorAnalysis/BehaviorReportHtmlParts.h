@@ -357,6 +357,8 @@ namespace ks::behavior_analysis::report::html
     QString ObjectCell(const Writer& writer, const ReportData& data, const ReportEventRef& event);
     // AppendObjectsSection：文件、注册表、模块、服务活动（值得关注的展开，常见活动折叠）。
     void AppendObjectsSection(Writer& writer, const ReportData& data);
+    // AppendScreenshotsSection：采集期间保存的窗口截图；没有截图时不写。
+    void AppendScreenshotsSection(Writer& writer, const ReportData& data);
     // AppendFilesSection：文件分析：监控目标的静态信息与落地文件。
     void AppendFilesSection(Writer& writer, const ReportData& data);
     // AppendIocDownloads：IOC 清单的 CSV 与 STIX 2.1 下载链接；没有可分享的内容时不写。

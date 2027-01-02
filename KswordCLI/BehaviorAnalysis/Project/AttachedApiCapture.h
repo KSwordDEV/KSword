@@ -23,6 +23,7 @@ struct AttachedApiRequest {
     ApiRawCaptureOptions rawOptions; // 本轮冻结的四项Raw观察配置，空值使用共享默认。
     bool holdBreakpointExceptions = false; // 原auto-transfer owner的显式普通断点策略。
     bool captureKernelThreads = false; // 同一采样冻结的来源选择；内核通知须显式启用。
+    bool captureScreenshots = false; // 保存目标窗口截图，默认关闭。
 };
 // 在原工作线程借用document；输入精确实例、确认及可选原sample，输出原采集/归档完整回执。
 // boundSampleId为空沿用独立采样；非空由同一核心核验原API流未使用，不另开writer。

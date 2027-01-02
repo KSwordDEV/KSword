@@ -4,6 +4,7 @@
 #include "BehaviorReportFiles.h"
 #include "BehaviorReportIoc.h"
 #include "BehaviorReportPackets.h"
+#include "BehaviorReportScreenshots.h"
 #include "BehaviorReportRefine.h"
 #include "BehaviorReportSignatures.h"
 #include "BehaviorReportStory.h"
@@ -796,9 +797,9 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
         return data;
     }
 
-    // 7) 落地文件与目标映像：目标在导出时现算哈希与签名（只对本地盘符路径）。
+    // 7) 窗口截图、落地文件与目标映像：目标在导出时现算哈希与签名（只对本地盘符路径）。
     notify(ReportStage::HashFiles, 0);
-    if (!CollectReportFiles(request, snapshot, isCanceled, collector, data))
+    if (!CollectReportScreenshots(request, isCanceled, data) || !CollectReportFiles(request, snapshot, isCanceled, collector, data))
     {
         data.canceled = true;
         return data;

@@ -28,6 +28,7 @@ CooperativeApiReceipt CaptureAttachedApi(ProjectDocument& document, const Attach
     configuredCapture.rawOptions = target.rawOptions; // 显式关闭和自定义列表沿原根请求发布，不重建默认。
     configuredCapture.holdBreakpointExceptions = target.holdBreakpointExceptions;
     configuredCapture.captureKernelThreads = target.captureKernelThreads;
+    configuredCapture.captureScreenshots = target.captureScreenshots;
     return CaptureCooperativeApi(document, configuredCapture, cancel, onReady, onCommitted, onTransfers,
         onStartup, onControl, retainedReceipt);
 }

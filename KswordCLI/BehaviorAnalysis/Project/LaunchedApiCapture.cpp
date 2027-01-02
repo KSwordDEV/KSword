@@ -582,7 +582,7 @@ LaunchedApiReceipt CaptureLaunchedApi(ProjectDocument& document, const LaunchedA
                 request.captureAgentEtw, ApiCaptureMode::ExplicitAttachment, {}, request.autoTransfer,
                   request.networkTraffic, control, request.preFilter, request.networkAcceptPacket,
                    request.etwAcceptRecord, rootTarget, effective.rawOptions, request.holdBreakpointExceptions,
-                   request.captureKernelThreads}, cancel,
+                   request.captureKernelThreads, request.captureScreenshots}, cancel,
             [&](std::uint64_t session, std::uint64_t revision) {
                 if (!bootstrap.ResumeMain(session, revision, startup, cancel,
                     request.holdAtStart || rootPaused(control->Read())))

@@ -92,6 +92,7 @@ struct CooperativeApiRequest {
     ApiRawCaptureOptions rawOptions; // 四项Raw及capture_call_stack，沿原完整map冻结/递归传递。
     bool holdBreakpointExceptions = false; // 明确auto-transfer策略；创建原owner前冻结，缺省关闭。
     bool captureKernelThreads = false; // 无驱动API发现为默认；显式开启才要求内核通知来源。
+    bool captureScreenshots = false; // 保存目标窗口截图；只截目标自己的未遮挡窗口，默认关闭。
 };
 
 // 同采样 ETW 的启动、清退及封段回执，独立于 API 管道。
@@ -186,6 +187,7 @@ struct CooperativeApiReceipt {
     bool imageFollowIncomplete = false;
     int imageFollowExitCode = 0;
     std::optional<NetworkTrafficCaptureReceipt> networkTraffic; // 原sample的网络源、字节及清退事实。
+    Evidence::JsonValue screenshots; // 窗口截图的保存数、跳过数与错误；没有请求时为 null。失败不影响其它证据。
     CooperativeApiLiveTarget requestedTarget; // 请求强身份独立保存，未准入时不冒充已核验对象。
     const char* failureStage = nullptr; // 保留第一个CLI worker故障，与原capture和各来源清退结果分开。
     DWORD failureError = ERROR_SUCCESS;

@@ -1237,7 +1237,7 @@ PassiveApiCaptureReceipt PassiveApiCaptureOwner::collectCooperative(const ks::wi
                   preFilter, networkFilter, m_request.etwAcceptRecord,
                   {m_request.arguments.toStdWString(), m_request.administrator, m_request.explorerParent,
                       m_request.explicitLaunchIdentity}, m_request.holdAtStart, m_request.powerShellCommand.toStdWString(),
-                  m_request.rawOptions},
+                  m_request.rawOptions, false, false, m_request.captureScreenshots},
             m_stop, ready, committed, transferred, startupProgress, [&](const project::LaunchedApiProgress& progress) {
                 if (progress.launch)
                 {
@@ -1275,10 +1275,14 @@ PassiveApiCaptureReceipt PassiveApiCaptureOwner::collectCooperative(const ks::wi
         (void)project::CaptureCooperativeApi(document,
             {m_request.pid, m_request.creationTime, durationMs, title, revision, m_request.captureAgentEtw, mode, {},
                  m_request.autoTransfer, m_request.networkTraffic, m_transferControl, preFilter, networkFilter,
-                  m_request.etwAcceptRecord, m_request.initialTarget, m_request.rawOptions},
+                  m_request.etwAcceptRecord, m_request.initialTarget, m_request.rawOptions, false, false, m_request.captureScreenshots},
             m_stop, ready, committed, transferred, startupProgress, controlProgress, &run);
     }
     out.fileArtifactCount = Count(run.transfers.fileArtifacts, "publishedCount"); // 最后一段文件快照也保留独立已发布水位。
+    if (!run.screenshots.isNull())
+    {
+        out.screenshots = QString::fromStdString(Ksword::Evidence::WriteJson(run.screenshots)); // 截图失败只在详情里说明，不影响其它证据。
+    }
     if (m_request.captureAgentEtw || run.etw)
     {
         out.agentEtw = QString::fromStdString(Ksword::Evidence::WriteJson(project::ApiCaptureEtwJson(run.etw)));

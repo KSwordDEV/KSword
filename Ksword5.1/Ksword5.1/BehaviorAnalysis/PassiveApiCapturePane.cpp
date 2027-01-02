@@ -189,6 +189,8 @@ PassiveApiCapturePane::PassiveApiCapturePane(QWidget* parent) : QWidget(parent)
     m_captureAgentEtw = new QCheckBox(this);
     m_captureAgentEtw->setObjectName(QStringLiteral("behavior_analysis_api_capture_agent_etw"));
     m_captureAgentEtw->setChecked(true); // 默认沿用 ETW 监控页的订阅与前置规则。
+    m_captureScreenshots = new QCheckBox(this); // 默认关闭：截图会把窗口里的内容存进项目。
+    m_captureScreenshots->setObjectName(QStringLiteral("behavior_analysis_api_capture_screenshots"));
     m_autoTransfer = new QCheckBox(this);
     m_autoTransfer->setObjectName(QStringLiteral("behavior_analysis_api_auto_transfer"));
 
@@ -288,6 +290,7 @@ void PassiveApiCapturePane::start()
     const bool live = !follow; // 实时监控（启动、附加、连接）与文件跟随的选项不同。
     request.durationMs = live ? static_cast<quint32>(m_duration->value()) * 1000 : 0;
     request.autoTransfer = live && m_autoTransfer->isChecked(); // 文件跟随不授予原生控制策略。
+    request.captureScreenshots = live && m_captureScreenshots->isChecked(); // 文件跟随没有可截图的目标。
     request.captureAgentEtw = live && m_captureAgentEtw->isChecked(); // 文件跟随只保留勾选草稿，不提交ETW来源。
     if (live && request.captureAgentEtw)
     {
@@ -672,7 +675,7 @@ void PassiveApiCapturePane::updateControls()
         (m_currentReceipt.captureRecoveryPending && !m_currentReceipt.captureRecoveryInProgress);
     // 运行期间采集选项冻结，下一次开始时才生效。
     for (QWidget* option : {static_cast<QWidget*>(m_duration), static_cast<QWidget*>(m_networkTraffic),
-        static_cast<QWidget*>(m_captureAgentEtw), static_cast<QWidget*>(m_autoTransfer)})
+        static_cast<QWidget*>(m_captureAgentEtw), static_cast<QWidget*>(m_captureScreenshots), static_cast<QWidget*>(m_autoTransfer)})
     {
         option->setEnabled(!m_busy);
     }
@@ -749,6 +752,10 @@ ks::ui::FieldDocument PassiveApiCapturePane::receiptDocument() const
         if (!m_currentReceipt.agentEtw.isEmpty())
         {
             document.field(QStringLiteral("ETW 记录状态（原始）"), m_currentReceipt.agentEtw); // 原规范全文留在唯一字段源。
+        }
+        if (!m_currentReceipt.screenshots.isEmpty())
+        {
+            document.field(QStringLiteral("窗口截图状态（原始）"), m_currentReceipt.screenshots);
         }
         if (request.launched)
         {
@@ -967,6 +974,8 @@ void PassiveApiCapturePane::retranslate()
     m_networkTraffic->setToolTip(sourceText(QStringLiteral("网络记录与 API 记录保存在同一采样；报文按 PID 归到进程，不解密 HTTPS。")));
     m_captureAgentEtw->setText(sourceText(QStringLiteral("同时采集 ETW 事件")));
     m_captureAgentEtw->setToolTip(sourceText(QStringLiteral("订阅默认 ETW 来源和监控组件事件，沿用“ETW 监控”页的前置筛选；结果保存在同一采样。")));
+    m_captureScreenshots->setText(sourceText(QStringLiteral("保存目标窗口截图")));
+    m_captureScreenshots->setToolTip(sourceText(QStringLiteral("只截目标程序没有被遮挡的窗口，画面变化时保存，最多 60 张；截图会写进项目和报告。")));
     m_autoTransfer->setText(sourceText(QStringLiteral("自动跟踪被注入的目标")));
     m_autoTransfer->setToolTip(sourceText(QStringLiteral("目标向其它进程写入并执行代码时，自动在新目标设执行断点并加入监控；命中后保存现场并自动继续。")));
     renderReceipt();

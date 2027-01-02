@@ -931,6 +931,8 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\DroppedFiles.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\DroppedFiles.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="..\..\shared\evidence\FileType.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="..\..\shared\evidence\FileType.h"><Filter>Header Files</Filter></ClInclude>
@@ -1169,6 +1171,9 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlPackets.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlFiles.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportFiles.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportScreenshots.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlScreenshots.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportScreenshots.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportFiles.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportPackets.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportPackets.h"><Filter>Header Files</Filter></ClInclude>

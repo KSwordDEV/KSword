@@ -10,6 +10,7 @@
 #include "ApiTransferEvidence.h"
 #include "CapturedProcessImage.h"
 #include "FileArtifact.h"
+#include "WindowScreenshots.h"
 #include "ProcessImageIntegrityScan.h"
 #include "CooperativeApiRuleReplay.h"
 #include "../Control/ApiStackSymbols.h"
@@ -938,6 +939,12 @@ CooperativeApiReceipt CaptureCooperativeApi(ProjectDocument& document, const Coo
     };
     ProjectApiCheckpoint checkpoint; // 仅在刷盘、逐字节回读并发布标记后推进。
     FileArtifactWriter fileArtifacts(document, out.sample.sampleId, &cancel); // 原writer和取消源，完整分块归档，无新采集器。
+    std::optional<WindowScreenshotRecorder> screenshots; // 请求了截图时才创建；离开本函数前一定停止。
+    if (target.captureScreenshots)
+    {
+        try { screenshots.emplace(document, out.sample.sampleId); }
+        catch (...) { out.screenshots = JsonValue::makeObject({{"error", JsonValue::makeString("thread-unavailable")}}); } // 线程建不起来时照常采集其它证据。
+    }
     ProcessImageIntegrityCursor imageMemoryCursor; // Used only while handoff is absent or before its first payload.
     Detection::ApiTransferChain transferChain({document.Info()->projectId, out.sample.sampleId, {}, {}});
     JsonValue plan; // 由首个核验原包绑定实际管道会话。
@@ -1589,6 +1596,11 @@ CooperativeApiReceipt CaptureCooperativeApi(ProjectDocument& document, const Coo
         {
             network->Poll();
         }
+        if (screenshots)
+        {
+            for (const auto& member : controlProgress.targets) screenshots->AddTarget(member.pid, member.creationFileTime); // 含后来接管的子进程。
+            screenshots->Poll();
+        }
         flushEtw(false, {});
         publishProgress(false); // 三路更新后发布同轮值；无API包也不需要额外线程或读盘。
         }
@@ -1676,6 +1688,15 @@ CooperativeApiReceipt CaptureCooperativeApi(ProjectDocument& document, const Coo
             recordException("api-transfer-cleanup"); // 诊断分配不得跳过网络与ETW的独立停止。
         }
         out.capture.cancelled = out.capture.cancelled || cancel.load();
+    }
+    if (screenshots)
+    {
+        try
+        {
+            screenshots->Stop(); // 采集区间已经结束，写完剩余的图。
+            out.screenshots = screenshots->Status();
+        }
+        catch (...) { recordException("window-screenshots"); }
     }
     if (!controlProgress.closing)
     {

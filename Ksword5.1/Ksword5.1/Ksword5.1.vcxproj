@@ -474,6 +474,8 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.cpp" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\StaticFileFacts.h" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\DroppedFiles.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\DroppedFiles.h" />
     <ClCompile Include="..\..\shared\evidence\FileType.cpp" />
     <ClInclude Include="..\..\shared\evidence\FileType.h" />
@@ -683,6 +685,9 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlPackets.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlFiles.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportFiles.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportScreenshots.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlScreenshots.cpp" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportScreenshots.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportFiles.h" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportPackets.cpp" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportPackets.h" />

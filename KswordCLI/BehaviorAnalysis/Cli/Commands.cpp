@@ -10,6 +10,7 @@
 #include "ImageMemoryIntegrityCommand.h"
 #include "ImageProcessScanCommand.h"
 #include "FileArtifactCommand.h"
+#include "ScreenshotCommand.h"
 #include "NetworkCaptureCommand.h"
 #include "NativeExecutionCommand.h"
 #include "NativeSectionMapCommand.h"
@@ -207,6 +208,7 @@ void RegisterCommands() {
     RegisterImageMemoryIntegrityCommand();
     RegisterImageProcessScanCommand();
     RegisterFileArtifactCommands();
+    RegisterScreenshotCommands();
     RegisterBreakpointCommand();
     RegisterApplicationExceptionCommand();
     RegisterProcessGroupCommand();

@@ -178,6 +178,8 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\FileArtifactCodec.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\FileArtifactExport.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\FileArtifactWriter.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.cpp" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.h" />
     <ClCompile Include="..\shared\evidence\FileType.cpp" />
     <ClInclude Include="..\shared\evidence\FileType.h" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProcessImageIntegrityScan.cpp" />
