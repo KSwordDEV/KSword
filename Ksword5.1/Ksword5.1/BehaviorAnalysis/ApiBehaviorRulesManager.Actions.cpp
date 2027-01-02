@@ -295,6 +295,7 @@ namespace
                     m_catalog.hash = result.hash;
                     m_catalog.presetSet = result.presetSet;
                     m_catalog.expressionProfile = result.expressionProfile;
+                    m_catalog.warnings = result.warnings;
                     m_catalog.valid = true;
                     m_snapshot = result.text;
                 }

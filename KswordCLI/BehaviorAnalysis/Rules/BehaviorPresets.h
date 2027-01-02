@@ -76,6 +76,9 @@ struct ApiPresetDatabase {
     std::string presetSet; // 本次加载的规则版本。
     std::string sourceSha256; // 实际解析文件字节的 SHA-256（小写十六进制）；加载失败为空，本轮冻结。
     std::string error; // 加载失败的诊断；成功时为空。
+    // warnings：加载通过但需要提醒的诊断码，例如 rules-profile-ambiguous-family/<分组>/<分类>
+    //（同一分类被多条分类规则同时匹配，求值时按文件里先出现的一条处理）。不影响规则运行。
+    std::vector<std::string> warnings;
     std::array<std::vector<ApiPresetDefinition>, 2> profiles; // 汇总、细分两个回放配置。
     std::vector<ApiPresetDefinition> behaviorRules; // 同一观测按文件顺序保留全部命中，首条另供兼容摘要。
     std::string expressionProfile = "predicate-expr-v2"; // 旧规则文件未声明时保持原准入。

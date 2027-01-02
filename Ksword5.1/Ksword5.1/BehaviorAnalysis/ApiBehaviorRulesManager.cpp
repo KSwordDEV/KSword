@@ -456,6 +456,11 @@ namespace
                 {
                     catalog += QLatin1Char('\n') + sourceText(QStringLiteral("JSON 已修改，列表显示的是上次检查通过的规则。"));
                 }
+                // 加载通过但需要提醒的诊断（例如分类规则重叠）逐条列在下面，规则照常运行。
+                for (const auto& warning : m_catalog.warnings)
+                {
+                    catalog += QLatin1Char('\n') + RuleProfileErrorText(warning);
+                }
             }
         }
         else if (!m_catalog.sourcesError.isEmpty())

@@ -552,7 +552,13 @@ Result RunCatalog(const Args& args)
         return {4, Json::object({{L"status", Json::string(L"rule-profile-unavailable")},
             {L"source", Json::string(source)}, {L"configError", Json::string(Wide(database.error))}}), {}};
     }
+    // warnings：加载通过但需要提醒的诊断（例如同一分类被多条分类规则同时匹配，按文件里先出现的一条处理）。
+    std::vector<std::wstring> warnings; // 提示诊断码。
+    for (const auto& warning : database.warnings) {
+        warnings.push_back(Wide(warning));
+    }
     return {0, Json::object({{L"presetSet", Json::string(Wide(database.presetSet))},
+        {L"warnings", Json::strings(warnings)},
         {L"expressionProfile", Json::string(Wide(database.expressionProfile))},
         {L"sourceSha256", Json::string(Wide(database.sourceSha256))},
         {L"source", Json::string(source)}, {L"scope", Json::string(L"verified-single-api-observation")},
@@ -599,6 +605,7 @@ void RegisterApiRuleReplayCommand()
     catalog.options += L" sourceRules independently reports the adjacent Sigma/YARA IR package hash, loadError, full prepared catalog and unsupported inventory. A usable legacy profile does not imply a usable source package.";
     catalog.notes = L"Lists rule IDs, predicates, fields, typedFields with types/sources/missing quality, expressionProfile, evidence scope and sourceSha256 of the parsed file bytes. No project or live source is opened.";
     catalog.notes += L" An explicit --rules file is never installed or applied to an active sample. Invalid files return exit 4 with configError; no fallback profile is substituted.";
+    catalog.notes += L" warnings lists non-fatal findings such as rules-profile-ambiguous-family/<group>/<family>: several classification rules match one family and the first one in file order is used.";
     // 三端使用同一预置表达式准备器；文本比较范围由该采样字段目录决定，不新增采集字段。
     catalog.notes += L" Profile v3 also accepts == and != between two registered text fields, such as file.path == file.sourcePath. Comparisons are case-sensitive; missing, truncated or failed reads yield Unknown. Two explicit nulls compare equal; null and known empty text differ. Other text operators still take literal patterns. Legacy v1/v2 keep field-to-literal syntax.";
     catalog.notes += L" sandboxRules retains legacy converted api.call branches. sandboxOriginalRules lists product display titles and summaries alongside unchanged originalRule declarations, provenance and preparation diagnostics. Optional sandboxOriginalRules.displayText overrides only those display strings by source rule ID; original conditions and source fileSha256 remain unchanged, while sourceSha256 identifies the full current profile. Original declarations take precedence for the same source rule ID. API, ETW and network events use same-record collected fields; missing inputs, unsupported declarations and budget exhaustion remain Unknown. Loading a declaration does not establish source coverage. behaviorMatchMode is all-known-true; behavior remains the legacy first summary and behaviors retains every known-true match with source metadata and basis.";

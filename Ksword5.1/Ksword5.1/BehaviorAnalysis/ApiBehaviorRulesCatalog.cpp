@@ -208,6 +208,11 @@ namespace
         result.valid = true;
         result.presetSet = Wide(database.presetSet);
         result.expressionProfile = Wide(database.expressionProfile);
+        result.warnings.clear();
+        for (const auto& warning : database.warnings)
+        {
+            result.warnings.append(Wide(warning));
+        }
         AppendDefinitions(result, positions, database.profiles[0], QStringLiteral("/profiles/grouped"), QStringLiteral("grouped"));
         AppendDefinitions(result, positions, database.profiles[1], QStringLiteral("/profiles/by-category"), QStringLiteral("by-category"));
         AppendDefinitions(result, positions, database.behaviorRules, QStringLiteral("/behaviorRules"), QStringLiteral("behaviorRules"));

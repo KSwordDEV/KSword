@@ -309,10 +309,10 @@ namespace
         {
             return tr(QStringLiteral("规则 %1 使用了不支持的证据级别（%2）")).arg(parts.value(1), code);
         }
-        // 码形如 rules-profile-ambiguous-family/<分组>/<分类名>：第三段是分类名，不是序号。
+        // 码形如 rules-profile-ambiguous-family/<分组>/<分类名>：第三段是分类名，不是序号；这是提示，规则照常运行。
         if (base == QLatin1String("rules-profile-ambiguous-family") && parts.size() == 3)
         {
-            return tr(QStringLiteral("规则分组“%1”里有多条分类规则同时匹配 %2，每个分类只能对应一条规则（%3）"))
+            return tr(QStringLiteral("规则分组“%1”里有多条分类规则同时匹配 %2，按文件里先出现的一条处理（%3）"))
                 .arg(group, parts.value(2), code);
         }
         return {};

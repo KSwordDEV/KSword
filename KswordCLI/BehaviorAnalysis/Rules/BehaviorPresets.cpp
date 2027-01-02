@@ -166,12 +166,13 @@ std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
 }
 
 // CheckAmbiguousFamilies：
-// - 作用：分类配置里每条线索只能归入一个分类（求值时匹配两条会整页判为规则无效）；
-//   这里在加载时就把“同一个分类被多条规则同时匹配”找出来，报可定位的诊断；
-// - 做法：从本组谓词里收集出现过的 api.family 字面量，逐个代入全部规则求值，命中超过一条即报错；
+// - 作用：找出“同一个分类被本组多条分类规则同时匹配”的情况，记成提示，不拒绝加载；
+//   求值时这类调用按文件里先出现的那条分类规则处理（见 AnalyzePresetRows）；
+// - 做法：从本组谓词里收集出现过的 api.family 字面量，逐个代入全部规则求值，命中超过一条即记一条提示；
 // - 传入 definitions：已解析并准备好谓词的本组规则；group：分组名，只用于拼诊断码；
-// - 传出：空串表示通过；否则为 rules-profile-ambiguous-family/<分组>/<分类名>。
-std::string CheckAmbiguousFamilies(const std::vector<ApiPresetDefinition>& definitions, std::string_view group)
+// - 传出 warnings：追加 rules-profile-ambiguous-family/<分组>/<分类名>，每个分类一条。
+void CheckAmbiguousFamilies(const std::vector<ApiPresetDefinition>& definitions, std::string_view group,
+    std::vector<std::string>& warnings)
 {
     constexpr std::string_view marker = "api.family == \""; // 谓词里分类字面量的前缀。
     std::set<std::string> families; // 本组出现过的分类名（去重、有序，诊断稳定）。
@@ -201,10 +202,9 @@ std::string CheckAmbiguousFamilies(const std::vector<ApiPresetDefinition>& defin
             }
         }
         if (matched > 1) {
-            return "rules-profile-ambiguous-family/" + std::string(group) + "/" + family;
+            warnings.push_back("rules-profile-ambiguous-family/" + std::string(group) + "/" + family);
         }
     }
-    return {};
 }
 
 // 丢弃任何部分解析的规则，同时返回可定位失败原因的诊断。
@@ -595,15 +595,16 @@ ApiPresetReport AnalyzePresetRows(const ApiPresetDatabase& database, std::span<c
         lastSource = row.sourceSequence;
         const FieldSample field{"api.family", Quality::Known, row.family}; // 单条线索的已确认分类。
         const PredicateInput classificationInput{std::span(&field, 1)};
-        std::string_view ruleId; // 每条线索在当前预置表内应有且仅有一个归属。
+        std::string_view ruleId; // 每条线索的归属：取文件里先匹配的那条分类规则。
         for (const auto& preset : presets) {
             const auto evaluation = EvaluatePredicate(preset.prepared, Phase::Observation, classificationInput);
             if (evaluation.fault != EvaluationFault::None || evaluation.truth == Truth::Unknown) {
                 return {ApiPresetError::InvalidInput, verifiedClueRows, 0, {}};
             }
             if (evaluation.truth == Truth::True) {
+                // 已有先出现的分类规则命中：沿用它，后面重叠的规则不再改归属（加载时已记成提示）。
                 if (!ruleId.empty()) {
-                    return {ApiPresetError::InvalidPreset, verifiedClueRows, 0, {}};
+                    continue;
                 }
                 ruleId = preset.description.ruleId;
             }
@@ -1043,10 +1044,8 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
                 !error.empty()) {
                 return ProfileError(std::move(error));
             }
-            // 同一分类被多条分类规则同时匹配时，求值会把整页判为规则无效；加载时就报出是哪个分类。
-            if (auto error = CheckAmbiguousFamilies(*target, profile); !error.empty()) {
-                return ProfileError(std::move(error));
-            }
+            // 同一分类被多条分类规则同时匹配：只记提示，求值按文件里先出现的一条处理，不拒绝整份规则。
+            CheckAmbiguousFamilies(*target, profile, database.warnings);
         }
         if (auto error = ReadPresets(json.value.find("behaviorRules"), true, ids, database.behaviorRules,
             database.expressionProfile, "behaviorRules"); !error.empty()) {

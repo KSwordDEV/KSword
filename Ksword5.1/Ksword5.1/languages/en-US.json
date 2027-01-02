@@ -55854,7 +55854,7 @@
     "采样里没有带时间的记录，无法画活动图。": "The sample has no timed records; the activity chart cannot be drawn.",
     "释放内存": "Free memory",
     "，退出码 %1": ", exit code %1",
-    "规则分组“%1”里有多条分类规则同时匹配 %2，每个分类只能对应一条规则（%3）": "Several classification rules in group \"%1\" match %2. Each family must match exactly one rule (%3)",
+    "规则分组“%1”里有多条分类规则同时匹配 %2，按文件里先出现的一条处理（%3）": "Several classification rules in group \"%1\" match %2. The first one in the file is used (%3)",
     "主线上列出 %1 个节点（优先保留高危与可疑），另有 %2 个在完整行为树里。": "The timeline shows %1 steps (high and suspicious first). %2 more are in the full behavior tree.",
     "以可执行权限映射节视图": "Mapped a section view as executable",
     "依据调用 %1 次": "%1 evidence calls",

@@ -78,6 +78,7 @@ namespace ks::behavior_analysis::rules_catalog
         QVector<RuleRow> configured; // 规则文件中的全部规则（含只读的导入原规则）。
         QString presetSet; // 规则集版本。
         QString expressionProfile; // 表达式版本。
+        QStringList warnings; // 加载通过但需要提醒的诊断码（例如分类规则重叠，按文件里先出现的一条处理）。
         QString hash; // 规则文件原字节 SHA-256。
         bool sourcesLoaded = false; // 本次是否读取了来源规则。
         QVector<RuleRow> sources; // 运行时挂载的来源规则，只读。
