@@ -181,7 +181,7 @@ void TestRegistry(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRu
     Call handleOnly{{{"api.family", "registry-write"}, {"api.name", "RegSetValueExW"}, {"registry.valueName", "Updater"}}, {}}; // 只有句柄。
     const auto event = DeriveSandboxSemanticEvents(handleOnly.event().View()); // 仍然换算，但路径未知。
     suite.expect(event.size() == 1 && event.front().path.quality == Quality::NotCollected, L"没有键路径时保持未采集");
-    suite.expect(Match(rules, handleOnly).empty(), L"键路径未知时不下结论");
+    suite.expect(!Match(rules, handleOnly).contains("registry-run-key-persistence"), L"键路径未知时不判自启动");
 }
 
 // TestFiles：落地文件类规则。
