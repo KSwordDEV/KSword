@@ -74,7 +74,7 @@ struct SandboxRuleEvaluator {
     bool budgetReported = false, basisReported = false;
 
     SandboxRuleEvaluator(const SandboxBehaviorRulePtr& rule, const SandboxRuleEvent& input, std::size_t limit)
-        : event(input), remaining((std::min)(limit, MaxPredicateWork)), initial(remaining)
+        : event(input), remaining((std::min)(limit, MaxSandboxRuleWork)), initial(remaining)
     {
         output.rule = rule;
     }
@@ -218,23 +218,18 @@ struct SandboxRuleEvaluator {
         if (clause.patterns.empty()) return Truth::True; // DataRegex[field]=[]只检查存在。
         if (value.empty()) return Truth::False; // 原MatchesAnyRegex不在空text上执行，即便模式可匹配空串。
         if (!Work(value.size() + 1, condition)) return Truth::Unknown;
-        std::string folded;
-        folded.reserve(value.size());
-        for (const unsigned char ch : value)
+        const auto text = RegexInput(value); // 引擎的输入，非ASCII字符已换成替代符号。
+        if (!text)
         {
-            if (ch >= 128)
-            {
-                Diagnose("unsupported-regex-input", condition, "BoundedRegex cannot preserve Unicode IgnoreCase semantics for non-ASCII input");
-                return Truth::Unknown;
-            }
-            folded.push_back(static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch));
+            Diagnose("unsupported-regex-input", condition, "Text is not valid bounded UTF-8");
+            return Truth::Unknown;
         }
         Truth result = Truth::False;
         for (const auto& pattern : clause.patterns)
         {
             if (!Work(1, condition)) return Truth::Unknown;
             if (!pattern.program) { result = Or(result, Truth::Unknown); continue; }
-            const auto matched = MatchRegex(*pattern.program, folded, remaining);
+            const auto matched = MatchRegex(*pattern.program, *text, remaining);
             if (matched == RegexMatchResult::Matched) return Truth::True;
             if (matched == RegexMatchResult::NotMatched) continue;
             if (matched == RegexMatchResult::Budget) ReportBudget(condition);

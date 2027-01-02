@@ -90,6 +90,7 @@
     <ClCompile Include="CapturedProcessDetailsTests.cpp" />
     <ClCompile Include="ApiBehaviorDecodeTests.cpp" />
     <ClCompile Include="SandboxSemanticEventsTests.cpp" />
+    <ClCompile Include="BoundedRegexTests.cpp" />
     <ClCompile Include="NetworkConversationsTests.cpp" />
     <ClCompile Include="NetworkArchiveTests.cpp" />
     <ClCompile Include="StaticFileFactsTests.cpp" />

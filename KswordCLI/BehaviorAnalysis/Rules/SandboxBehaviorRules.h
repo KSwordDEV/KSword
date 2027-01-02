@@ -12,6 +12,11 @@
 
 namespace Ksword::BehaviorAnalysis::Rules {
 
+// 匹配工作量上限：单条规则与单个事件的全部规则。很长的命令行配上复杂正则需要比普通条件更多的步数；
+// 用尽时结果为“未知”并带诊断，不会一直占用采集线程。
+inline constexpr std::size_t MaxSandboxRuleWork = 1024 * 1024;
+inline constexpr std::size_t MaxSandboxEventWork = 32 * 1024 * 1024;
+
 inline constexpr char kCorrelatedProcessStartSource[] = "ksword-etw-process-create-correlated-v1";
 
 // 仅同条 Kernel-Registry SetValueKey 的原 Status 能确认结果。查询和删除不适用。
@@ -102,18 +107,18 @@ struct SandboxRuleMatch {
 
 // 已知假按AND/OR决定结果；缺字段与排除条件沿三值逻辑，预算耗尽返回Unknown及明确诊断。
 [[nodiscard]] SandboxRuleMatch MatchSandboxBehaviorRule(const SandboxBehaviorRulePtr& rule,
-    const SandboxRuleEvent& event, std::size_t workLimit = MaxPredicateWork);
+    const SandboxRuleEvent& event, std::size_t workLimit = MaxSandboxRuleWork);
 
 // 同步按原顺序逐条交付所有三值结果；回调可移动结果，未保留的结果在下一条前销毁。
 // 总预算/每条预算与vector入口相同，耗尽后的余项仍逐条交付Unknown；事件及basis借用期不变。
 // consume必须可调用；异常直接向调用方传播，不继续交付或重试已消费的规则。
 void StreamSandboxBehaviorRules(std::span<const SandboxBehaviorRulePtr> rules, const SandboxRuleEvent& event,
-    const std::function<void(SandboxRuleMatch&&)>& consume, std::size_t totalWorkLimit = 4 * 1024 * 1024,
-    std::size_t perRuleWorkLimit = MaxPredicateWork);
+    const std::function<void(SandboxRuleMatch&&)>& consume, std::size_t totalWorkLimit = MaxSandboxEventWork,
+    std::size_t perRuleWorkLimit = MaxSandboxRuleWork);
 
 // 兼容拥有型列表，通过同一流式遍历收集同顺序全部结果，不再维护第二套预算循环。
 [[nodiscard]] std::vector<SandboxRuleMatch> MatchSandboxBehaviorRules(std::span<const SandboxBehaviorRulePtr> rules,
-    const SandboxRuleEvent& event, std::size_t totalWorkLimit = 4 * 1024 * 1024,
-    std::size_t perRuleWorkLimit = MaxPredicateWork);
+    const SandboxRuleEvent& event, std::size_t totalWorkLimit = MaxSandboxEventWork,
+    std::size_t perRuleWorkLimit = MaxSandboxRuleWork);
 
 } // namespace Ksword::BehaviorAnalysis::Rules

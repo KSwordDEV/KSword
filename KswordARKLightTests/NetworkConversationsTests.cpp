@@ -305,6 +305,14 @@ void TestRules(KswordTests::Suite& suite)
     };
     const auto bare = only(Text("GET / HTTP/1.1\r\nHost: 203.0.113.9\r\n\r\n"), 80); // 没有 User-Agent 的请求。
     suite.expect(bare.data.at("userAgent").quality == rules::Quality::Null && bare.data.at("host").quality == rules::Quality::Known, L"完整请求里没有的头确认不存在");
+    const auto direct = [&official](const std::string& request) // 一个请求命中的规则。
+    {
+        ConversationBuilder one; // 只有一个报文的会话。
+        Feed(one, Tcp(true, 50032, 80, 1, kTcpAck, Text(request)), true);
+        return Hits(official, one.Finish());
+    };
+    suite.expect(direct("GET / HTTP/1.1\r\nHost: 203.0.113.9\r\n\r\n").contains("http-direct-ip-missing-user-agent"), L"直接访问 IP 且没有 User-Agent 要命中");
+    suite.expect(!direct("GET / HTTP/1.1\r\nHost: 203.0.113.9\r\nUser-Agent: a/1\r\n\r\n").contains("http-direct-ip-missing-user-agent"), L"带 User-Agent 时不命中");
     ConversationBuilder unnamed; // 没有服务器名、带 h2 的握手。
     Feed(unnamed, Tcp(true, 50031, 443, 1, kTcpAck, Hello(0x0303, {0x1301, 0x1302}, {Extension(0x0010, Alpn({"h2"}))})), true);
     suite.expect(Hits(official, unnamed.Finish()).contains("pcap-tls-no-sni-rare-ja3"), L"握手没有服务器名时相应规则命中");
