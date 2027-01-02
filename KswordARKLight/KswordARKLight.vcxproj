@@ -376,6 +376,9 @@
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.cpp" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.h" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.h" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleExpression.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\BoundedRegex.cpp" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\BoundedRegex.h" />

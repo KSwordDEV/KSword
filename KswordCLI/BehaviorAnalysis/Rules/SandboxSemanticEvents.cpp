@@ -1,0 +1,605 @@
+#include "SandboxSemanticEvents.h"
+
+#include <algorithm>
+#include <charconv>
+#include <initializer_list>
+#include <optional>
+#include <utility>
+
+// ============================================================
+// SandboxSemanticEvents.cpp
+// 作用：实现 SandboxSemanticEvents.h 的换算规则。
+// 每个 From* 函数处理一类记录：条件不满足时返回空，满足时填好路径、命令行、进程名与规则会读的数据字段。
+// ============================================================
+
+namespace Ksword::BehaviorAnalysis::Rules {
+namespace {
+
+using Text = SandboxEventProjection::Text;
+using Events = std::vector<SandboxEventProjection>;
+
+// kCollectorOnlyFields：只有外部沙箱采集器才会写的字段。规则用它们排除采集器自身的噪声；
+// 语义事件由本机记录直接换算，明确没有这些字段。
+constexpr std::string_view kCollectorOnlyFields[] = {
+    "producer", "component", "status", "vtStatus", "healthStatus", "message",
+    "noise", "selfNoise", "collectorSelfNoise", "collectorNoise", "r0SelfNoise",
+    "selfNoiseClass", "collectorNoiseClass", "behaviorCounted", "nonbehavior", "verdict",
+    "sampleBehaviorCandidate", "pathTruncated", "filePathTruncated", "imagePathTruncated",
+    "normalBehaviorBoundary", "sampleCorrelationBoundary", "systemModeImage"};
+
+// Lower：单个 ASCII 字母转小写，其它字符原样返回。
+char Lower(const char value)
+{
+    return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
+}
+
+// Same：两段文本是否相同（只折叠 ASCII 大小写）。
+bool Same(const std::string_view left, const std::string_view right)
+{
+    return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
+        [](const char a, const char b) { return Lower(a) == Lower(b); });
+}
+
+// EndsWith：text 是否以 suffix 结尾（只折叠 ASCII 大小写）。
+bool EndsWith(const std::string_view text, const std::string_view suffix)
+{
+    return text.size() >= suffix.size() && Same(text.substr(text.size() - suffix.size()), suffix);
+}
+
+// Contains：text 是否包含 part（只折叠 ASCII 大小写）。
+bool Contains(const std::string_view text, const std::string_view part)
+{
+    return std::search(text.begin(), text.end(), part.begin(), part.end(),
+        [](const char a, const char b) { return Lower(a) == Lower(b); }) != text.end();
+}
+
+// BaseName：路径最后一段。
+std::string BaseName(const std::string_view path)
+{
+    const auto separator = path.find_last_of("\\/"); // 最后一个目录分隔符。
+    return std::string(separator == path.npos ? path : path.substr(separator + 1));
+}
+
+// Number：十进制文本转无符号整数，格式不对返回空。
+std::optional<std::uint64_t> Number(const std::string_view text)
+{
+    std::uint64_t value = 0; // 解析结果。
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    return !text.empty() && parsed.ec == std::errc{} && parsed.ptr == end ? std::optional(value) : std::nullopt;
+}
+
+// Record：对一条原事件的只读访问，只返回完整已知的字段。
+class Record {
+public:
+    explicit Record(const SandboxRuleEvent& event) : event_(event) {}
+
+    // Value：按名称取已知字段（ASCII 大小写无关）；未采集、截断或不存在都返回空。
+    std::optional<std::string_view> Value(const std::string_view name) const
+    {
+        for (const auto& field : event_.fields)
+        {
+            if (Same(field.name, name))
+            {
+                return field.quality == Quality::Known ? std::optional(field.value) : std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // NonEmpty：已知且不为空的文本字段。
+    std::optional<std::string_view> NonEmpty(const std::string_view name) const
+    {
+        const auto value = Value(name);
+        return value && !value->empty() ? value : std::nullopt;
+    }
+
+    // Integer：已知的十进制整数字段。
+    std::optional<std::uint64_t> Integer(const std::string_view name) const
+    {
+        const auto value = Value(name);
+        return value ? Number(*value) : std::nullopt;
+    }
+
+    // IsTrue：布尔字段是否明确为真。
+    bool IsTrue(const std::string_view name) const
+    {
+        return Value(name) == std::string_view("true");
+    }
+
+    // Event：原事件视图。
+    const SandboxRuleEvent& Event() const
+    {
+        return event_;
+    }
+
+private:
+    const SandboxRuleEvent& event_; // 调用期间借用的原事件。
+};
+
+// Put：写一个已知数据字段；同名字段以先写入的为准。
+void Put(SandboxEventProjection& event, const std::string_view name, const std::string_view value)
+{
+    event.data.try_emplace(std::string(name), Text{std::string(value), Quality::Known});
+}
+
+// PutAll：同一个值写到规则库使用的多个同义字段名。
+void PutAll(SandboxEventProjection& event, const std::initializer_list<std::string_view> names, const std::string_view value)
+{
+    for (const auto name : names)
+    {
+        Put(event, name, value);
+    }
+}
+
+// SetProcess：登记发起进程（或新进程）的文件名；名称已知时进程排除条件才能得出结论。
+void SetProcess(SandboxEventProjection& event, const std::string_view name)
+{
+    if (!name.empty())
+    {
+        event.processName = {std::string(name), Quality::Known};
+        event.processNamesComplete = true;
+    }
+}
+
+// Begin：新建一条语义事件，带上来源、准入结论、调用名与采集器专用字段。
+SandboxEventProjection Begin(const Record& record, const std::string_view type)
+{
+    SandboxEventProjection result; // 独立拥有全部文本。
+    result.eventType = {std::string(type), Quality::Known};
+    result.source = {kSandboxSemanticSource, Quality::Known};
+    result.eligible = record.Event().eligible;
+    result.eligibleQuality = record.Event().eligibleQuality;
+    for (const auto name : kCollectorOnlyFields)
+    {
+        result.data.emplace(std::string(name), Text{{}, Quality::Null});
+    }
+    if (const auto api = record.NonEmpty("api.name"))
+    {
+        PutAll(result, {"api", "operation", "operationName"}, *api);
+    }
+    if (const auto pid = record.NonEmpty("actor.pid"))
+    {
+        PutAll(result, {"processId", "sourceProcessId"}, *pid);
+    }
+    return result;
+}
+
+// SetActor：进程名取发起进程的映像文件名（除进程启动外的事件都按发起进程归属）。
+void SetActor(SandboxEventProjection& event, const Record& record)
+{
+    if (const auto image = record.NonEmpty("actor.imagePath"))
+    {
+        PutAll(event, {"processPath", "sourceImage", "sourceProcessPath"}, *image);
+        SetProcess(event, BaseName(*image));
+    }
+    else if (record.Event().processNameQuality == Quality::Known && !record.Event().processName.empty())
+    {
+        SetProcess(event, BaseName(record.Event().processName)); // ETW 记录自带的进程名。
+    }
+}
+
+// SetPath：被操作对象的完整路径。
+void SetPath(SandboxEventProjection& event, const std::string_view path)
+{
+    event.path = {std::string(path), Quality::Known};
+    Put(event, "path", path);
+}
+
+// IsMonitorFile：KSword 监控自身写的配置与管道，不作为目标行为。
+bool IsMonitorFile(const std::string_view path)
+{
+    return Contains(path, "\\KswordApiMon");
+}
+
+// FromProcessStart：成功的进程创建 → process.start。
+Events FromProcessStart(const Record& record)
+{
+    auto result = Begin(record, "process.start");
+    const auto commandLine = record.Value("process.commandLine"); // 原请求命令行。
+    const auto application = record.Value("process.application"); // 原请求映像参数。
+    // 1) 映像：优先用创建后核对过的实际映像，其次按请求参数确定。
+    auto image = record.NonEmpty("target.imagePath")
+        ? SandboxCreatedImage{std::string(*record.NonEmpty("target.imagePath")), BaseName(*record.NonEmpty("target.imagePath"))}
+        : ResolveCreatedImage(application.value_or(""), commandLine.value_or(""));
+    SetProcess(result, image.name);
+    if (!image.path.empty())
+    {
+        SetPath(result, image.path);
+        PutAll(result, {"imagePath", "image", "processPath", "executedPath"}, image.path);
+    }
+    // 2) 命令行：请求没给命令行时，系统用映像参数作为新进程的命令行。
+    const auto effective = commandLine && !commandLine->empty() ? commandLine : application; // 新进程实际拿到的命令行。
+    if (effective && !effective->empty())
+    {
+        result.commandLine = {std::string(*effective), Quality::Known};
+        PutAll(result, {"commandLine", "rawCommand", "command"}, *effective);
+    }
+    // 3) 父子关系。
+    if (const auto parent = record.NonEmpty("actor.imagePath"))
+    {
+        PutAll(result, {"parentImage", "parentProcessPath"}, *parent);
+        Put(result, "parentProcessName", BaseName(*parent));
+    }
+    if (const auto parentPid = record.NonEmpty("actor.pid"))
+    {
+        Put(result, "parentProcessId", *parentPid);
+    }
+    if (const auto child = record.NonEmpty("target.pid"))
+    {
+        result.data.insert_or_assign("processId", Text{std::string(*child), Quality::Known}); // 事件主体是新进程。
+    }
+    if (const auto flags = record.NonEmpty("process.creationFlags"))
+    {
+        Put(result, "creationFlags", *flags);
+    }
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromRegistryWrite：成功的注册表值写入 → registry.set。键路径没有采到时路径保持未采集。
+Events FromRegistryWrite(const Record& record)
+{
+    auto result = Begin(record, "registry.set");
+    SetActor(result, record);
+    const auto key = record.NonEmpty("registry.path"); // 已还原根键的绝对键路径。
+    const auto value = record.Value("registry.valueName"); // 值名，空串表示默认值。
+    if (value)
+    {
+        PutAll(result, {"valueName", "registryValueName"}, *value);
+    }
+    if (key)
+    {
+        PutAll(result, {"keyPath", "registryPath", "key"}, *key);
+        SetPath(result, std::string(*key) + "\\" + std::string(value.value_or("")));
+    }
+    if (const auto data = record.Value("registry.valueData"))
+    {
+        PutAll(result, {"value", "data", "valueData", "newValue"}, *data);
+    }
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FileEvent：文件类事件的公共部分。
+Events FileEvent(const Record& record, const std::string_view type, const std::string_view path)
+{
+    if (IsMonitorFile(path))
+    {
+        return {};
+    }
+    auto result = Begin(record, type);
+    SetActor(result, record);
+    SetPath(result, path);
+    PutAll(result, {"filePath", "targetPath", "targetFilename"}, path);
+    PutAll(result, {"fileName", "filename"}, BaseName(path));
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromFileOpen：以新建或覆盖方式打开 → file.created；以写权限截断或按需新建 → file.modified。
+Events FromFileOpen(const Record& record)
+{
+    const auto path = record.NonEmpty("file.path"); // 请求路径。
+    const auto disposition = record.Integer("file.creationDisposition"); // CREATE_NEW=1、CREATE_ALWAYS=2、OPEN_ALWAYS=4、TRUNCATE_EXISTING=5。
+    const auto access = record.Integer("file.desiredAccess"); // 请求的访问权限。
+    constexpr std::uint64_t writeAccess = 0x40000000ull | 0x10000000ull | 0x2ull | 0x4ull; // GENERIC_WRITE、GENERIC_ALL、写数据、追加数据。
+    if (!path || !disposition || Contains(*path, "\\\\.\\"))
+    {
+        return {}; // 设备路径不是落地文件。
+    }
+    if (*disposition == 1 || *disposition == 2)
+    {
+        return FileEvent(record, "file.created", *path);
+    }
+    if ((*disposition == 4 || *disposition == 5) && access && (*access & writeAccess))
+    {
+        return FileEvent(record, "file.modified", *path);
+    }
+    return {};
+}
+
+// FromFileWrite：写入了至少一个字节且路径已采 → file.modified。
+Events FromFileWrite(const Record& record)
+{
+    const auto path = record.NonEmpty("file.path"); // 写入句柄对应的路径。
+    return path && record.Integer("file.transferredBytes").value_or(0) != 0
+        ? FileEvent(record, "file.modified", *path) : Events{};
+}
+
+// FromFileCopy：复制成功，目标文件 → file.created。
+Events FromFileCopy(const Record& record)
+{
+    const auto path = record.NonEmpty("file.path"); // 复制的目标路径。
+    auto events = path ? FileEvent(record, "file.created", *path) : Events{};
+    if (const auto source = record.NonEmpty("file.sourcePath"); source && !events.empty())
+    {
+        Put(events.front(), "sourcePath", *source);
+    }
+    return events;
+}
+
+// FromHttpRequest：打开了一个 HTTP 请求 → http.request。主机在另一条连接记录里，这里保持未采集。
+Events FromHttpRequest(const Record& record)
+{
+    const auto object = record.NonEmpty("network.object"); // 请求路径（含查询串）。
+    const auto method = record.NonEmpty("network.method"); // 请求方法。
+    if (!object && !method)
+    {
+        return {}; // 发送调用没有路径与方法，归到打开请求那条记录。
+    }
+    auto result = Begin(record, "http.request");
+    SetActor(result, record);
+    if (object)
+    {
+        PutAll(result, {"uri", "requestUri", "urlPath"}, *object);
+    }
+    if (method)
+    {
+        PutAll(result, {"method", "httpMethod"}, *method);
+    }
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromNameQuery：解析了一个合法域名 → dns.query，附上查询长度与最长标签长度。
+Events FromNameQuery(const Record& record, const std::string_view domain)
+{
+    if (domain.empty())
+    {
+        return {};
+    }
+    auto result = Begin(record, "dns.query");
+    SetActor(result, record);
+    PutAll(result, {"queryName", "qname", "domain", "host", "query", "name"}, domain);
+    std::size_t longest = 0; // 最长标签的字符数（数据外传常用超长标签）。
+    for (std::size_t begin = 0; begin <= domain.size();)
+    {
+        const auto dot = (std::min)(domain.find('.', begin), domain.size()); // 当前标签终点。
+        longest = (std::max)(longest, dot - begin);
+        begin = dot + 1;
+    }
+    Put(result, "queryLength", std::to_string(domain.size()));
+    PutAll(result, {"maxLabelLength", "longestLabelLength"}, std::to_string(longest));
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromServiceCreate：创建服务成功 → service.created。
+Events FromServiceCreate(const Record& record)
+{
+    const auto name = record.NonEmpty("service.name"); // 服务名。
+    if (!name || !Contains(record.Value("api.name").value_or(""), "CreateService"))
+    {
+        return {};
+    }
+    auto result = Begin(record, "service.created");
+    SetActor(result, record);
+    Put(result, "serviceName", *name);
+    if (const auto binary = record.NonEmpty("service.binaryPath"))
+    {
+        PutAll(result, {"imagePath", "binaryPath", "servicePath", "value", "data"}, *binary);
+        SetPath(result, *binary);
+    }
+    if (const auto start = record.NonEmpty("service.startType"))
+    {
+        Put(result, "startType", *start);
+    }
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromCrossProcess：目标是另一个进程实例的线程创建、APC、上下文或写内存 → type 指定的事件。
+// 两侧 PID 与创建时间都采到才判断，PID 相同而创建时间不同说明身份矛盾，不生成。
+Events FromCrossProcess(const Record& record, const std::string_view type)
+{
+    const auto actorPid = record.Integer("actor.pid"); // 发起进程。
+    const auto targetPid = record.Integer("target.pid"); // 目标进程。
+    const auto actorCreation = record.Integer("actor.creationFileTime"); // 发起进程创建时间。
+    const auto targetCreation = record.Integer("target.creationFileTime"); // 目标进程创建时间。
+    if (!actorPid || !targetPid || !actorCreation || !targetCreation || *actorPid == *targetPid)
+    {
+        return {};
+    }
+    auto result = Begin(record, type);
+    SetActor(result, record);
+    PutAll(result, {"targetProcessId", "targetPid"}, std::to_string(*targetPid));
+    if (const auto thread = record.NonEmpty("target.tid"))
+    {
+        Put(result, "targetThreadId", *thread);
+    }
+    if (const auto image = record.NonEmpty("target.imagePath"))
+    {
+        PutAll(result, {"targetImage", "targetProcessPath"}, *image);
+        PutAll(result, {"targetProcessName", "targetProcess", "target"}, BaseName(*image));
+    }
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromApi：API 调用按分类换算；失败的调用没有产生效果，只保留域名解析请求本身。
+Events FromApi(const Record& record)
+{
+    const auto family = record.Value("api.family").value_or(""); // 正式 API 分类。
+    if (family == "network-name-query")
+    {
+        return FromNameQuery(record, record.NonEmpty("network.domainLower").value_or(""));
+    }
+    if (!record.IsTrue("result.succeeded"))
+    {
+        return {};
+    }
+    // 1) 对象类。
+    if (family == "process-start") return FromProcessStart(record);
+    if (family == "registry-write") return FromRegistryWrite(record);
+    if (family == "file-open") return FromFileOpen(record);
+    if (family == "file-write") return FromFileWrite(record);
+    if (family == "file-copy") return FromFileCopy(record);
+    if (family == "network-request") return FromHttpRequest(record);
+    if (family == "service-control") return FromServiceCreate(record);
+    // 2) 跨进程类。
+    if (family == "thread-create" || family == "apc-queue" || family == "thread-context")
+    {
+        return FromCrossProcess(record, "process.remote_thread");
+    }
+    if (family == "memory-write")
+    {
+        return FromCrossProcess(record, "process.write_memory");
+    }
+    return {};
+}
+
+// FromEtwRegistry：内核报告的注册表写入（成功）→ registry.set；新建键 → registry.create。
+Events FromEtwRegistry(const Record& record)
+{
+    const auto& event = record.Event(); // 已核对描述符与结果的原事件。
+    if (event.registrySet == RegistrySetState::Succeeded)
+    {
+        const auto key = record.NonEmpty("keyname"); // 绝对键路径（\REGISTRY\…）。
+        const auto value = record.Value("valuename"); // 值名。
+        if (!key || !value)
+        {
+            return {};
+        }
+        auto result = Begin(record, "registry.set");
+        SetActor(result, record);
+        PutAll(result, {"keyPath", "registryPath", "key"}, *key);
+        PutAll(result, {"valueName", "registryValueName"}, *value);
+        SetPath(result, std::string(*key) + "\\" + std::string(*value));
+        if (event.registryDetailsQuality == Quality::Known)
+        {
+            PutAll(result, {"value", "data", "valueData", "newValue"}, event.registryDetails);
+        }
+        Events events;
+        events.push_back(std::move(result));
+        return events;
+    }
+    // CreateKey 是 1 号事件；Disposition 为 1 表示本次确实新建，打开已有键不算。
+    const auto relative = record.NonEmpty("relativename"); // 本次请求的键名，可能相对于 basename。
+    if (record.Value("eventid") != std::string_view("1") || record.Integer("disposition") != 1 || !relative)
+    {
+        return {};
+    }
+    const auto base = record.Value("basename").value_or(""); // 基键路径，绝对请求时为空。
+    const auto path = base.empty() ? std::string(*relative) : std::string(base) + "\\" + std::string(*relative); // 完整键路径。
+    auto result = Begin(record, "registry.create");
+    SetActor(result, record);
+    PutAll(result, {"keyPath", "registryPath", "key"}, path);
+    SetPath(result, path);
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromEtwNetwork：内核报告的 TCP 连接发起 → network.tcp；DNS 客户端完成的解析 → dns.query。
+Events FromEtwNetwork(const Record& record)
+{
+    const auto provider = record.Value("providerguid").value_or(""); // 来源 GUID。
+    const auto id = record.Integer("eventid").value_or(0); // 事件编号。
+    if (Same(provider, "{1c95126e-7eea-49a9-a3fe-a378b03ddb4d}"))
+    {
+        return id == 3008 ? FromNameQuery(record, record.NonEmpty("queryname").value_or("")) : Events{};
+    }
+    // Kernel-Network：12 是 IPv4 连接发起，28 是 IPv6 连接发起；收发数据的事件太多且不表示新连接。
+    const auto address = record.NonEmpty("destination_ip"); // 对端地址。
+    const auto port = record.NonEmpty("destination_port"); // 对端端口。
+    if (!Same(provider, "{7dd42a49-5329-4832-8dfd-43d979153a88}") || (id != 12 && id != 28) || !address || !port)
+    {
+        return {};
+    }
+    auto result = Begin(record, "network.tcp");
+    SetActor(result, record);
+    PutAll(result, {"remoteAddress", "destinationAddress", "destinationIp", "remoteIp", "remoteHost"}, *address);
+    PutAll(result, {"remotePort", "destinationPort", "port"}, *port);
+    PutAll(result, {"protocol", "protocolName"}, "tcp");
+    Put(result, "direction", "outbound");
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+} // namespace
+
+// 带引号的命令行只有一种解释；不带引号时，只有第一个词本身就是完整文件名才采用。
+SandboxCreatedImage ResolveCreatedImage(const std::string_view application, const std::string_view commandLine)
+{
+    std::string_view token = application; // 映像文本。
+    if (token.empty())
+    {
+        const auto begin = commandLine.find_first_not_of(" \t"); // 跳过前导空白。
+        if (begin == commandLine.npos)
+        {
+            return {};
+        }
+        const auto text = commandLine.substr(begin); // 从第一个词开始的命令行。
+        if (text.front() == '"')
+        {
+            const auto close = text.find('"', 1); // 结束引号；没有时取到末尾，与系统一致。
+            token = text.substr(1, close == text.npos ? text.npos : close - 1);
+        }
+        else
+        {
+            token = text.substr(0, text.find_first_of(" \t"));
+            const bool complete = token.size() == text.size() || EndsWith(token, ".exe") || EndsWith(token, ".com")
+                || EndsWith(token, ".bat") || EndsWith(token, ".cmd"); // 第一个词就是完整文件名。
+            if (!complete && token.find_first_of("\\/") != token.npos)
+            {
+                return {}; // 例如 C:\Program Files\a b.exe：系统会依次尝试多个候选。
+            }
+        }
+    }
+    if (token.empty())
+    {
+        return {};
+    }
+    SandboxCreatedImage image; // 结果。
+    image.name = BaseName(token);
+    if (!image.name.empty() && image.name.find('.') == std::string::npos)
+    {
+        image.name += ".exe"; // 系统对没有扩展名的映像补 .exe。
+    }
+    if (token.find_first_of("\\/") != token.npos && !image.name.empty())
+    {
+        image.path = std::string(token.substr(0, token.size() - BaseName(token).size())) + image.name;
+    }
+    return image;
+}
+
+std::vector<SandboxEventProjection> DeriveSandboxSemanticEvents(const SandboxRuleEvent& event)
+{
+    // 没有通过业务准入的记录（采集器自身、生命周期事件）不换算。
+    if (event.eventTypeQuality != Quality::Known || event.sourceQuality != Quality::Known ||
+        event.eligibleQuality != Quality::Known || !event.eligible)
+    {
+        return {};
+    }
+    const Record record(event); // 字段访问器。
+    if (event.source == "ksword-api-call-v1" && event.eventType == "api.call")
+    {
+        return FromApi(record);
+    }
+    if (event.source != "ksword-etw-v1")
+    {
+        return {};
+    }
+    // ETW：文件新建已由原描述符核对，路径取原事件字段。
+    if (event.eventType == "file.etw")
+    {
+        return event.fileCreated && event.targetFilenameQuality == Quality::Known
+            ? FileEvent(record, "file.created", event.targetFilename) : Events{};
+    }
+    if (event.eventType == "registry.etw")
+    {
+        return FromEtwRegistry(record);
+    }
+    return event.eventType == "network.etw" ? FromEtwNetwork(record) : Events{};
+}
+
+} // namespace Ksword::BehaviorAnalysis::Rules

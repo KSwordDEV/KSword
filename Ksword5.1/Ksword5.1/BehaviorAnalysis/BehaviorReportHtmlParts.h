@@ -320,8 +320,16 @@ namespace ks::behavior_analysis::report::html
     void AppendNetworkSection(Writer& writer, const ReportData& data);
     // AppendProcessSection：进程树、跨进程操作与同进程操作汇总。
     void AppendProcessSection(Writer& writer, const ReportData& data);
-    // AppendRulesSection：规则命中统计与证据明细。
+    // AppendRulesSection：行为签名清单（命中规则与内存加载模式）、命中明细与规则来源。
     void AppendRulesSection(Writer& writer, const ReportData& data);
+    // AppendAttackSection：ATT&CK 矩阵，按战术分列，格子跳到对应签名。
+    void AppendAttackSection(Writer& writer, const ReportData& data);
+    // SignatureChips：某个进程触发的行为签名标签（已转义，带跳转）；没有时为空串。
+    QString SignatureChips(const Writer& writer, const ReportData& data, quint32 pid);
+    // ActionCell：事件的“动作”单元格内容（操作类 + API 或事件名，已转义）。
+    QString ActionCell(const Writer& writer, const ReportEventRef& event);
+    // ObjectCell：事件的“对象”单元格内容（路径、端点或目标进程，已转义）。
+    QString ObjectCell(const Writer& writer, const ReportData& data, const ReportEventRef& event);
     // AppendObjectsSection：文件、注册表、模块、服务活动（值得关注的展开，常见活动折叠）。
     void AppendObjectsSection(Writer& writer, const ReportData& data);
     // AppendIocSection：可分享的 IOC 清单。

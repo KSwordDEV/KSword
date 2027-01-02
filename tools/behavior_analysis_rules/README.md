@@ -37,6 +37,12 @@ API 三个字段是同一次导出的不同源字段别名，不是把多条事�
 
 旧摘要没有独立完整长度位，因此 `sandbox.details` 有前缀时为 `Quality::Truncated`，没有可用值时为 NotCollected。正向、否定及排除比较都保留 Unknown；不能用字符串 NUL 结束假装完整。父进程查询规则仍保留 details 分支，与 API/operation 之间按原 OR 求值：已知 API 为真时能确定命中，不能满足它的调用不会因未知 details 被误判为真。
 
+## 语义事件
+
+原规则大多按 `process.start`、`registry.set`、`file.created`、`http.request`、`dns.query`、`process.remote_thread` 等类型声明。`KswordCLI/BehaviorAnalysis/Rules/SandboxSemanticEvents` 把一条成功的 API 调用或内核 ETW 事件换算成对应类型（`source=ksword-semantic-v1`），在原事件求值之后用同一套原文规则再求值一次；同一规则只保留一次命中，诊断里的 `semanticEvents` 列出换算出的类型与命中数。换算只用同一条记录的字段，缺少的保持未采集；外部采集器专用的噪声标记写成明确不存在。
+
+ATT&CK 技术名称与战术归属在 `shared/evidence/AttackCatalogData.cpp`，由 `import_attack_catalog.py` 从 attack.mitre.org 生成。
+
 ## 全命中与兼容接口
 
 `ApiPresetMatch::behaviors` 是同一原包的全部确定真命中，包含自有规则和独立沙箱规则。`ApiPresetMatch::behavior` 继续保存原顺序首条摘要，`ruleId/rawSequence/sourceSequence/api` 不变。没有扩大或重复原包行数。

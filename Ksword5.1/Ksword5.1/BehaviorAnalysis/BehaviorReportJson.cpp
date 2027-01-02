@@ -1,4 +1,5 @@
 #include "BehaviorReportJson.h"
+#include "../../../shared/evidence/AttackCatalog.h"
 
 #include <string>
 #include <string_view>
@@ -414,6 +415,60 @@ namespace
             {"truncated", Flag(data.hitsTruncated)}});
     }
 
+    // SignaturesJson：行为签名（级别、得分、ATT&CK 原标签、涉及进程）；顺序即下标，attack 与它互相引用。
+    json::JsonValue SignaturesJson(const ReportData& data)
+    {
+        Array items; // 签名。
+        for (const auto& signature : data.signatures)
+        {
+            items.push_back(json::JsonValue::makeObject(Object{
+                {"kind", Str(signature.kind)},
+                {"key", Str(signature.key)},
+                {"severity", Str(ReportSeverityKey(signature.severity))},
+                {"count", Num(signature.count)},
+                {"score_points", Num(static_cast<quint64>(signature.points))},
+                {"attack", List(signature.attack)},
+                {"pids", Pids(signature.pids)},
+                {"first_utc", Utc(signature.firstUtc)},
+                {"last_utc", Utc(signature.lastUtc)}}));
+        }
+        return json::JsonValue::makeArray(std::move(items));
+    }
+
+    // AttackJson：ATT&CK 技术（现行编号、名称、战术稳定键、级别、涉及的签名下标）。
+    json::JsonValue AttackJson(const ReportData& data)
+    {
+        namespace attack = Ksword::Evidence::Attack;
+        Array techniques; // 技术。
+        for (const auto& item : data.attack)
+        {
+            Array tactics; // 战术键。
+            for (int value = 0; value < static_cast<int>(attack::kTacticCount); ++value)
+            {
+                if ((item.tactics >> value) & 1u)
+                {
+                    tactics.push_back(json::JsonValue::makeString(std::string(attack::TacticKey(static_cast<attack::Tactic>(value)))));
+                }
+            }
+            Array signatures; // 签名下标。
+            for (const auto index : item.signatures)
+            {
+                signatures.push_back(Num(index));
+            }
+            techniques.push_back(json::JsonValue::makeObject(Object{
+                {"id", Str(item.id)},
+                {"name", Str(item.name)},
+                {"parent_name", OptionalText(item.parentName)},
+                {"tactics", json::JsonValue::makeArray(std::move(tactics))},
+                {"severity", Str(ReportSeverityKey(item.severity))},
+                {"count", Num(item.count)},
+                {"signature_indexes", json::JsonValue::makeArray(std::move(signatures))}}));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"catalog_version", Str(data.attackVersion)},
+            {"techniques", json::JsonValue::makeArray(std::move(techniques))}});
+    }
+
     // SummaryJson：行为汇总。
     json::JsonValue SummaryJson(const ReportData& data)
     {
@@ -691,7 +746,7 @@ namespace
     }
 }
 
-// 组装完整文档：身份 → 判定 → 要点 → 覆盖范围 → 目标 → 监控方式 → 进程 → 网络 → 活动图 → 时间线 → 规则 → 汇总 → IOC。
+// 组装完整文档：身份 → 判定 → 行为签名 → ATT&CK → 要点 → 覆盖范围 → 目标 → 监控方式 → 进程 → 网络 → 活动图 → 时间线 → 规则 → 汇总 → IOC。
 json::JsonValue BuildBehaviorReportJson(const ReportData& data)
 {
     return json::JsonValue::makeObject(Object{
@@ -704,7 +759,11 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
             {"rule_level", Str(ReportVerdictKey(data.ruleVerdict))},
             {"memory_level", Num(static_cast<quint64>(data.memoryLevel))},
             {"incomplete", Flag(data.incomplete)},
+            {"score", data.ruleVerdict != ReportVerdict::RulesNotRun || !data.signatures.empty()
+                ? Num(static_cast<quint64>(data.score)) : Null()},
             {"basis", json::JsonValue::makeString("highest-of-rule-severity-and-memory-chain")}})},
+        {"signatures", SignaturesJson(data)},
+        {"attack", AttackJson(data)},
         {"highlights", HighlightsJson(data)},
         {"coverage", CoverageJson(data.coverage)},
         {"volume_map", VolumeMapJson(data)},

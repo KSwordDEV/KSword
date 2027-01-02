@@ -216,6 +216,9 @@
     <ClInclude Include="BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h" />
     <ClCompile Include="BehaviorAnalysis\Rules\SandboxEventProjection.cpp" />
     <ClInclude Include="BehaviorAnalysis\Rules\SandboxEventProjection.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\SandboxSemanticEvents.h" />
     <ClCompile Include="BehaviorAnalysis\Rules\RuleExpression.cpp" />
     <ClCompile Include="BehaviorAnalysis\Rules\BoundedRegex.cpp" />
     <ClInclude Include="BehaviorAnalysis\Rules\BoundedRegex.h" />
