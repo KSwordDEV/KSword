@@ -31,7 +31,12 @@ ProjectResult ForEachPacket(const ProjectDocument& project, std::string_view sam
         return ProjectStorage::Failure(ProjectError::InvalidArgument, "networkSummaryIdentity");
     }
     ProjectNetworkCheckpoint last; // 先核验整条链，段数以此为准，末尾损坏时后面的循环会给出具体错误。
-    const auto tail = LoadNetworkEvidenceTail(project, sampleId, last);
+    const auto tail = LoadNetworkEvidenceTail(project, sampleId, last, isCanceled);
+    canceled = isCanceled && isCanceled(); // 大采样核验整条链也要一段时间，期间取消在这里生效。
+    if (canceled)
+    {
+        return {};
+    }
     for (std::uint64_t ordinal = 1; ordinal <= last.ordinal; ++ordinal)
     {
         canceled = isCanceled && isCanceled();
