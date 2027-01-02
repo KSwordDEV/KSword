@@ -253,6 +253,13 @@ NetworkTrafficSummary SummarizeNetworkTraffic(const ProjectDocument& project, st
         {
             out.lostPackets += checkpoint.loss.queueDropped + checkpoint.loss.sourceLost;
             out.lossUnknown = out.lossUnknown || checkpoint.loss.sourceLossUnquantified;
+            for (const auto& window : checkpoint.targetWindows)
+            {
+                if (window.processImage)
+                {
+                    out.images.try_emplace({window.pid, window.creationFileTime}, window.processImage->imagePath);
+                }
+            }
         });
     out.conversations = builder.Finish();
     for (auto& conversation : out.conversations.conversations)

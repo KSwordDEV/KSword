@@ -269,6 +269,60 @@ AddressScope ClassifyIpAddress(std::string_view text)
     return AddressScope::Public;
 }
 
+// 网址主机：协议之后到第一个分隔符为止是“账号@主机:端口”。
+std::string UrlHost(std::string_view url)
+{
+    const auto scheme = url.find("://"); // 协议结束的位置。
+    if (scheme == url.npos)
+    {
+        return {};
+    }
+    auto host = url.substr(scheme + 3); // 逐步缩小到主机。
+    host = host.substr(0, host.find_first_of("/\\?#"));
+    if (const auto account = host.rfind('@'); account != host.npos)
+    {
+        host.remove_prefix(account + 1);
+    }
+    if (host.starts_with('['))
+    {
+        const auto close = host.find(']'); // IPv6 地址结束的位置。
+        return close == host.npos ? std::string() : std::string(host.substr(1, close - 1));
+    }
+    return std::string(host.substr(0, host.find(':')));
+}
+
+// 可分享的主机：地址看范围，域名看后缀。
+bool IsShareableHost(std::string_view host)
+{
+    const auto scope = ClassifyIpAddress(host); // 地址范围；域名为 Invalid。
+    if (scope != AddressScope::Invalid)
+    {
+        return scope == AddressScope::Public;
+    }
+    std::string name(host); // 小写，去掉末尾的点。
+    for (auto& character : name)
+    {
+        character = character >= 'A' && character <= 'Z' ? static_cast<char>(character + ('a' - 'A')) : character;
+    }
+    if (!name.empty() && name.back() == '.')
+    {
+        name.pop_back();
+    }
+    if (!LooksLikeHostName(name) || name.find('.') == name.npos)
+    {
+        return false; // 没有点的是本网段里的计算机名，localhost 也在内。
+    }
+    constexpr std::array<std::string_view, 9> internal{".local", ".localhost", ".localdomain", ".lan", ".home", ".corp", ".internal", ".intranet", ".arpa"}; // 内网后缀与反查域名。
+    for (const auto suffix : internal)
+    {
+        if (name.ends_with(suffix))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 // 主机名：逐个标签检查字符与连字符位置，至少含一个字母（排除 "26300" 这类端口或数字）。
 bool LooksLikeHostName(std::string_view text)
 {
