@@ -334,6 +334,7 @@ void ConversationBuilder::AddPayload(Entry& entry, Stream& stream, Bytes payload
             {
                 conversation.tls = std::move(*hello);
                 conversation.application = "tls";
+                conversation.inbound = !input.outbound; // 发出握手的一方是客户端，没抓到连接请求时以此为准。
                 return;
             }
             wait();
@@ -382,13 +383,17 @@ void ConversationBuilder::AcceptHead(Conversation& conversation, Stream& stream,
         }
         bodiless = bodiless || head.status == 101 || head.status == 204 || head.status == 304;
     }
-    else if (conversation.http.size() >= kMaxExchanges)
-    {
-        m_out.truncated = true;
-    }
     else
     {
-        exchange = conversation.http.size();
+        conversation.inbound = !input.outbound; // 发出请求的一方是客户端，没抓到连接请求时以此为准。
+        if (conversation.http.size() >= kMaxExchanges)
+        {
+            m_out.truncated = true;
+        }
+        else
+        {
+            exchange = conversation.http.size();
+        }
     }
     // 正文的结束方式：分块优先于长度；响应两者都没有时一直到连接关闭，请求则没有正文。
     auto& body = stream.body; // 接下来的正文。
@@ -516,16 +521,39 @@ void ConversationBuilder::AddDns(const DnsMessage& message, const Conversation& 
 {
     // 同一进程向同一台服务器解析同一域名的报文合并成一项；组播解析的应答来自别的主机，不比较服务器。
     const auto server = application == "dns" ? conversation.remote : std::string(); // 服务器地址。
-    const auto keyFor = [&](std::uint32_t pid) { return std::make_tuple(std::string(application), message.name, message.type, server, pid); };
-    auto found = m_names.find(keyFor(conversation.pid));
+    const auto keyFor = [&](std::uint32_t pid, std::uint64_t creation)
+    {
+        return std::make_tuple(std::string(application), message.name, message.type, server, pid, creation);
+    };
+    const auto key = keyFor(conversation.pid, conversation.creation); // 本条的归并键。
+    auto found = m_names.find(key);
     if (found == m_names.end() && conversation.pid != 0)
     {
-        // 查询时还不知道归属，应答时才知道：沿用原来那一项并补上进程。
-        if (const auto unknown = m_names.find(keyFor(0)); unknown != m_names.end())
+        auto earlier = m_names.end(); // 当时信息不全的一项，沿用它并换成完整的键。
+        if (conversation.creation == 0)
         {
-            m_out.dns[unknown->second].pid = conversation.pid;
-            found = m_names.emplace(keyFor(conversation.pid), unknown->second).first;
-            m_names.erase(unknown);
+            const auto same = m_names.lower_bound(key); // 只知道 PID 时，沿用同一 PID 已有的一项。
+            found = same != m_names.end() && same->first <= keyFor(conversation.pid, UINT64_MAX) ? same : found;
+        }
+        else
+        {
+            earlier = m_names.find(keyFor(conversation.pid, 0)); // 查询时还不知道创建时间。
+        }
+        if (found == m_names.end() && earlier == m_names.end())
+        {
+            earlier = m_names.find(keyFor(0, 0)); // 查询时还不知道归属。
+        }
+        if (earlier != m_names.end())
+        {
+            const auto index = earlier->second; // 原来那一项。
+            m_names.erase(earlier);
+            found = m_names.emplace(key, index).first;
+        }
+        if (found != m_names.end())
+        {
+            auto& lookup = m_out.dns[found->second]; // 补上归属。
+            lookup.pid = conversation.pid;
+            lookup.creation = lookup.creation ? lookup.creation : conversation.creation;
         }
     }
     if (found == m_names.end())
@@ -541,9 +569,10 @@ void ConversationBuilder::AddDns(const DnsMessage& message, const Conversation& 
         lookup.server = conversation.remote;
         lookup.application = application;
         lookup.pid = conversation.pid;
+        lookup.creation = conversation.creation;
         lookup.first = input.time;
         lookup.source = input.source;
-        found = m_names.emplace(keyFor(conversation.pid), m_out.dns.size()).first;
+        found = m_names.emplace(key, m_out.dns.size()).first;
         m_out.dns.push_back(std::move(lookup));
     }
     auto& lookup = m_out.dns[found->second]; // 当前域名。
