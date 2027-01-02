@@ -27,6 +27,7 @@ struct LaunchedApiRequest {
     ApiRawCaptureOptions rawOptions; // PE和PowerShell同次启动冻结的四项Raw观察配置，默认仅补缺。
     bool holdBreakpointExceptions = false; // 仅后续原auto-transfer owner，不改变启动bootstrap的helper归属。
     bool captureKernelThreads = false; // 与合作/附加入口使用相同的无驱动默认值。
+    bool captureScreenshots = false; // 保存目标窗口截图，默认关闭。
     std::function<DWORD(HANDLE)> onProcessCreated; // 原worker核验创建对象后同步借用；CLI只复制query/sync观察句柄。
     std::function<void()> onLaunchPoll; // 原入口等待期间排空CLI目标输出，避免TLS/loader输出堵住入口。
     std::function<void()> beforeCleanup; // 原采集已返回后，在创建句柄仍有效时结清CLI标准流。

@@ -231,6 +231,7 @@ private:
     friend struct ProjectNetworkEvidenceAccess; // 供网络写入器使用本项目已固定的目录。
     friend struct ProjectNativeExecutionAccess; // 供历史原生读侧枚举本项目固定目录，不公开目录句柄。
     friend struct FileArtifactAccess; // 文件证据沿同一writer固定目录发布独立检查点。
+    friend struct ScreenshotAccess; // 窗口截图沿同一writer固定目录保存图像与记录。
     friend struct MemoryHistoryAccess; // 同轮发布可核对已固定目录，段文件仍须独立完整读取。
     friend class ApiTransferHandoff; // 同一采集worker复用已固定的采样登记，证据段仍独立strict读回。
     // Only the project can issue this record after pinning and verifying

@@ -53,6 +53,7 @@ namespace ks::behavior_analysis
         std::optional<Ksword::BehaviorAnalysis::ApiTargetRequest> initialTarget; // 新采样明确线程/用户字节目标，在原writer Ready后接续。
         std::optional<Ksword::BehaviorAnalysis::NetworkTrafficBackend> networkTraffic; // 原worker同采样网络来源，空值关闭。
         bool captureAgentEtw = false; // 本轮冻结的自有Agent配套ETW策略，JSONL不得启用。
+        bool captureScreenshots = false; // 保存目标窗口截图，JSONL不得启用。
         std::function<bool(const EVENT_RECORD&)> etwAcceptRecord; // 本轮冻结的同采样ETW前置条件。
         QString filterFile; // 已存在的原 winapi-filter.cfg；worker启动时校验并冻结前置规则，空值不筛选。
         QString networkFilterFile; // 已存在的原 wireshark.cfg；仅选择配套网络来源时读取，空值不筛选。
@@ -196,6 +197,7 @@ namespace ks::behavior_analysis
         QString networkTraffic; // 原后端ApiCaptureNetworkJson全文，不从页面草稿推断源状态。
         bool captureAgentEtw = false; // 回执所属请求的实际ETW开关，不读取后续草稿。
         QString agentEtw; // 原ETW来源全文和独立阶段回执，供同一字段文档复制与导出。
+        QString screenshots; // 窗口截图的保存数、跳过数与错误全文，没有启用时为空。
         quint64 fileArtifactCount = 0; // 同采样文件归档独立发布水位，API无新段时仍可刷新图。
         PassiveApiNetworkIsolationSnapshot networkIsolation; // 网络控制独立于抓包来源及历史选择。
 

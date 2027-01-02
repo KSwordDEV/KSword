@@ -161,6 +161,14 @@ a.chip.sig1{background:#fffbe0;color:#6b5d00}
 .atk-c.sig3{background:#fdecec;border-color:#d64545}
 .atk-c.sig2{background:#fff3e0;border-color:#d98a1c}
 .atk-c.sig1{background:#fffbe0;border-color:#c9b12a}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin-top:10px}
+.shots figure{margin:0;break-inside:avoid}
+.shots img{display:block;width:100%;height:170px;object-fit:contain;background:var(--soft);border-radius:6px}
+.shots figcaption{margin-top:4px;font-size:12.5px;overflow-wrap:anywhere}
+.shots figure:target{grid-column:1/-1}
+.shots figure:target img{height:auto;max-width:100%;width:auto}
+.shot-close{display:none}
+.shots figure:target .shot-close{display:inline}
 @page{size:A4;margin:14mm}
 @media print{
 body{background:#fff;font-size:11pt}
@@ -252,6 +260,7 @@ ol.story::before{background:#999}
         const std::pair<const char*, QString> links[] = {
             {"summary", QStringLiteral("概要")},
             {"story", QStringLiteral("行为概览")},
+            {"screenshots", QStringLiteral("窗口截图")},
             {"rules", QStringLiteral("行为签名")},
             {"attack", QStringLiteral("ATT&CK")},
             {"memory", QStringLiteral("内存与代码执行")},
@@ -266,6 +275,10 @@ ol.story::before{background:#999}
         QString nav = QStringLiteral("<nav>"); // 目录。
         for (const auto& [anchor, title] : links)
         {
+            if (qstrcmp(anchor, "screenshots") == 0 && data.screenshots.empty() && !data.screenshotsDamaged)
+            {
+                continue; // 没有截图时不出现这一节，目录里也不列。
+            }
             nav += QStringLiteral("<a href=\"#") + QLatin1String(anchor) + QStringLiteral("\">") + writer.label(title) + QStringLiteral("</a>");
         }
         writer.raw(nav + QStringLiteral("</nav></header>\n"));
@@ -688,7 +701,7 @@ namespace html
     }
 }
 
-// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 行为概览 → 行为签名 → ATT&CK → 内存与代码执行 → 时间线 → 网络 → 进程 →
+// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 行为概览 → 窗口截图 → 行为签名 → ATT&CK → 内存与代码执行 → 时间线 → 网络 → 进程 →
 // 文件与系统活动 → IOC → 操作统计 → 技术信息 → 完整行为树（浮层，打印时展开）→ 页脚。
 QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::SourceTextSnapshot& texts)
 {
@@ -707,6 +720,7 @@ QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::Sourc
     AppendHeader(writer, data);
     html::AppendOverviewSection(writer, data);
     html::AppendStorySection(writer, data);
+    html::AppendScreenshotsSection(writer, data);
     html::AppendRulesSection(writer, data);
     html::AppendAttackSection(writer, data);
     html::AppendMemorySection(writer, data);

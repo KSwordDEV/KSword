@@ -197,6 +197,7 @@ namespace ks::behavior_analysis
         QLabel* m_networkTrafficLabel = nullptr; // 网络采集方式的可见标签。
         QComboBox* m_networkTraffic = nullptr; // 网络采集方式，默认关闭。
         QCheckBox* m_captureAgentEtw = nullptr; // 同时采集 ETW 事件，运行期间冻结。
+        QCheckBox* m_captureScreenshots = nullptr; // 保存目标窗口截图，默认关闭，运行期间冻结。
         QGroupBox* m_optionsGroup = nullptr; // “采集选项”分区，交给开始面板显示。
         QPointer<BehaviorAnalysisStartPanel> m_startPanel; // 接收启动进度与收尾入口的开始面板。
         QPointer<QDialog> m_detailsWindow; // 已打开的会话详情窗口。

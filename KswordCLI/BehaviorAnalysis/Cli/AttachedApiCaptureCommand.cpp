@@ -8,7 +8,7 @@ void RegisterAttachedApiCaptureCommand()
     command.path = L"analyze api-evidence attach";
     command.syntax = L"KswordCLI.exe analyze api-evidence attach --project PATH --title TITLE --confirm [--pid PID --creation-filetime VALUE] [--target-kind process|thread|shellcode] [--tid TID --thread-creation-filetime N] [--address ADDR] [--shellcode-file FILE] [--whole-process] [--hold-at-start] [--target-control FILE] [--auto-transfer] [--transfer-control PATH] [--network-traffic raw-socket|existing-wfp] [--agent-etw 0|1] [--duration-ms MS] [--startup-progress 1] [--capture-progress 1] [--json]";
     command.syntax += L" [--filter-file PATH] [--network-filter-file PATH] [--etw-filter-file FILE]";
-    command.syntax += L" [--options-file PATH] [--hold-breakpoint-exceptions] [--kernel-thread-source 0|1]";
+    command.syntax += L" [--options-file PATH] [--hold-breakpoint-exceptions] [--kernel-thread-source 0|1] [--screenshots 0|1]";
     command.syntax += L" [--module PATH --rva RVA]";
     command.summary = L"Attach to an exact authorized process, observe API calls and archive subsequent application exceptions.";
     command.options = L"Required: --project, --title, --confirm and an exact process or thread target. Process/shellcode require --pid and --creation-filetime; thread may resolve both from --tid. R3 only. --auto-transfer arms private remote execution targets before intercepted thread/APC/context dispatch; saves and resumes native execution stops in trace mode.";

@@ -322,6 +322,29 @@ namespace
         return json::JsonValue::makeArray(std::move(files));
     }
 
+    // ScreenshotsJson：窗口截图的说明；图像在网页和项目文件里，这里只给序号与摘要。
+    json::JsonValue ScreenshotsJson(const ReportData& data)
+    {
+        Array shots; // 全部截图。
+        for (const auto& shot : data.screenshots)
+        {
+            shots.push_back(json::JsonValue::makeObject(Object{
+                {"ordinal", Num(shot.ordinal)},
+                {"time_utc", Utc(shot.time)},
+                {"pid", Num(shot.pid)},
+                {"process_creation", shot.creation != 0 ? Big(shot.creation) : Null()},
+                {"process_name", OptionalText(shot.processName)},
+                {"window_title", OptionalText(shot.title)},
+                {"width", Num(shot.width)},
+                {"height", Num(shot.height)},
+                {"sha256", Str(shot.sha256)},
+                {"embedded_in_html", Flag(!shot.png.isEmpty())}}));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"damaged", Flag(data.screenshotsDamaged)},
+            {"items", json::JsonValue::makeArray(std::move(shots))}});
+    }
+
     // CaptureJson：监控方式、时间、目标状态与原始计划/回执。
     json::JsonValue CaptureJson(const ReportCapture& capture)
     {
@@ -906,6 +929,7 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
         {"capture", CaptureJson(data.capture)},
         {"processes", ProcessJson(data)},
         {"dropped_files", DroppedJson(data)},
+        {"screenshots", ScreenshotsJson(data)},
         {"network", NetworkJson(data)},
         {"activity", ActivityJson(data)},
         {"story", StoryJson(data)},

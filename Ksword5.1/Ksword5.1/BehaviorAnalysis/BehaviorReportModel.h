@@ -15,6 +15,7 @@
 #include "../../../shared/evidence/EvidenceJson.h"
 #include "../../../shared/evidence/NetworkConversations.h"
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
@@ -189,6 +190,21 @@ namespace ks::behavior_analysis::report
         std::optional<Ksword::BehaviorAnalysis::StaticFileFacts> facts; // 静态信息，没有分析时为空。
         QString skipped;         // 没有分析的原因键：incomplete / too-large / read-failed。
         bool executed = false;   // 进程树里有进程以这个文件为映像。
+    };
+
+    // ReportScreenshot：采集期间保存的一张窗口截图。
+    struct ReportScreenshot
+    {
+        quint64 ordinal = 0;  // 在采样里的序号，从 1 开始。
+        quint64 time = 0;     // 截图时间，FILETIME。
+        quint32 pid = 0;      // 窗口所属进程。
+        quint64 creation = 0; // 该进程的创建时间。
+        QString processName;  // 该进程的名称，可能为空。
+        QString title;        // 窗口标题，可能为空。
+        quint32 width = 0;    // 原图宽度，像素。
+        quint32 height = 0;   // 原图高度，像素。
+        QString sha256;       // 原图的摘要。
+        QByteArray png;       // 内嵌到网页的图像，按报告宽度缩小；超出张数或总大小时为空。
     };
 
     // ReportProcessDetails：采集时保存的进程详情（语言无关）；没采到的字段为空。
@@ -578,6 +594,8 @@ namespace ks::behavior_analysis::report
         quint32 iocLimit = 0;                          // 每类 IOC 上限。
         std::vector<ReportSummaryRow> summary;         // 行为汇总。
         std::vector<ReportDroppedFile> droppedFiles;   // 落地文件（按第一次写入时间排序）。
+        std::vector<ReportScreenshot> screenshots;     // 窗口截图（按时间排序）。
+        bool screenshotsDamaged = false;               // 有截图读取失败或摘要不符。
         quint64 networkFlows = 0;                      // 网络流记录数。
         ReportNetwork network;                         // 网络请求、对端与域名解析。
         ReportPackets packets;                         // 网络报文的解码结果。

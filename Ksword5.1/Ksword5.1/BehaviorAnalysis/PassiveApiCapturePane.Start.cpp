@@ -71,7 +71,7 @@ namespace ks::behavior_analysis
         }
     }
 
-    // 创建“采集选项”分区（时长、网络、ETW、自动跟踪）交给开始面板；只重排控件，不复制模型或配置格式。
+    // 创建“采集选项”分区（时长、网络、ETW、窗口截图、自动跟踪）交给开始面板；只重排控件，不复制模型或配置格式。
     // parent 为开始面板时，同时接上启动进度的取消入口和“重试收尾”入口；只调用一次。
     QWidget* PassiveApiCapturePane::takeLiveOptions(QWidget* parent)
     {
@@ -83,7 +83,7 @@ namespace ks::behavior_analysis
         auto* layout = new QVBoxLayout(m_optionsGroup); // 只有该层负责采集选项的区内间距。
         for (auto* widget : {static_cast<QWidget*>(m_durationLabel), static_cast<QWidget*>(m_duration),
             static_cast<QWidget*>(m_networkTrafficLabel), static_cast<QWidget*>(m_networkTraffic),
-            static_cast<QWidget*>(m_captureAgentEtw), static_cast<QWidget*>(m_autoTransfer)})
+            static_cast<QWidget*>(m_captureAgentEtw), static_cast<QWidget*>(m_captureScreenshots), static_cast<QWidget*>(m_autoTransfer)})
         {
             layout->addWidget(widget); // Qt从旧布局移除，仍保留控件身份与全部连接。
         }

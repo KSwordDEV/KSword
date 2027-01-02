@@ -93,6 +93,8 @@
     <ClCompile Include="NetworkConversationsTests.cpp" />
     <ClCompile Include="NetworkArchiveTests.cpp" />
     <ClCompile Include="StaticFileFactsTests.cpp" />
+    <ClCompile Include="WindowScreenshotsTests.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.cpp" />
     <ClCompile Include="StixExportTests.cpp" />
     <ClCompile Include="..\shared\evidence\BehaviorMemoryChain.cpp" />
     <ClCompile Include="..\shared\evidence\AttackCatalog.cpp" />

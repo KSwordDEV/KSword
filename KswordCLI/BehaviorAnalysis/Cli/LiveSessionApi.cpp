@@ -116,7 +116,8 @@ Args ApiSessionArgs(const V& params, std::string& mode)
         {"holdAtStart", L"--hold-at-start"}, {"autoTransfer", L"--auto-transfer"},
         {"holdBreakpointExceptions", L"--hold-breakpoint-exceptions"}};
     const std::map<std::string, std::wstring> booleans{
-        {"captureAgentEtw", L"--agent-etw"}, {"captureKernelThreads", L"--kernel-thread-source"}};
+        {"captureAgentEtw", L"--agent-etw"}, {"captureKernelThreads", L"--kernel-thread-source"},
+        {"captureScreenshots", L"--screenshots"}};
     for (const auto& [key, value] : *api->asObject())
     {
         if (key == "mode" || key == "confirm") continue;
