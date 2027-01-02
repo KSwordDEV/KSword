@@ -891,8 +891,12 @@ std::uint64_t HistoryReader::VerifiedArtifacts() const noexcept { return state_-
 std::size_t HistoryReader::RetainedHandles() const noexcept { return state_->handles; }
 
 ProjectResult HistoryReader::Read(std::uint64_t ordinal, FileArtifact& out, const std::atomic_bool* cancel)
+{
+    return Read(ordinal, out, Cancel([cancel] { return cancel && cancel->load(std::memory_order_relaxed); }));
+}
+
+ProjectResult HistoryReader::Read(std::uint64_t ordinal, FileArtifact& out, const std::function<bool()>& cancelled)
 try {
-    const Cancel cancelled = [cancel] { return cancel && cancel->load(std::memory_order_relaxed); };
     std::vector<FileArtifact> artifacts;
     if (const auto status = ReadThroughImpl(project_, sample_, ordinal, false, artifacts, {}, cancelled, true,
             state_.get()); !status) return status;

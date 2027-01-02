@@ -41,8 +41,9 @@ std::uint64_t TimeOf(const FileArtifact& artifact)
 }
 
 // Analyze：从归档读出内容并分析；内容不随结果返回。
+// 传入 isCanceled：读取与核验过程中反复询问，取消时按读取失败返回。
 // 传出：归档读取失败时的错误；内容不完整或过大属于正常情况，只写进 file.skipped。
-ProjectResult Analyze(FileArtifactDetail::HistoryReader& history, DroppedFile& file)
+ProjectResult Analyze(FileArtifactDetail::HistoryReader& history, DroppedFile& file, const std::function<bool()>& isCanceled)
 {
     if (!file.artifact.complete)
     {
@@ -55,7 +56,7 @@ ProjectResult Analyze(FileArtifactDetail::HistoryReader& history, DroppedFile& f
         return {};
     }
     FileArtifact content; // 重新核验后读出的完整内容。
-    const auto status = history.Read(file.artifact.ordinal, content); // 读取结果。
+    const auto status = history.Read(file.artifact.ordinal, content, isCanceled); // 读取结果。
     if (!status || !content.complete)
     {
         file.skipped = "read-failed";
@@ -106,14 +107,21 @@ DroppedFileList CollectDroppedFiles(const ProjectDocument& project, std::string_
     std::stable_sort(out.files.begin(), out.files.end(), [](const DroppedFile& left, const DroppedFile& right) { return left.first < right.first; });
     // 2) 逐个读出内容分析；同一个读取器只核验一次前面的段。
     FileArtifactDetail::HistoryReader history(project, sampleId); // 归档读取器。
+    const std::function<bool()> canceled = [&isCanceled] { return isCanceled && isCanceled(); }; // 是否要求取消。
     for (auto& file : out.files)
     {
-        if (isCanceled && isCanceled())
+        out.canceled = canceled();
+        if (out.canceled)
         {
-            out.canceled = true;
             return out;
         }
-        const auto status = Analyze(history, file); // 一个文件读不出来时继续处理其余文件，保留首个错误。
+        const auto status = Analyze(history, file, canceled); // 一个文件读不出来时继续处理其余文件，保留首个错误。
+        out.canceled = canceled(); // 大文件读取期间也可能取消，最后一个文件同样要算。
+        if (out.canceled)
+        {
+            file.skipped = status ? file.skipped : std::string(); // 被取消打断的文件不算读取失败。
+            return out;
+        }
         if (out.status && !status)
         {
             out.status = status;

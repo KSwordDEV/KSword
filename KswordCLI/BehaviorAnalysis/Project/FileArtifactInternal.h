@@ -31,6 +31,8 @@ public:
     HistoryReader(const ProjectDocument& project, std::string_view sample);
     ~HistoryReader();
     ProjectResult Read(std::uint64_t ordinal, FileArtifact& out, const std::atomic_bool* cancel = nullptr);
+    // 同上，取消条件由回调给出；读取与核验过程中反复询问。
+    ProjectResult Read(std::uint64_t ordinal, FileArtifact& out, const std::function<bool()>& cancelled);
     std::uint64_t VerifiedArtifacts() const noexcept;
     std::size_t RetainedHandles() const noexcept;
 private:
