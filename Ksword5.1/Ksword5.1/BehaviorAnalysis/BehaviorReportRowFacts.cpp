@@ -178,6 +178,7 @@ namespace
         {
             network.kind = ReportNetworkFactKind::Dns;
             network.host = params.networkHost;
+            network.addresses = params.networkAddresses.split(QLatin1Char(','), Qt::SkipEmptyParts);
             facts.event.target = params.networkHost;
         }
         else if (family == QLatin1String("network-session") && !params.networkHost.isEmpty())

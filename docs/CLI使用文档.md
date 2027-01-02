@@ -218,6 +218,8 @@ IOCTL 失败的 `error:` 原因和其后的 `unsupported / unavailable:` 审计�
 | `analyze network-traffic` | `KswordCLI.exe analyze network-traffic --project PATH --sample UUID --pid PID --create-time FILETIME --duration-ms MS --source raw-socket\|existing-wfp --json` | 复用现有流量监控后端，将真实报文字节追加到原采样的 `raw-network`。 |
 | `analyze network-read` | `KswordCLI.exe analyze network-read --project PATH --sample UUID --ordinal N [--record-sequence N] --json` | 核验网络检查点与原段；默认逐条预览64字节，指定记录时返回实际保留的完整正文。 |
 | `analyze network-export` | `KswordCLI.exe analyze network-export --project PATH --sample UUID --ordinal N --record-sequence N --format pcap\|jsonl --output PATH --json` | 导出精确历史记录全部保留字节；核验整段后保存新文件并返回摘要。PCAP采用DLT_RAW且要求真实IP字节及可换算的FILETIME；JSONL保留原时钟、归属、捕获状态、损失和归档坐标。拒绝覆盖已有文件，不读取活PID或补齐缺失字节。 |
+| `analyze network-summary` | `KswordCLI.exe analyze network-summary --project PATH --sample UUID [--offset N] [--limit N] --json` | 把采样里的全部网络报文归并成会话，给出进程、端点、双向字节、连接结果、HTTP 请求与响应、TLS 服务器名与 JA3/JA4、DNS 应答，并用当前规则库求值。逐段核验，遇到损坏的段停止并返回退出码 `6`，前面已核验的内容仍然返回。`--limit` 默认 200，范围 1–20000。 |
+| `analyze network-pcap` | `KswordCLI.exe analyze network-pcap --project PATH --sample UUID --output PATH [--format pcapng\|pcap] --json` | 把采样里的全部 IP 报文导出成一个抓包文件，可以用 Wireshark 打开。默认 `pcapng`，时间精度为 100 纳秒，每个报文带方向和所属进程的注释；`pcap` 为经典格式，时间精度为微秒。不覆盖已有文件，没有可导出的报文时不创建文件并返回退出码 `6`。截断的报文保留原长度，不补数据。 |
 
 入口帮助可用 `KswordCLI.exe help analyze`、`KswordCLI.exe help analyze session` 或 `KswordCLI.exe analyze session --help`。两个后端均支持协议协商、项目读写、采样描述和 Stored 归档段检查。`--backend r3` 另提供持续或显式限时的被动 ETW 采样。调用方进程监视状态为 `not-monitored`。
 

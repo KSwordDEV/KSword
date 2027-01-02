@@ -2,6 +2,7 @@
 #include "BehaviorReportCollector.h"
 #include "BehaviorReportFileFacts.h"
 #include "BehaviorReportIoc.h"
+#include "BehaviorReportPackets.h"
 #include "BehaviorReportRefine.h"
 #include "BehaviorReportSignatures.h"
 #include "BehaviorReportStory.h"
@@ -775,6 +776,12 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
     data.hits = std::move(accumulator.hits);
     data.hitRowsListed = static_cast<quint64>(accumulator.rows.size());
     data.hitsTruncated = accumulator.truncated;
+    // 网络报文：解码后参与规则求值，命中和其它来源一起排序、统计。
+    if (!CollectReportPackets(request, snapshot, isCanceled, collector, data))
+    {
+        data.canceled = true;
+        return data;
+    }
     std::stable_sort(data.hits.begin(), data.hits.end(), [](const ReportRuleHit& left, const ReportRuleHit& right)
     {
         return EventLess(left.event, right.event);
@@ -825,6 +832,7 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
         lane.visited = found == collector.committedLaneRows().end() ? 0 : found->second;
     }
     collector.finish(data);
+    MergePacketNames(data); // 网络清单已经生成，补上报文里的域名与解析结果。
 
     // 9) 合并同一路径的不同写法、生成行为要点、总体判定、行为签名与 ATT&CK、行为概览主线。
     RefineReportPaths(data);

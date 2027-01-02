@@ -1433,6 +1433,8 @@
       "anti-analysis-parent-process-check-api": "low",
       "anti-analysis-window-or-tool-check-api": "low",
       "browser-download-cache-write": "info",
+      "c2-http-post-json-tasking": "medium",
+      "c2-network-flow-classified-periodic-checkin": "medium",
       "certificate-root-store-registry-change": "medium",
       "clipboard-collection-api-observed": "low",
       "com-hijack-persistence": "medium",
@@ -1441,16 +1443,26 @@
       "downloaded-file-zone-identifier": "info",
       "execution-from-downloads-or-staging-path": "medium",
       "execution-from-user-writable-tree-path": "low",
+      "http-direct-ip-or-nonstandard-port": "low",
       "http-network-activity": "info",
       "http-proxy-or-tunnel-method": "low",
+      "http-transfer-authenticated-upload-hints": "medium",
       "network-connection": "info",
+      "network-periodic-beacon-metadata": "medium",
+      "pcap-dns-nxdomain-or-dga": "low",
       "pcap-dns-query-observed": "info",
+      "pcap-flow-count-metadata-observed": "info",
       "pcap-http-request-observed": "info",
+      "pcap-tls-clienthello-observed": "info",
+      "pcap-tls-no-sni-rare-ja3": "low",
+      "quic-http3-network-activity": "info",
       "registry-change": "info",
       "screenshot-api-observed": "low",
       "script-file-drop": "low",
       "script-interpreter": "low",
-      "tls-or-https-network-activity": "info"
+      "tls-or-https-network-activity": "info",
+      "tls-ja3-without-sni": "low",
+      "tls-sni-ja3-metadata-observed": "info"
     },
     "displayText": {
       "static-pe-signature-metadata-present": {
@@ -1874,10 +1886,10 @@
         "summaryZh": "TLS 遥测报告缺失或加密的 SNI，或罕见 JA3/JA3S 分类。"
       },
       "quic-http3-network-activity": {
-        "title": "QUIC or HTTP/3 network activity",
-        "titleZh": "QUIC 或 HTTP/3 网络活动",
-        "summary": "UDP, flow, or TLS metadata references QUIC, HTTP/3, or ALPN h3.",
-        "summaryZh": "UDP、网络流或 TLS 元数据引用 QUIC、HTTP/3 或 ALPN h3。"
+        "title": "Port 443 traffic (HTTPS or QUIC)",
+        "titleZh": "访问 443 端口（HTTPS 或 QUIC）",
+        "summary": "Connected to port 443. HTTPS uses TCP and QUIC uses UDP; the protocol column shows which one.",
+        "summaryZh": "连接了 443 端口。TCP 为 HTTPS，UDP 为 QUIC，以协议列为准。"
       },
       "pcap-beacon-timing-metadata-observed": {
         "title": "PCAP beacon timing metadata observed",

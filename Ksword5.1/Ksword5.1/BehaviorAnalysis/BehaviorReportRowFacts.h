@@ -70,6 +70,7 @@ namespace ks::behavior_analysis::report
         quint64 handle = 0;    // 本次调用返回的句柄（Connect 的连接句柄、OpenRequest 的请求句柄），0 表示未知。
         quint64 parent = 0;    // 本次调用使用的句柄（OpenRequest 的连接句柄、Send 的请求句柄），0 表示未知。
         quint64 bodyBytes = 0; // 发送的正文字节数（Send）。
+        QStringList addresses; // 解析得到的地址（Dns）。
         QString protocol;      // 协议键（Endpoint）：tcp / udp，未知为空。
         QString direction;     // 方向键（Endpoint）：outbound / inbound，未知为空。
         QString source;        // 来源键：api / etw / network。

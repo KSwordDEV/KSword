@@ -51,6 +51,7 @@ namespace ks::behavior_analysis::report::rowparts
         QString shellVerb;       // process.shellVerb（外壳启动的动作，如 runas）。
         QString shellParameters; // process.shellParameters。
         QString mutexName;       // mutex.name。
+        QString networkAddresses; // network.addresses（域名解析得到的地址，逗号分隔）。
     };
 
     // ReadApiParams：从行为观察的参数表读取报告关心的字段；没有观察时全部为空。

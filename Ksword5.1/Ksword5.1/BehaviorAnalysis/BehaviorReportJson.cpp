@@ -562,6 +562,91 @@ namespace
         return json::JsonValue::makeObject(std::move(kinds));
     }
 
+    // ConversationJson：一个网络会话，附 HTTP 与 TLS 内容和归档位置。
+    json::JsonValue ConversationJson(const Ksword::Evidence::Net::Conversation& item)
+    {
+        namespace net = Ksword::Evidence::Net;
+        const auto text = [](const std::string& value) { return OptionalText(QString::fromStdString(value)); }; // 空文本写 null。
+        Array http; // HTTP 请求与响应。
+        for (const auto& exchange : item.http)
+        {
+            const auto* response = exchange.response ? &*exchange.response : nullptr; // 响应头。
+            http.push_back(json::JsonValue::makeObject(Object{
+                {"time_utc", Utc(exchange.time)},
+                {"method", text(exchange.request.method)},
+                {"host", text(exchange.request.host)},
+                {"target", text(exchange.request.target)},
+                {"user_agent", text(exchange.request.userAgent)},
+                {"request_bytes", exchange.request.contentLength ? Big(*exchange.request.contentLength) : Null()},
+                {"status", response ? Num(response->status) : Null()},
+                {"content_type", response ? text(response->contentType) : Null()},
+                {"body_type", response ? text(response->bodyMagic) : Null()},
+                {"location", response ? text(response->location) : Null()},
+                {"segment", Num(exchange.source.segment)},
+                {"record", Num(exchange.source.sequence)}}));
+        }
+        auto tls = Null(); // TLS 握手。
+        if (item.tls)
+        {
+            QStringList alpn; // 应用协议。
+            for (const auto& name : item.tls->alpn)
+            {
+                alpn.append(QString::fromStdString(name));
+            }
+            tls = json::JsonValue::makeObject(Object{
+                {"server_name", text(item.tls->serverName)},
+                {"version", text(std::string(net::TlsVersionText(item.tls->version)))},
+                {"alpn", List(alpn)},
+                {"ja3", text(item.tls->ja3)},
+                {"ja4", text(item.tls->ja4)}});
+        }
+        return json::JsonValue::makeObject(Object{
+            {"protocol", Str(item.protocol == 6 ? QStringLiteral("tcp") : QStringLiteral("udp"))},
+            {"application", text(item.application)},
+            {"state", Str(QString::fromStdString(std::string(net::ConnectStateKey(item.state))))},
+            {"direction", Str(item.inbound ? QStringLiteral("inbound") : QStringLiteral("outbound"))},
+            {"local", text(item.local)},
+            {"local_port", Num(item.localPort)},
+            {"remote", text(item.remote)},
+            {"remote_port", Num(item.remotePort)},
+            {"pid", item.pid != 0 ? Num(item.pid) : Null()},
+            {"pid_inferred", Flag(item.weakPid)},
+            {"first_utc", Utc(item.first)},
+            {"last_utc", Utc(item.last)},
+            {"packets_out", Num(item.packetsOut)},
+            {"packets_in", Num(item.packetsIn)},
+            {"bytes_out", Num(item.bytesOut)},
+            {"bytes_in", Num(item.bytesIn)},
+            {"segment", Num(item.source.segment)},
+            {"record", Num(item.source.sequence)},
+            {"http", json::JsonValue::makeArray(std::move(http))},
+            {"tls", std::move(tls)}});
+    }
+
+    // PacketsJson：网络报文的解码结果；采样没有抓过报文时为 null。
+    json::JsonValue PacketsJson(const ReportPackets& packets)
+    {
+        if (!packets.network)
+        {
+            return Null();
+        }
+        Array conversations; // 会话。
+        for (const auto& item : packets.network->conversations)
+        {
+            conversations.push_back(ConversationJson(item));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"packets", Num(packets.network->packets)},
+            {"undecoded", Num(packets.network->undecoded)},
+            {"lost", Num(packets.lost)},
+            {"loss_unknown", Flag(packets.lossUnknown)},
+            {"incomplete", Flag(packets.incomplete)},
+            {"error", OptionalText(packets.error)},
+            {"truncated", Flag(packets.network->truncated)},
+            {"capture_file", OptionalText(packets.captureFile)},
+            {"conversations", json::JsonValue::makeArray(std::move(conversations))}});
+    }
+
     // NetworkJson：网络请求、对端与域名解析。
     json::JsonValue NetworkJson(const ReportData& data)
     {
@@ -588,6 +673,7 @@ namespace
         {
             endpoints.push_back(json::JsonValue::makeObject(Object{
                 {"address", Str(endpoint.address)},
+                {"domain", OptionalText(endpoint.domain)},
                 {"port", endpoint.port != 0 ? Num(endpoint.port) : Null()},
                 {"scope", Str(endpoint.scope)},
                 {"protocols", List(endpoint.protocols)},
@@ -604,6 +690,8 @@ namespace
             dns.push_back(json::JsonValue::makeObject(Object{
                 {"name", Str(query.name)},
                 {"valid_host_name", Flag(query.validName)},
+                {"answers", List(query.answers)},
+                {"failed", Flag(query.failed)},
                 {"count", Num(query.count)},
                 {"first_utc", Utc(query.firstUtc)},
                 {"pids", Pids(query.pids)}}));
@@ -612,6 +700,7 @@ namespace
             {"requests", json::JsonValue::makeArray(std::move(requests))},
             {"endpoints", json::JsonValue::makeArray(std::move(endpoints))},
             {"dns", json::JsonValue::makeArray(std::move(dns))},
+            {"packets", PacketsJson(data.packets)},
             {"truncated", Flag(data.network.truncated)},
             {"limit", Num(kReportNetworkLimit)}});
     }

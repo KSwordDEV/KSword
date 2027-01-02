@@ -470,6 +470,16 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficSummary.h" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\TlsFingerprint.h" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxNetworkEvents.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxNetworkEvents.h" />
+    <ClCompile Include="..\..\shared\evidence\PacketDecode.cpp" />
+    <ClInclude Include="..\..\shared\evidence\PacketDecode.h" />
+    <ClCompile Include="..\..\shared\evidence\NetworkConversations.cpp" />
+    <ClInclude Include="..\..\shared\evidence\NetworkConversations.h" />
     <ClCompile Include="BehaviorAnalysis\NativeStopMemoryArchive.cpp" />
     <ClCompile Include="BehaviorAnalysis\NativeStopMemoryCandidates.cpp" />
     <ClCompile Include="BehaviorAnalysis\PrivateExecutionCandidatesPane.cpp" />
@@ -660,6 +670,9 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportSignatures.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSignatures.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlPackets.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportPackets.cpp" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportPackets.h" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />

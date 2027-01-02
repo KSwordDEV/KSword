@@ -11,6 +11,15 @@ namespace ks::r3::monitor { struct EtwRecordReplay; }
 
 namespace Ksword::BehaviorAnalysis::Rules {
 
+// kCollectorOnlyFields：只有外部沙箱采集器才会写的字段。规则用它们排除采集器自身的噪声；
+// 语义事件与报文事件由本机记录直接换算，明确没有这些字段。少列一个，引用它的规则就永远没有结论。
+inline constexpr std::string_view kCollectorOnlyFields[] = {
+    "producer", "component", "status", "vtStatus", "healthStatus", "message",
+    "noise", "selfNoise", "collectorSelfNoise", "collectorNoise", "r0SelfNoise",
+    "selfNoiseClass", "collectorNoiseClass", "behaviorCounted", "nonbehavior", "verdict",
+    "sampleBehaviorCandidate", "pathTruncated", "filePathTruncated", "imagePathTruncated",
+    "normalBehaviorBoundary", "sampleCorrelationBoundary", "systemModeImage"};
+
 // 拥有一条事件的规范文本；View仅在同步匹配时建立借用索引，移动/复制后再次View即可。
 // 本对象不采集或查询现场；显式关联投影仅接收正式读侧核验材料，其余缺失Data键不补造。
 class SandboxEventProjection final {

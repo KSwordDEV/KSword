@@ -78,8 +78,9 @@ ProjectResult ReadNetworkEvidence(const ProjectDocument& project, std::string_vi
     const ks::cli::behavior_analysis::archive::NetworkFlowBlockVisitor& visitor = {});
 
 // 顺序读取已提交网络链，返回可续写水位；坏尾保留原文件并拒绝自动跳过。
+// isCanceled 每段询问一次；取消时返回成功，out 停在已经核验的最后一段，由调用者判断是否取消。
 ProjectResult LoadNetworkEvidenceTail(const ProjectDocument& project, std::string_view sampleId,
-    ProjectNetworkCheckpoint& out);
+    ProjectNetworkCheckpoint& out, const std::function<bool()>& isCanceled = {});
 
 // 三端事件总览共用的网络回放值；水位只属于raw-network，不推进API或ETW检查点。
 struct ProjectNetworkReplay {

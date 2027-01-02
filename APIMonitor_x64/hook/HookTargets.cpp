@@ -1463,6 +1463,76 @@ namespace apimon
             AppendWideText(detailBuffer, serviceBuffer);
         }
 
+        // ResolvedAddressText 作用：把域名解析得到的地址拼成逗号分隔的短文本，相同地址只写一次。
+        struct ResolvedAddressText
+        {
+            wchar_t text[160] = {}; // 已写出的地址；放不下时停止，不写半个地址。
+
+            // add：追加一个地址。family 为 AF_INET 或 AF_INET6；address 为网络字节序地址。
+            void add(const int family, const void* const address)
+            {
+                wchar_t one[INET6_ADDRSTRLEN] = {};
+                if (::InetNtopW(family, address, one, std::size(one)) == nullptr) { return; }
+                const std::size_t length = ::wcslen(one); // 地址长度。
+                for (const wchar_t* found = ::wcsstr(text, one); found != nullptr; found = ::wcsstr(found + 1, one))
+                {
+                    // 前后都是分隔处才是同一个地址，11.2.3.4 里包含的 1.2.3.4 不算。
+                    if ((found == text || found[-1] == L',') && (found[length] == L'\0' || found[length] == L',')) { return; }
+                }
+                if (::wcslen(text) + ::wcslen(one) + 2 > std::size(text)) { return; }
+                if (text[0] != L'\0') { AppendWideText(text, L","); }
+                AppendWideText(text, one);
+            }
+        };
+
+        // ReadResolvedAddresses 作用：
+        // - 输入：first 为 GetAddrInfo 系列返回的链表（宽窄两种结构布局相同，成员名一致）；
+        // - 处理：在 SEH 保护下读取最多 16 个节点的 IPv4、IPv6 地址；
+        // - 返回：无返回值，结果写入 output，链表不可读时保留已读到的部分。
+        template <typename AddressInfo>
+        void ReadResolvedAddresses(ResolvedAddressText& output, const AddressInfo* first)
+        {
+            __try
+            {
+                for (int index = 0; first != nullptr && index < 16; ++index, first = first->ai_next)
+                {
+                    if (first->ai_addr == nullptr) { continue; }
+                    if (first->ai_family == AF_INET) { output.add(AF_INET, &reinterpret_cast<const sockaddr_in*>(first->ai_addr)->sin_addr); }
+                    if (first->ai_family == AF_INET6) { output.add(AF_INET6, &reinterpret_cast<const sockaddr_in6*>(first->ai_addr)->sin6_addr); }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // ReadDnsAddresses 作用：同上，来源为 DnsQuery 返回的记录链表，只取 A 与 AAAA 记录。
+        template <typename DnsRecord>
+        void ReadDnsAddresses(ResolvedAddressText& output, const DnsRecord* first)
+        {
+            __try
+            {
+                for (int index = 0; first != nullptr && index < 32; ++index, first = first->pNext)
+                {
+                    if (first->wType == DNS_TYPE_A) { output.add(AF_INET, &first->Data.A.IpAddress); }
+                    if (first->wType == DNS_TYPE_AAAA) { output.add(AF_INET6, &first->Data.AAAA.Ip6Address); }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // AppendResolvedAddressTail 作用：
+        // - 输入：addresses 为读到的地址文本；
+        // - 处理：追加 “ addresses=… end=1”。剩余空间不够时整段不写，保证前面的域名仍能完整解码；
+        // - 返回：无返回值。
+        template <std::size_t kCount>
+        void AppendResolvedAddressTail(wchar_t(&detailBuffer)[kCount], const ResolvedAddressText& addresses)
+        {
+            constexpr std::size_t kReserved = 110; // 生成包装器还要追加四个入口参数。
+            if (addresses.text[0] == L'\0' || ::wcslen(detailBuffer) + ::wcslen(addresses.text) + kReserved > kCount) { return; }
+            AppendWideText(detailBuffer, L" addresses=");
+            AppendWideText(detailBuffer, addresses.text);
+            AppendWideText(detailBuffer, L" end=1");
+        }
+
         // BuildSocketDetail 作用：
         // - 输入：socket、请求长度、实际传输长度、flags 和可选地址；
         // - 处理：生成网络事件摘要，不读取网络缓冲内容；
@@ -8983,6 +9053,9 @@ namespace apimon
             AppendUnsignedText(detailBuffer, typeValue);
             AppendWideText(detailBuffer, L" options=");
             AppendHexText(detailBuffer, optionsValue);
+            ResolvedAddressText addresses; // 解析结果里的地址。
+            if (statusValue == ERROR_SUCCESS && queryResultsPointer != nullptr) { ReadDnsAddresses(addresses, *queryResultsPointer); }
+            AppendResolvedAddressTail(detailBuffer, addresses);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Dnsapi", L"DnsQuery_W", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
             return statusValue;
         }
@@ -9001,6 +9074,9 @@ namespace apimon
             AppendUnsignedText(detailBuffer, typeValue);
             AppendWideText(detailBuffer, L" options=");
             AppendHexText(detailBuffer, optionsValue);
+            ResolvedAddressText addresses; // 解析结果里的地址。
+            if (statusValue == ERROR_SUCCESS && queryResultsPointer != nullptr) { ReadDnsAddresses(addresses, *queryResultsPointer); }
+            AppendResolvedAddressTail(detailBuffer, addresses);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Dnsapi", L"DnsQuery_A", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
             return statusValue;
         }

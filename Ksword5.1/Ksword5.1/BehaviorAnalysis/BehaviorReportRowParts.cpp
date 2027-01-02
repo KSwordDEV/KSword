@@ -135,7 +135,8 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
             {"process.shellFile", &ApiParams::shellFile},
             {"process.shellVerb", &ApiParams::shellVerb},
             {"process.shellParameters", &ApiParams::shellParameters},
-            {"mutex.name", &ApiParams::mutexName}};
+            {"mutex.name", &ApiParams::mutexName},
+            {"network.addresses", &ApiParams::networkAddresses}};
         const std::string_view id = parameter.id; // 参数稳定 ID。
         for (const auto& binding : kBindings)
         {

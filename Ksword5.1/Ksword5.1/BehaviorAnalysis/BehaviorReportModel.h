@@ -12,6 +12,7 @@
 #include "OfflineSegmentReader.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresets.h"
 #include "../../../shared/evidence/EvidenceJson.h"
+#include "../../../shared/evidence/NetworkConversations.h"
 
 #include <QString>
 #include <QStringList>
@@ -20,6 +21,7 @@
 #include <array>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <vector>
@@ -412,6 +414,7 @@ namespace ks::behavior_analysis::report
     struct ReportNetworkEndpoint
     {
         QString address;        // IP 或主机名。
+        QString domain;         // 这个地址对应的域名（解析结果、TLS 服务器名或 HTTP 主机），没有时为空。
         quint32 port = 0;       // 端口，0 表示未知。
         QString scope;          // 范围键：loopback / private / link-local / multicast / public / unspecified / host（主机名）。
         QStringList protocols;  // 协议键：tcp / udp / http。
@@ -431,6 +434,19 @@ namespace ks::behavior_analysis::report
         quint64 count = 0;      // 次数。
         quint64 firstUtc = 0;   // 第一次时间。
         std::set<quint32> pids; // 发起进程。
+        QStringList answers;    // 解析得到的地址或别名，去重保序。
+        bool failed = false;    // 收到过“域名不存在”之类的失败应答。
+    };
+
+    // ReportPackets：网络报文的解码结果；没有抓过报文时 network 为空。
+    struct ReportPackets
+    {
+        std::shared_ptr<const Ksword::Evidence::Net::NetworkConversations> network; // 会话、HTTP、TLS 与域名解析。
+        bool incomplete = false;  // 有网络段无法核验，只解码了前面的部分。
+        QString error;            // 无法核验的原因（稳定诊断码），可空。
+        quint64 lost = 0;         // 采集时已知丢失的报文数。
+        bool lossUnknown = false; // 来源报告过丢失但没有给出数量。
+        QString captureFile;      // 随报告保存的抓包文件名（与报告同一文件夹），没有保存时为空。
     };
 
     // ReportNetwork：网络活动汇总。
@@ -548,6 +564,7 @@ namespace ks::behavior_analysis::report
         std::vector<ReportSummaryRow> summary;         // 行为汇总。
         quint64 networkFlows = 0;                      // 网络流记录数。
         ReportNetwork network;                         // 网络请求、对端与域名解析。
+        ReportPackets packets;                         // 网络报文的解码结果。
         ReportActivity activity;                       // 活动图数据。
         std::vector<ReportHighlight> highlights;       // 行为要点。
         std::map<QString, QString> volumeMap;          // 从采样本身推出的卷设备名 → 盘符（如 \Device\HarddiskVolume5 → C:）。

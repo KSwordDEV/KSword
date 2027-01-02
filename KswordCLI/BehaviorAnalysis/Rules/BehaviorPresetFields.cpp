@@ -140,6 +140,8 @@ constexpr FieldBinding Catalog[] = {
     {"network.remote", FieldType::Text, Phase::Observation}, // 套接字连接的对端，“地址:端口”。
     {"network.remoteAddress", FieldType::Text, Phase::Observation},
     {"network.remotePort", FieldType::U64, Phase::Observation},
+    {"network.addresses", FieldType::Text, Phase::Observation}, // 域名解析得到的地址，逗号分隔。
+    {"network.recordType", FieldType::U64, Phase::Observation}, // DnsQuery 请求的记录类型编号。
     {"network.socketType", FieldType::U64, Phase::Observation}, // 套接字类型：1 流式（TCP），2 数据报（UDP），0 未知。
     {"network.url", FieldType::Text, Phase::Observation}, // URLDownloadToFile 或已发送的 HTTP 请求的网址。
     {"network.urlCut", FieldType::U64, Phase::Observation}, // 1 表示 network.url 只有前一部分。

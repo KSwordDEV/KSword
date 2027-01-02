@@ -1,4 +1,5 @@
 #include "NetworkTrafficCommand.h"
+#include "NetworkSummaryCommand.h"
 
 #include <WinSock2.h>
 #include <WS2tcpip.h>
@@ -420,6 +421,7 @@ void RegisterNetworkTrafficCommands(std::function<std::string()> bootId)
     exportPacket.notes = L"Exports all retained bytes after full segment verification. PCAP 2.4 DLT_RAW requires IP packet bytes and an archived FILETIME convertible to Unix time. Other layers or uncalibrated QPC return an error. JSONL retains original clock, attribution, capture state, loss and archive coordinates. Truncated capture stays truncated; missing bytes are not reconstructed. Existing output files are never replaced. No live PID access or network policy changes.";
     exportPacket.run = Export;
     addCommand(std::move(exportPacket));
+    RegisterNetworkSummaryCommands(); // 同一组离线网络命令：会话汇总与整段抓包导出。
 }
 
 } // namespace ks::cli::behavior_analysis
