@@ -89,6 +89,18 @@ void TestImage(KswordTests::Suite& suite)
     const auto overlay = AnalyzeStaticFile(appended);
     suite.expect(overlay.pe && overlay.pe->overlayBytes >= 8192 && Has(overlay.pe->anomalies, "overlay") && overlay.pe->importHash == facts.pe->importHash,
         L"附加数据被指出，导入表哈希不变");
+    // 加上 4 KB 签名数据，再在签名后面追加 8 KB。
+    auto signedImage = image; // 带签名表的副本。
+    const auto certificate = static_cast<DWORD>(signedImage.size()); // 签名数据的位置。
+    signedImage.insert(signedImage.end(), 4096, 0x42);
+    auto& directory = reinterpret_cast<IMAGE_NT_HEADERS64*>(signedImage.data() + reinterpret_cast<IMAGE_DOS_HEADER*>(signedImage.data())->e_lfanew)
+        ->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY]; // 签名目录，地址字段存的是文件偏移。
+    directory = {certificate, 4096};
+    const auto original = AnalyzeStaticFile(signedImage); // 只有签名。
+    suite.expect(original.pe && original.pe->hasCertificateTable && original.pe->overlayBytes == facts.pe->overlayBytes, L"签名数据不算附加数据");
+    signedImage.insert(signedImage.end(), 8192, 0x41);
+    const auto trailing = AnalyzeStaticFile(signedImage); // 签名后面还有内容。
+    suite.expect(trailing.pe && trailing.pe->overlayBytes == facts.pe->overlayBytes + 8192 && Has(trailing.pe->anomalies, "overlay"), L"签名后面追加的内容算附加数据");
     // 把代码节改成可写，并把入口点挪到最后一节之外。
     auto damaged = image; // 修改后的副本。
     const auto header = reinterpret_cast<IMAGE_NT_HEADERS64*>(damaged.data() + reinterpret_cast<IMAGE_DOS_HEADER*>(damaged.data())->e_lfanew); // PE 头。

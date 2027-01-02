@@ -55934,6 +55934,7 @@
     "受保护": "Protected",
     "互斥体": "Mutexes",
     "系统组件的互斥体": "Mutexes of system components",
+    "(Default)": "(Default)",
     "network.remoteAddress": "network.remoteAddress",
     "network.remotePort": "network.remotePort",
     "network.socketType": "network.socketType",

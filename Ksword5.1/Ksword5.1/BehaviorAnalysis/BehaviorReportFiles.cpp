@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "BehaviorReportFiles.h"
+#include "BehaviorReportRowParts.h"
 
 #include "../../../KswordCLI/BehaviorAnalysis/Project/DroppedFiles.h"
 
@@ -180,7 +181,8 @@ std::vector<stix::Indicator> ReportIndicators(const ReportData& data)
             if (entry.operationClasses.contains(QLatin1String("write")) && slash > 0)
             {
                 item.value = entry.value.left(slash).toStdString();
-                item.valueName = entry.value.mid(slash + 1).toStdString();
+                const auto name = entry.value.mid(slash + 1); // 值名；默认值没有名字，只给出键。
+                item.valueName = name == QLatin1String(kDefaultValueName) ? std::string() : name.toStdString();
             }
         });
     AddEntries(data, ReportIocKind::Mutex, out, all, kind(stix::IndicatorKind::Mutex));

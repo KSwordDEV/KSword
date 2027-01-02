@@ -277,9 +277,15 @@ std::optional<StaticPeFacts> ReadPe(const std::vector<std::uint8_t>& bytes)
     out.exportFunctions = static_cast<std::uint32_t>(pe.exports.symbols.size());
     out.importHash = ImportHash(pe.importModules);
     out.hasCertificateTable = header.certificateOffset != 0 && header.certificateSize != 0;
-    // 附加数据：最后一个节之后的内容，签名数据固定放在文件末尾，不算在内。
-    const auto limit = out.hasCertificateTable && header.certificateOffset <= bytes.size() ? std::uint64_t{header.certificateOffset} : bytes.size();
-    out.overlayBytes = end != 0 && limit > end ? limit - end : 0;
+    // 附加数据：最后一个节之后的内容，只扣掉签名数据自己占的那一段；签名后面再追加的内容仍然算。
+    const auto size = std::uint64_t{bytes.size()}; // 文件大小。
+    out.overlayBytes = end != 0 && size > end ? size - end : 0;
+    if (out.overlayBytes != 0 && out.hasCertificateTable)
+    {
+        const auto first = (std::max)(std::uint64_t{header.certificateOffset}, end); // 签名数据落在附加区域里的开头。
+        const auto last = (std::min)(std::uint64_t{header.certificateOffset} + header.certificateSize, size); // 结尾。
+        out.overlayBytes -= last > first ? last - first : 0;
+    }
     out.capabilities = Capabilities(pe.importModules);
     out.anomalies = Anomalies(out, pe);
     return out;

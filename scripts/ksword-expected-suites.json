@@ -40,7 +40,7 @@
     { "name": "BA api decode",       "minAssertions": 34 },
     { "name": "BA network decode",   "minAssertions": 47 },
     { "name": "BA network archive",  "minAssertions": 13 },
-    { "name": "BA static file",      "minAssertions": 16 },
+    { "name": "BA static file",      "minAssertions": 18 },
     { "name": "BA ioc export",       "minAssertions": 11 },
     { "name": "BA rule selection",   "minAssertions": 20 },
     { "name": "T memory tamper cross-view", "minAssertions": 40 },
