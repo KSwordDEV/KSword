@@ -3,6 +3,7 @@
 #include "BehaviorReportRowParts.h"
 
 #include "../../../KswordCLI/BehaviorAnalysis/Project/DroppedFiles.h"
+#include "../../../shared/evidence/BehaviorReportClassify.h"
 
 #include <QUuid>
 
@@ -22,6 +23,7 @@ namespace
 {
     namespace project = Ksword::BehaviorAnalysis;
     namespace stix = Ksword::Evidence::Stix;
+    namespace classify = ksword::evidence::report;
 
     // kIndicatorLimit：下载清单的条数上限，超出部分仍在报告的 JSON 文件里。
     constexpr std::size_t kIndicatorLimit = 5000;
@@ -138,18 +140,20 @@ std::vector<stix::Indicator> ReportIndicators(const ReportData& data)
 {
     std::vector<stix::Indicator> out; // 输出。
     const auto all = [](const ReportIocEntry&) { return true; };
+    const auto publicHost = [](const ReportIocEntry& entry) { return classify::IsShareableHost(entry.value.toStdString()); }; // 域名在公网有效。
+    const auto publicUrl = [](const ReportIocEntry& entry) { return classify::IsShareableHost(classify::UrlHost(entry.value.toStdString())); }; // 网址指向公网。
     const auto kind = [](stix::IndicatorKind value) // 只需要设置种类的条目。
     {
         return [value](const ReportIocEntry&, stix::Indicator& item) { item.kind = value; };
     };
-    // 1) 网络：只有公网地址适合分享，内网与本机地址在别处没有意义。
+    // 1) 网络：只有公网的地址、域名与网址适合分享，内网与本机的在别处没有意义。
     AddEntries(data, ReportIocKind::Ip, out, [](const ReportIocEntry& entry) { return entry.scope == QLatin1String("public"); },
         [](const ReportIocEntry& entry, stix::Indicator& item)
         {
             item.kind = entry.value.contains(QLatin1Char(':')) ? stix::IndicatorKind::Ipv6 : stix::IndicatorKind::Ipv4;
         });
-    AddEntries(data, ReportIocKind::Domain, out, all, kind(stix::IndicatorKind::Domain));
-    AddEntries(data, ReportIocKind::Url, out, [](const ReportIocEntry& entry) { return entry.value.contains(QLatin1String("://")); }, kind(stix::IndicatorKind::Url));
+    AddEntries(data, ReportIocKind::Domain, out, publicHost, kind(stix::IndicatorKind::Domain));
+    AddEntries(data, ReportIocKind::Url, out, publicUrl, kind(stix::IndicatorKind::Url));
     // 2) 文件：监控目标与落地文件，带全部哈希。
     const auto addFile = [&out](const QString& path, const QString& sha256, const std::optional<project::StaticFileFacts>& facts, quint64 first, const QString& note)
     {
