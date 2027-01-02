@@ -1701,12 +1701,7 @@ void KernelDock::initializeDynDataTab()
 
 void KernelDock::requestDynDataRefresh()
 {
-    if (!m_dynDataTabInitialized)
-    {
-        initializeDynDataTab();
-        m_dynDataTabInitialized = true;
-    }
-
+    initializeSelfDriverPage();
     refreshDynDataAsync();
 }
 

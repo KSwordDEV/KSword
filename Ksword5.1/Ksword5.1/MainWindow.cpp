@@ -6709,7 +6709,6 @@ void MainWindow::showEvent(QShowEvent* event)
         QTimer::singleShot(0, this, [this]()
             {
                 ensureVisibleLazyDocksInitialized(QStringLiteral("showEvent-repeat"));
-                repairKernelDockAfterLayoutRestore(QStringLiteral("showEvent-repeat"));
             });
         return;
     }
@@ -6718,12 +6717,10 @@ void MainWindow::showEvent(QShowEvent* event)
     QTimer::singleShot(0, this, [this]()
         {
             ensureVisibleLazyDocksInitialized(QStringLiteral("showEvent-deferred-0"));
-            repairKernelDockAfterLayoutRestore(QStringLiteral("showEvent-deferred-0"));
         });
     QTimer::singleShot(250, this, [this]()
         {
             ensureVisibleLazyDocksInitialized(QStringLiteral("showEvent-deferred-250"));
-            repairKernelDockAfterLayoutRestore(QStringLiteral("showEvent-deferred-250"));
         });
     // 崩溃转储检查排在最后：它会弹模态框，必须等首屏和懒加载都稳定下来再问，
     // 否则用户一打开程序就被一个盖住空白界面的对话框拦住。
@@ -10786,38 +10783,14 @@ void MainWindow::startR0RuntimeConsumersAfterServiceStart()
 
 void MainWindow::refreshR0DynDataAfterServiceStart()
 {
-    // R0 服务启动后立即把本地 PDB profile pack 下发到驱动：
-    // - 复用 KernelDock 的 v4 profile 匹配和内存 EX 投影，不复制偏移或绕过校验；
-    // - 不再为了后台刷新强行创建 KernelDock UI，避免启动期拉起重页面；
-    // - 主窗口在 Dock 构造完成后调用；尚未就绪时保留标记供初始化路径补跑；
-    // - 失败只进入日志/KernelDock 状态，具体 R0 功能仍有驱动侧运行时偏移兜底。
+    // 驱动启动需要下发配置，但不需要构建内核工作区或枚举对象命名空间。
     QTimer::singleShot(0, this, [this]() {
         kLogEvent logEvent;
-        if (m_dockKernel == nullptr || m_kernelWidget == nullptr)
-        {
-            m_pendingR0DynDataRefresh = true;
-            info << logEvent
-                << "[MainWindow][R0] DynData 自动刷新已延后：KernelDock UI 尚未初始化。"
-                << eol;
-            return;
-        }
-        if (!m_dockKernel->property("ks_lazy_initialized").toBool() ||
-            m_dockKernel->property("ks_lazy_initializing").toBool())
-        {
-            m_pendingR0DynDataRefresh = true;
-            info << logEvent
-                << "[MainWindow][R0] DynData 自动刷新已延后：KernelDock 正在惰性初始化。"
-                << eol;
-            return;
-        }
-
         info << logEvent
             << "[MainWindow][R0] 驱动已装载，开始自动刷新 DynData profile。"
             << eol;
-        // 本轮已经实际安排下发，清除早期重入或服务重复启动留下的待刷新标记。
-        m_pendingR0DynDataRefresh = false;
-        m_kernelWidget->requestDynDataRefresh();
-        });
+        ensureKernelDockController()->requestDynDataRefresh();
+    });
 }
 
 void MainWindow::stopR0DriverLogPoller()
@@ -11783,6 +11756,15 @@ QWidget* MainWindow::createDockPlaceholderWidget(const QString& titleText) const
     return placeholderWidget;
 }
 
+KernelDock* MainWindow::ensureKernelDockController()
+{
+    if (m_kernelWidget == nullptr)
+    {
+        m_kernelWidget = new KernelDock(this);
+    }
+    return m_kernelWidget;
+}
+
 void MainWindow::ensureDockContentInitialized(ads::CDockWidget* dockWidget, const bool useColdBodies)
 {
     if (dockWidget == nullptr)
@@ -11875,27 +11857,15 @@ void MainWindow::ensureDockContentInitialized(ads::CDockWidget* dockWidget, cons
         if (m_driverWidget == nullptr)
         {
             m_driverWidget = new DriverDock(this);
-            if (m_kernelWidget != nullptr)
-            {
-                m_driverWidget->attachKswordSelfDriverPage(
-                    m_kernelWidget->kswordSelfDriverPage(),
-                    m_kernelWidget);
-            }
+            // 共享所有者保留业务状态，驱动 Dock 接管页面的显示位置。
+            KernelDock* const owner = ensureKernelDockController(); // 自身驱动页的回收和状态所有者。
+            m_driverWidget->attachKswordSelfDriverPage(owner->ensureKswordSelfDriverPage(), owner);
         }
         realWidget = m_driverWidget;
     }
     else if (dockKey == QStringLiteral("kernel"))
     {
-        if (m_kernelWidget == nullptr)
-        {
-            m_kernelWidget = new KernelDock(this);
-            if (m_driverWidget != nullptr)
-            {
-                m_driverWidget->attachKswordSelfDriverPage(
-                    m_kernelWidget->kswordSelfDriverPage(),
-                    m_kernelWidget);
-            }
-        }
+        ensureKernelDockController()->initializeWorkspace();
         realWidget = m_kernelWidget;
     }
     else if (dockKey == QStringLiteral("hvm"))
@@ -12027,6 +11997,12 @@ void MainWindow::ensureDockContentInitialized(ads::CDockWidget* dockWidget, cons
     dockWidget->setWidget(
         realWidget,
         shouldSuppressOuterScrollArea ? ads::CDockWidget::ForceNoScrollArea : ads::CDockWidget::AutoScrollArea);
+    if (isKernelDock)
+    {
+        // ForceNoScrollArea 只把内容加进布局。这个对象之前可能是 DriverDock 的显式隐藏所有者，
+        // 布局不会替它清除隐藏状态；ADS 继续负责外层 Dock 的选中与显隐。
+        realWidget->show();
+    }
     dockWidget->setProperty("ks_lazy_initialized", true);
     dockWidget->setProperty("ks_lazy_initializing", false);
     configureAdsDockTabVisualIdentity(dockWidget);
@@ -12087,19 +12063,6 @@ void MainWindow::ensureDockContentInitialized(ads::CDockWidget* dockWidget, cons
     dockWidget->update();
     kPro.set(progressPid, QStringLiteral("%1页加载完成").arg(dockTitleText).toStdString(), 0, 100.0f);
     layoutPerf.finish(); // 采集：布局与刷新阶段结束。
-
-    if (realWidget == m_kernelWidget && m_pendingR0DynDataRefresh)
-    {
-        m_pendingR0DynDataRefresh = false;
-        QPointer<KernelDock> kernelDockGuard(m_kernelWidget);
-        QTimer::singleShot(0, this, [kernelDockGuard]()
-            {
-                if (kernelDockGuard != nullptr)
-                {
-                    kernelDockGuard->requestDynDataRefresh();
-                }
-            });
-    }
 }
 
 ks::ui::PageSearchPreparation MainWindow::prepareNestedDockContentForNavigation(ads::CDockWidget* dockWidget,
@@ -12219,17 +12182,11 @@ bool MainWindow::restoreDockLayoutFromConfig()
         << eol;
     if (restoreOk)
     {
-        // ADS 恢复当前激活 Dock 时不会重新触发用户点击事件：
-        // 如果恢复到惰性占位页（典型是上次退出时停在“内核”Dock），排到事件循环首轮加载，
-        // 避免在“整理 Dock 布局”阶段同步创建重页面。
+        // 保留其它懒加载 Dock 的首轮补载。内核与驱动 Dock 在首个窗口显示前
+        // 根据外观应用后的最终选中项挂载。
         QTimer::singleShot(0, this, [this]()
             {
                 ensureVisibleLazyDocksInitialized(QStringLiteral("restoreDockLayout-deferred-0"));
-                repairKernelDockAfterLayoutRestore(QStringLiteral("restoreDockLayout-deferred-0"));
-            });
-        QTimer::singleShot(250, this, [this]()
-            {
-                repairKernelDockAfterLayoutRestore(QStringLiteral("restoreDockLayout-deferred-250"));
             });
     }
     return restoreOk;
@@ -12363,7 +12320,12 @@ void MainWindow::ensureVisibleLazyDocksInitialized(const QString& reasonText)
             continue;
         }
 
-        if (!isDockWidgetActiveForLazyInitialization(dockWidget, focusedDockWidget))
+        // ADS 的焦点可能仍指向恢复前的标签。内核与自身驱动只随实际可见的选中 Dock 补载。
+        const bool kernelOrDriverDock = dockWidget == m_dockKernel || dockWidget == m_dockDriver;
+        const bool active = kernelOrDriverDock
+            ? !dockWidget->isClosed() && dockWidget->isCurrentTab() && dockWidget->isVisible()
+            : isDockWidgetActiveForLazyInitialization(dockWidget, focusedDockWidget);
+        if (!active)
         {
             continue;
         }
@@ -12404,103 +12366,6 @@ void MainWindow::ensureVisibleLazyDocksInitialized(const QString& reasonText)
             });
         return;
     }
-}
-
-void MainWindow::repairKernelDockAfterLayoutRestore(const QString& reasonText)
-{
-    if (m_dockKernel == nullptr)
-    {
-        return;
-    }
-
-    ads::CDockWidget* focusedDockWidget = (m_pDockManager != nullptr)
-        ? m_pDockManager->focusedDockWidget()
-        : nullptr;
-    if (!isDockWidgetActiveForLazyInitialization(m_dockKernel, focusedDockWidget))
-    {
-        kLogEvent repairSkipEvent;
-        info << repairSkipEvent
-            << "[MainWindow][KernelDockRepair] skip inactive kernel dock, reason="
-            << reasonText.toStdString()
-            << ", initialized="
-            << (m_dockKernel->property("ks_lazy_initialized").toBool() ? "true" : "false")
-            << ", current="
-            << (m_dockKernel->isCurrentTab() ? "true" : "false")
-            << ", visible="
-            << (m_dockKernel->isVisible() ? "true" : "false")
-            << eol;
-        return;
-    }
-
-    if (m_kernelWidget == nullptr)
-    {
-        ensureDockContentInitialized(m_dockKernel);
-        if (m_kernelWidget == nullptr)
-        {
-            return;
-        }
-    }
-
-    QWidget* mountedWidget = m_dockKernel->widget();
-    const bool needsRemount = (mountedWidget != m_kernelWidget);
-    if (needsRemount)
-    {
-        // 内核 Dock 是唯一已观察到 ADS 恢复后黑屏的主 Dock。这里不依赖 visible/current
-        // 判断，直接确保 Dock 内容是 KernelDock 本体，避免恢复到旧占位页或空容器。
-        // 背景图模式下不能再强制根控件自绘实底，否则会把主窗口背景图挡住。
-        QWidget* oldWidget = m_dockKernel->takeWidget();
-        const bool allowWallpaperThroughKernelDock = shouldRenderTransparentDockContent();
-        m_kernelWidget->setAutoFillBackground(!allowWallpaperThroughKernelDock);
-        m_kernelWidget->setAttribute(Qt::WA_StyledBackground, !allowWallpaperThroughKernelDock);
-        m_kernelWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        m_dockKernel->setWidget(m_kernelWidget, ads::CDockWidget::ForceNoScrollArea);
-        m_dockKernel->setProperty("ks_lazy_initialized", true);
-        if (oldWidget != nullptr && oldWidget != m_kernelWidget)
-        {
-            oldWidget->deleteLater();
-        }
-        mountedWidget = m_dockKernel->widget();
-    }
-
-    if (m_kernelWidget != nullptr)
-    {
-        m_kernelWidget->ensureCurrentTabReadyForDisplay();
-        m_kernelWidget->show();
-        m_kernelWidget->raise();
-        m_kernelWidget->updateGeometry();
-        m_kernelWidget->update();
-    }
-
-    m_dockKernel->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromDockWidget);
-    m_dockKernel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_dockKernel->updateGeometry();
-    m_dockKernel->update();
-
-    kLogEvent repairEvent;
-    info << repairEvent
-        << "[MainWindow][KernelDockRepair] reason="
-        << reasonText.toStdString()
-        << ", remount="
-        << (needsRemount ? "true" : "false")
-        << ", dockVisible="
-        << (m_dockKernel->isVisible() ? "true" : "false")
-        << ", dockCurrent="
-        << (m_dockKernel->isCurrentTab() ? "true" : "false")
-        << ", dockSize="
-        << m_dockKernel->size().width()
-        << "x"
-        << m_dockKernel->size().height()
-        << ", widgetMatches="
-        << ((mountedWidget == m_kernelWidget) ? "true" : "false")
-        << ", kernelVisible="
-        << ((m_kernelWidget != nullptr && m_kernelWidget->isVisible()) ? "true" : "false")
-        << ", kernelSize="
-        << (m_kernelWidget != nullptr ? m_kernelWidget->size().width() : 0)
-        << "x"
-        << (m_kernelWidget != nullptr ? m_kernelWidget->size().height() : 0)
-        << ", kernelState="
-        << (m_kernelWidget != nullptr ? m_kernelWidget->displayStateSummary().toStdString() : std::string("null"))
-        << eol;
 }
 
 void MainWindow::initDockWidgets()
@@ -12560,17 +12425,7 @@ void MainWindow::initDockWidgets()
         bindMemoryHvmAvailabilityConsumer();
     }
     if (shouldEagerLoad(QStringLiteral("file"))) { m_fileWidget = new FileDock(this); }
-    if (shouldEagerLoad(QStringLiteral("driver"))) { m_driverWidget = new DriverDock(this); }
-    // KernelDock 不再参与主 Dock 惰性占位：
-    // - 它是启动恢复黑屏的唯一复现场景；
-    // - 真实创建成本可控，且能避免 ADS restoreState 把占位页/空容器恢复为当前页。
-    m_kernelWidget = new KernelDock(this);
-    if (m_driverWidget != nullptr)
-    {
-        m_driverWidget->attachKswordSelfDriverPage(
-            m_kernelWidget->kswordSelfDriverPage(),
-            m_kernelWidget);
-    }
+    // 驱动与内核都在 ADS 确定选中项后加载；启动默认标签可能被已保存布局覆盖。
     if (shouldEagerLoad(QStringLiteral("hvm"))) { m_hvmWidget = createHvmDockContent(); }
     if (shouldEagerLoad(QStringLiteral("monitor"))) { m_monitorWidget = new MonitorDock(this); }
     // 欢迎页的性能卡片复用 HardwareDock 的唯一采样源，因此硬件采样器随主窗口一并创建；
@@ -12635,7 +12490,6 @@ void MainWindow::initDockWidgets()
         const QString& title,
         const QString& dockKey,
         const ads::CDockWidget::eInsertMode insertMode = ads::CDockWidget::AutoScrollArea) -> ads::CDockWidget* {
-        const bool isKernelDock = (dockKey == QStringLiteral("kernel"));
         ads::CDockWidget* dock = new ads::CDockWidget(title);
         configureDockWidgetPersistentIdentity(dock, dockKey);
         ks::i18n::LanguageManager::instance().bindWindowTitle(
@@ -12655,15 +12509,8 @@ void MainWindow::initDockWidgets()
         dock->setAttribute(Qt::WA_StyledBackground, false);
         if (widget != nullptr)
         {
-            // 透明背景模式下即使是 KernelDock 也不能自绘实底，否则盖住云母材质。
-            const bool isRealKernelContent = isKernelDock
-                && widget == m_kernelWidget
-                && !shouldRenderTransparentDockContent();
-            // KernelDock paints its own tab surface.  Do not convert it to a transparent root here,
-            // otherwise a restored startup kernel dock can inherit the dark ADS background before
-            // its internal pages get a chance to repaint.
-            widget->setAutoFillBackground(isRealKernelContent);
-            widget->setAttribute(Qt::WA_StyledBackground, isRealKernelContent);
+            widget->setAutoFillBackground(false);
+            widget->setAttribute(Qt::WA_StyledBackground, false);
         }
         configureAdsDockTabVisualIdentity(dock);
         return dock;
@@ -12692,6 +12539,10 @@ void MainWindow::initDockWidgets()
                 shouldSuppressOuterScrollArea ? ads::CDockWidget::ForceNoScrollArea : ads::CDockWidget::AutoScrollArea);
             dockOut->setProperty("ks_lazy_key", dockKey);
             dockOut->setProperty("ks_lazy_initialized", eagerWidget != nullptr);
+            if (dockKey == QStringLiteral("kernel"))
+            {
+                dockOut->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromDockWidget);
+            }
             if (isNetworkDock)
             {
                 dockContentWidget->setMinimumHeight(300);
@@ -12716,10 +12567,17 @@ void MainWindow::initDockWidgets()
                             const ks::ui::PerfTraceContextScope context(traceContext);
 #endif
                             // 快速切走后不再构造旧的隐藏页；明确 focus/jump 仍走原同步入口。
-                            if (guardedDock != nullptr && guardedDock->isVisible())
+                            if (guardedDock == nullptr || !guardedDock->isVisible())
                             {
-                                ensureDockContentInitialized(guardedDock.data());
+                                return;
                             }
+                            // 内核与驱动 Dock 只补载当前选中的页；恢复时焦点可能仍在旧页。
+                            if ((guardedDock == m_dockKernel || guardedDock == m_dockDriver)
+                                && (guardedDock->isClosed() || !guardedDock->isCurrentTab()))
+                            {
+                                return;
+                            }
+                            ensureDockContentInitialized(guardedDock.data());
                             });
                     }
                 });
@@ -12753,8 +12611,8 @@ void MainWindow::initDockWidgets()
     createLazyDockWidget(m_dockNetwork, m_networkWidget, ks::i18n::text(QStringLiteral("dock.network"), QStringLiteral("网络")), QStringLiteral("network"));
     createLazyDockWidget(m_dockMemory, m_memoryWidget, ks::i18n::text(QStringLiteral("dock.memory"), QStringLiteral("内存")), QStringLiteral("memory"));
     createLazyDockWidget(m_dockFile, m_fileWidget, ks::i18n::text(QStringLiteral("dock.file"), QStringLiteral("文件")), QStringLiteral("file"));
-    createLazyDockWidget(m_dockDriver, m_driverWidget, ks::i18n::text(QStringLiteral("dock.driver"), QStringLiteral("驱动")), QStringLiteral("driver"));
-    createLazyDockWidget(m_dockKernel, m_kernelWidget, ks::i18n::text(QStringLiteral("dock.kernel"), QStringLiteral("内核")), QStringLiteral("kernel"));
+    createLazyDockWidget(m_dockDriver, nullptr, ks::i18n::text(QStringLiteral("dock.driver"), QStringLiteral("驱动")), QStringLiteral("driver"));
+    createLazyDockWidget(m_dockKernel, nullptr, ks::i18n::text(QStringLiteral("dock.kernel"), QStringLiteral("内核")), QStringLiteral("kernel"));
     createLazyDockWidget(m_dockHvm, m_hvmWidget, ks::i18n::text(QStringLiteral("dock.hvm"), QStringLiteral("虚拟化")), QStringLiteral("hvm"));
     createLazyDockWidget(m_dockMonitorTab, m_monitorWidget, ks::i18n::text(QStringLiteral("dock.monitor"), QStringLiteral("监控")), QStringLiteral("monitor"));
     createLazyDockWidget(m_dockHardware, m_hardwareWidget, ks::i18n::text(QStringLiteral("dock.hardware"), QStringLiteral("硬件")), QStringLiteral("hardware"));
@@ -13996,6 +13854,15 @@ void MainWindow::initAppearanceSettings()
                     && area->currentDockWidget() != savedDock)
                     area->setCurrentDockWidget(savedDock);
             }
+        // 恢复时主窗口还不可见，不能等 visibilityChanged 或焦点变化再替换首屏占位页。
+        // 每个 ADS 区域（包括浮动区域）只有实际选中且未关闭的标签需要预挂载。
+        for (ads::CDockWidget* dock : {m_dockKernel, m_dockDriver})
+        {
+            if (dock != nullptr && !dock->isClosed() && dock->isCurrentTab())
+            {
+                ensureDockContentInitialized(dock);
+            }
+        }
         reportStartupProgress(
             92,
             QStringLiteral("main.startup.progress.reuse_dock_layout"),
@@ -14342,9 +14209,11 @@ void MainWindow::applyAppearanceSettings(
             QStringLiteral("正在应用界面设置..."));
     }
 
-    if (!isInitialAppearanceApply && dockTransparencyChanged)
+    if (dockTransparencyChanged && m_dockKernel != nullptr && m_kernelWidget != nullptr
+        && m_dockKernel->widget() == m_kernelWidget)
     {
-        repairKernelDockAfterLayoutRestore(QStringLiteral("applyAppearanceSettings"));
+        m_kernelWidget->setAutoFillBackground(!enableDockContentTransparency);
+        m_kernelWidget->setAttribute(Qt::WA_StyledBackground, !enableDockContentTransparency);
     }
 
     if (m_customTitleBar != nullptr && topMostChanged && !themeVisualRefreshRequired)
@@ -14460,18 +14329,6 @@ void MainWindow::applyAppearanceSettings(
                 KswordTheme::PrimaryBlueColor,
                 usesDefaultThemeColor,
                 svgProgressCallback);
-    }
-
-    if (isInitialAppearanceApply)
-    {
-        reportStartupProgress(
-            92,
-            QStringLiteral("main.startup.progress.queue_kernel_dock_check"),
-            QStringLiteral("即将完成..."));
-        QTimer::singleShot(0, this, [this]()
-            {
-                repairKernelDockAfterLayoutRestore(QStringLiteral("applyAppearanceSettings-deferred-0"));
-            });
     }
 
     runtimeProgress.update(

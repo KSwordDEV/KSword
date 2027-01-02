@@ -582,11 +582,8 @@ private:
     // - 返回：无返回值。
     void ensureVisibleLazyDocksInitialized(const QString& reasonText);
 
-    // repairKernelDockAfterLayoutRestore 作用：
-    // - 输入 reasonText：触发来源，写入日志便于排查内核 Dock 启动黑屏；
-    // - 处理：确认 ADS 内核 Dock 挂载的是 KernelDock 实例而不是占位页/空壳，并触发当前内部页重绘；
-    // - 返回：无返回值。
-    void repairKernelDockAfterLayoutRestore(const QString& reasonText);
+    // 获取两处页面的共用所有者；无参数，返回由主窗口或内核 Dock 持有的实例。
+    KernelDock* ensureKernelDockController();
 
     // reportStartupProgress 作用：
     // - 安全调用启动进度回调；
@@ -1046,7 +1043,6 @@ private:
     bool m_startupWindowVisibilityAdjusted = false; // m_startupWindowVisibilityAdjusted：是否已完成首次显示区域修正。
     bool m_deferredDockInitializationStarted = false; // m_deferredDockInitializationStarted：是否已启动显示后补载流程。
     bool m_dockLayoutRestoredFromConfig = false;     // m_dockLayoutRestoredFromConfig：启动时是否已从配置恢复 ADS 布局。
-    bool m_pendingR0DynDataRefresh = false;          // m_pendingR0DynDataRefresh：Dock 尚未就绪时是否需要补跑 DynData 刷新。
     bool m_bugcheckDiagnosticsInstalledForSession = false; // m_bugcheckDiagnosticsInstalledForSession：当前驱动生命周期内是否已成功安装蓝屏诊断。
     bool m_bugcheckDiagnosticsEntryRequestedForSession = false; // m_bugcheckDiagnosticsEntryRequestedForSession：用户本次操作是否已请求显示诊断入口。
     std::size_t m_nextDeferredDockIndex = 0;          // m_nextDeferredDockIndex：下一个待补载 Dock 队列索引。

@@ -565,10 +565,11 @@ class KernelDock final : public QWidget
     Q_OBJECT
 
 public:
-    // 构造函数：
-    // - 作用：初始化 UI、连接信号槽并触发首轮异步刷新。
-    // - 参数 parent：Qt 父控件。
+    // parent 是 Qt 父控件；仅建立共有对象，内核工作区由挂载入口初始化。
     explicit KernelDock(QWidget* parent = nullptr);
+
+    // 挂载内核 Dock 前调用；创建内核导航和当前页，无参数及返回值。
+    void initializeWorkspace();
 
     static ks::ui::PageNavigationCatalog navigationCatalog(const KernelDock* existing = nullptr);
     static ks::ui::PageNavigationCatalog selfDriverNavigationCatalog(const KernelDock* existing = nullptr);
@@ -584,17 +585,11 @@ public:
     // - 作用：对外触发 DynData 页初始化和异步刷新。
     void requestDynDataRefresh();
 
-    // kswordSelfDriverPage：
-    // - 输入：无；
-    // - 处理：返回包含“动态偏移/驱动状态”二级页的容器；
-    // - 输出：非拥有指针，由 MainWindow 挂到 DriverDock，业务逻辑仍由 KernelDock 管理。
+    // 无参数；返回已创建的自身驱动页（非拥有指针），供导航检查，未创建时为空。
     QWidget* kswordSelfDriverPage() const;
 
-    // ensureCurrentTabReadyForDisplay：
-    // - 输入：无，使用当前顶层 Tab 索引；
-    // - 处理：确保当前 Tab 的真实 UI 已初始化，并安排一次重绘；
-    // - 返回：无返回值。供 MainWindow 在 ADS 恢复布局/显示后兜底调用。
-    void ensureCurrentTabReadyForDisplay();
+    // DriverDock 挂载前调用；无参数，返回可挂载的自身驱动页（非拥有指针）。
+    QWidget* ensureKswordSelfDriverPage();
 
     // focusProcessProtectTab：
     // - 输入：无；
@@ -612,12 +607,6 @@ public:
     // - 调用方式：MainWindow::focusProcessProtectByCallback。
     void focusProcessProtectTarget(quint32 processId, const QString& processName);
 
-    // displayStateSummary：
-    // - 输入：无；
-    // - 处理：汇总顶层 Tab、当前页和对象命名空间内层 Tab 的可见/尺寸/初始化状态；
-    // - 返回：用于启动黑屏排查的紧凑日志文本。
-    QString displayStateSummary() const;
-
 protected:
     // changeEvent 只排队重着色已有对象节点；event 为主题事件，不启动枚举或重建树。
     void changeEvent(QEvent* event) override;
@@ -626,10 +615,7 @@ protected:
     // - 只安排当前二级页的一次幂等首刷，不接管页面业务所有权。
     bool eventFilter(QObject* watched, QEvent* event) override;
 
-    // showEvent：
-    // - 输入 event：Qt 显示事件；
-    // - 处理：内核 Dock 被 ADS 延迟挂载/恢复后，再次确保当前内部页真实初始化；
-    // - 返回：无返回值。
+    // Qt 显示事件；确保当前内部页已准备，无返回值。
     void showEvent(QShowEvent* event) override;
 
 private:
@@ -637,6 +623,10 @@ private:
     // initializeUi：
     // - 作用：创建根布局与顶层 Tab 容器。
     void initializeUi();
+    // 自身驱动页的挂载和自动刷新调用；无参数，只构建一次。
+    void initializeSelfDriverPage();
+    // 初始化当前内核页并在首次准备时更新几何；无参数及返回值。
+    void ensureCurrentTabReadyForDisplay();
 
     // initializeObjectNamespaceTab：
     // - 作用：创建“对象命名空间遍历”页（默认页）。
@@ -1068,7 +1058,6 @@ private:
 
 private:
     // ==================== 根级控件 ====================
-    quint64 m_displayFallbackRevision = 0;
     bool m_displayGeometryPrepared = false;
     QVBoxLayout* m_rootLayout = nullptr; // m_rootLayout：KernelDock 根布局。
     ksword::kernel_navigation::Registry* m_navigationRegistry = nullptr;
@@ -1114,8 +1103,6 @@ private:
     bool m_objectNamespaceTabInitialized = false; // m_objectNamespaceTabInitialized：对象命名空间页是否已初始化。
     bool m_atomTabInitialized = false;            // m_atomTabInitialized：原子表页是否已初始化。
     bool m_ssdtTabInitialized = false;            // m_ssdtTabInitialized：SSDT 页是否已初始化。
-    bool m_dynDataTabInitialized = false;          // m_dynDataTabInitialized：动态偏移页是否已初始化。
-    bool m_driverStatusTabInitialized = false;     // m_driverStatusTabInitialized：驱动状态页是否已初始化。
     bool m_selfDriverRefreshCheckPending = false;  // m_selfDriverRefreshCheckPending：可见性延迟复核是否已排队。
     bool m_dynDataFirstRefreshTriggered = false;   // m_dynDataFirstRefreshTriggered：动态偏移是否已自动首刷。
     bool m_driverStatusFirstRefreshTriggered = false; // m_driverStatusFirstRefreshTriggered：驱动状态是否已自动首刷。

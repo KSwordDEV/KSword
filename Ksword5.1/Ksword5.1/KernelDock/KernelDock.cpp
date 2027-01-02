@@ -248,6 +248,17 @@ namespace
 KernelDock::KernelDock(QWidget* parent)
     : QWidget(parent)
 {
+    // 驱动 Dock 可以先借用自身驱动页。工作区尚未进入 ADS，不能随主窗口显示。
+    hide();
+}
+
+void KernelDock::initializeWorkspace()
+{
+    if (m_tabWidget != nullptr)
+    {
+        return;
+    }
+
     kLogEvent initEvent;
     info << initEvent << "[KernelDock] 构造开始，准备初始化五页内核视图。" << eol;
 
@@ -255,15 +266,8 @@ KernelDock::KernelDock(QWidget* parent)
     initializeUi();
     initializeConnections();
 
-    // 首屏页必须同步初始化：
-    // - KernelDock 常被 ADS 恢复为当前 Dock，此时 show/currentChanged 时序可能不会再触发内部页初始化；
-    // - 只初始化当前页，不会全量构建其它重页面，能彻底避免“内核 Dock 黑屏/无 UI”。
-    ensureTabInitialized(m_tabWidget != nullptr ? m_tabWidget->currentIndex() : -1);
-
-    // 再保留一次 0ms 兜底，覆盖主题/ADS 延迟恢复导致 currentIndex 稍后改变的情况。
-    QTimer::singleShot(0, this, [this]() {
-        ensureTabInitialized(m_tabWidget != nullptr ? m_tabWidget->currentIndex() : -1);
-    });
+    // currentChanged 连接在 Tab 建好之后，首次显示不能依赖这个信号。
+    ensureCurrentTabReadyForDisplay();
 
     info << initEvent << "[KernelDock] 构造完成。" << eol;
 }
@@ -376,7 +380,12 @@ QWidget* KernelDock::activateSelfDriverNavigationDescriptor(const QString& id)
 
 QWidget* KernelDock::kswordSelfDriverPage() const
 {
-    // 返回非拥有指针：页面业务状态仍由当前 KernelDock 实例维护。
+    return m_selfDriverPage;
+}
+
+QWidget* KernelDock::ensureKswordSelfDriverPage()
+{
+    initializeSelfDriverPage();
     return m_selfDriverPage;
 }
 
@@ -427,17 +436,7 @@ void KernelDock::changeEvent(QEvent* event)
 void KernelDock::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-
-    // ADS 恢复布局后，KernelDock 的内部 QTabWidget 可能已经显示但首页尚未初始化。
-    // showEvent 里做幂等兜底，保证当前内部页至少有真实 UI 内容。
     ensureCurrentTabReadyForDisplay();
-    // Keep the last Show fallback at its original queue position. Older queued
-    // checks are redundant, while ADS may restore the active branch in between.
-    const quint64 fallbackRevision = ++m_displayFallbackRevision;
-    QTimer::singleShot(0, this, [this, fallbackRevision]() {
-        if (fallbackRevision == m_displayFallbackRevision)
-            ensureCurrentTabReadyForDisplay();
-    });
 }
 
 void KernelDock::ensureCurrentTabReadyForDisplay()
@@ -447,8 +446,6 @@ void KernelDock::ensureCurrentTabReadyForDisplay()
         return;
     }
 
-    // ADS restoreState 会恢复外层 Dock 激活状态，但不一定会再次触发内部 QTabWidget
-    // currentChanged。这里由 MainWindow/showEvent 主动调用，确保当前页已有真实子控件。
     const bool created = ensureTabInitialized(m_tabWidget->currentIndex());
     // Keep first-display sizing and actual lazy construction notifications.
     // Qt already invalidates geometry for real style/font/size/layout changes.
@@ -462,40 +459,6 @@ void KernelDock::ensureCurrentTabReadyForDisplay()
 
 // focusProcessProtectTab / focusProcessProtectTarget 定义在 KernelDock.CallbackIntercept.cpp：
 // 切到“进程保护”子页和预填目标都要调用回调页控制器，而控制器类只在那个文件里完整定义。
-
-QString KernelDock::displayStateSummary() const
-{
-    if (m_tabWidget == nullptr)
-    {
-        return QStringLiteral("tabWidget=null");
-    }
-
-    QWidget* currentPage = m_tabWidget->currentWidget();
-    const QSize tabSize = m_tabWidget->size();
-    const QSize pageSize = currentPage != nullptr ? currentPage->size() : QSize();
-    const int pageChildCount = currentPage != nullptr
-        ? currentPage->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly).size()
-        : 0;
-    const int innerTabCount = m_objectNamespaceInnerTabWidget != nullptr
-        ? m_objectNamespaceInnerTabWidget->count()
-        : -1;
-
-    // 返回值保持单行，便于日志面板和文件日志直接 grep KernelDockRepair。
-    return QStringLiteral(
-        "tabCount=%1,current=%2,tabSize=%3x%4,page=%5,pageVisible=%6,pageSize=%7x%8,"
-        "pageChildren=%9,objectNsReady=%10,innerTabs=%11")
-        .arg(m_tabWidget->count())
-        .arg(m_tabWidget->currentIndex())
-        .arg(tabSize.width())
-        .arg(tabSize.height())
-        .arg(currentPage != nullptr ? currentPage->objectName() : QStringLiteral("<null>"))
-        .arg(currentPage != nullptr && currentPage->isVisible() ? QStringLiteral("true") : QStringLiteral("false"))
-        .arg(pageSize.width())
-        .arg(pageSize.height())
-        .arg(pageChildCount)
-        .arg(m_objectNamespaceTabInitialized ? QStringLiteral("true") : QStringLiteral("false"))
-        .arg(innerTabCount);
-}
 
 void KernelDock::initializeUi()
 {
@@ -577,23 +540,6 @@ void KernelDock::initializeUi()
     m_iatEatHookPage = new QWidget(m_kernelAuditInnerTabWidget);
     m_callbackEnumPage = new QWidget(m_kernelAuditInnerTabWidget);
     m_callbackInterceptPage = new QWidget(m_kernelAuditInnerTabWidget);
-
-    // “Ksword自身驱动”容器不加入 KernelDock 顶层；
-    // MainWindow 会把整个容器交给 DriverDock，原业务方法仍由 KernelDock 执行。
-    m_selfDriverPage = new QWidget(this);
-    // DriverDock is lazy-loaded. Keep this transfer-only container hidden until
-    // it is reparented into DriverDock's tab widget, otherwise it appears at
-    // KernelDock's top-left corner when KernelDock becomes visible first.
-    m_selfDriverPage->hide();
-    m_selfDriverPage->installEventFilter(this);
-    m_selfDriverLayout = new QVBoxLayout(m_selfDriverPage);
-    m_selfDriverLayout->setContentsMargins(4, 4, 4, 4);
-    m_selfDriverInnerTabWidget = new QTabWidget(m_selfDriverPage);
-    ks::ui::StyleChildPageTabs(m_selfDriverInnerTabWidget);
-    ks::ui::StylePageTabsContentFrame(m_selfDriverInnerTabWidget);
-    m_selfDriverInnerTabWidget->setIconSize(QSize(16, 16));
-    m_selfDriverLayout->addWidget(m_selfDriverInnerTabWidget, 1);
-    m_driverStatusPage = new QWidget(m_selfDriverInnerTabWidget);
 
     m_objectNamespaceTabIndex = ksword::kernel_navigation::addTab(m_tabWidget, m_objectNamespacePage,
         tabIcon(QStringLiteral(":/Icon/process_tree.svg")),
@@ -803,10 +749,33 @@ void KernelDock::initializeUi()
         QStringLiteral("kernel.knowledge.tab.tooltip"),
         QString());
 
+    m_tabWidget->setCurrentIndex(m_objectNamespaceTabIndex);
+    updateTabIconContrast();
+}
+
+void KernelDock::initializeSelfDriverPage()
+{
+    if (m_selfDriverPage != nullptr)
+    {
+        return;
+    }
+
+    // DriverDock 挂载这个容器；提前为 DynData 构建时，仍留在隐藏的子树中。
+    m_selfDriverPage = new QWidget(this);
+    m_selfDriverPage->hide();
+    m_selfDriverPage->installEventFilter(this);
+    m_selfDriverLayout = new QVBoxLayout(m_selfDriverPage);
+    m_selfDriverLayout->setContentsMargins(4, 4, 4, 4);
+    m_selfDriverInnerTabWidget = new QTabWidget(m_selfDriverPage);
+    ks::ui::StyleChildPageTabs(m_selfDriverInnerTabWidget);
+    ks::ui::StylePageTabsContentFrame(m_selfDriverInnerTabWidget);
+    m_selfDriverInnerTabWidget->setIconSize(QSize(16, 16));
+    m_selfDriverLayout->addWidget(m_selfDriverInnerTabWidget, 1);
+    m_driverStatusPage = new QWidget(m_selfDriverInnerTabWidget);
+
     // DynData 的总览与 PDB Profile 直接成为“Ksword自身驱动”的二级页，
     // 不再保留只承载第三层页签的空“动态偏移”容器。
     initializeDynDataTab();
-    m_dynDataTabInitialized = true;
 
     m_driverStatusTabIndex = m_selfDriverInnerTabWidget->addTab(
         m_driverStatusPage,
@@ -821,13 +790,13 @@ void KernelDock::initializeUi()
     // 迁移页离开 KernelDock 顶层后仍需先构建真实内容；
     // 后续自动/手工刷新继续调用原成员函数，不复制驱动状态业务逻辑。
     initializeDriverStatusTab();
-    m_driverStatusTabInitialized = true;
     // Transfer to DriverDock changes parentage, so bind these exact real pages once.
     m_selfDriverNavigationTabs = m_selfDriverInnerTabWidget;
     m_selfDriverNavigationPages = {m_dynDataOverviewPage, m_dynDataProfilePage, m_driverStatusPage};
 
-    m_tabWidget->setCurrentIndex(m_objectNamespaceTabIndex);
-    updateTabIconContrast();
+    // 内部页切换沿用自身驱动页的可见性检查和首刷。
+    connect(m_selfDriverInnerTabWidget, &QTabWidget::currentChanged,
+        this, &KernelDock::ensureSelfDriverCurrentTabRefreshed);
 }
 
 void KernelDock::showTabInitializingProgress(const int tabIndex, const QString& titleText)
@@ -1515,18 +1484,6 @@ void KernelDock::initializeConnections()
                 {
                     ensureTabInitialized(m_miscTabIndex);
                 }
-            });
-    }
-
-    if (m_selfDriverInnerTabWidget != nullptr)
-    {
-        connect(
-            m_selfDriverInnerTabWidget,
-            &QTabWidget::currentChanged,
-            this,
-            [this](const int)
-            {
-                ensureSelfDriverCurrentTabRefreshed();
             });
     }
 }

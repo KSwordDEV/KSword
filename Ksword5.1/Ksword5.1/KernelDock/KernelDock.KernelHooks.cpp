@@ -3171,12 +3171,6 @@ void KernelDock::refreshTimerDpcAfterDynDataAsync()
     // TimerTable 的所有私有字段都来自 DynData v4。动态偏移页是惰性 UI，
     // Timer/DPC 不能依赖用户先手动打开该页，因此在业务查询前显式完成
     // profile 匹配和下发。已有 DynData 任务运行时只登记一次后续刷新。
-    if (!m_dynDataTabInitialized)
-    {
-        initializeDynDataTab();
-        m_dynDataTabInitialized = true;
-    }
-
     m_timerDpcRefreshAfterDynData.store(true);
 
     // 页内进度：定时器遍历前先完成动态偏移下发，这段时间同样显示在定时器页上（忙碌滑块）。
@@ -3189,7 +3183,7 @@ void KernelDock::refreshTimerDpcAfterDynDataAsync()
             QStringLiteral("正在加载动态偏移"),
             0);
     }
-    refreshDynDataAsync();
+    requestDynDataRefresh();
 }
 
 void KernelDock::rebuildShadowSsdtTable(const bool sourceChanged, std::function<void()> onReady)
