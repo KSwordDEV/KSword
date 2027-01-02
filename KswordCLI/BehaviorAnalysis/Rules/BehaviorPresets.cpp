@@ -296,36 +296,40 @@ std::string ReadOriginalRules(const Evidence::JsonValue& group, ApiPresetDatabas
     if (const auto* display = group.find("displayText"))
     {
         const auto* entries = display->asObject(); // 原ID到双语文本的映射；无配置的规则沿用原文。
-        if (!entries || entries->size() > rows->size())
+        if (!entries)
         {
-            return "rules-profile-invalid-sandbox-display-text";
+            database.warnings.push_back("rules-profile-invalid-sandbox-display-text");
         }
-        for (const auto& [id, value] : *entries)
+        for (const auto& [id, value] : entries ? *entries : Evidence::JsonObject{})
         {
-            SandboxRuleDisplayText text; // 四项同时有效后才发布，拒绝错ID导致的静默漏用。
+            // 四项同时有效后才采用；多出来或写错的一条只记提示，这条规则沿用来源原文，其余规则照常运行。
+            SandboxRuleDisplayText text;
             if (!database.sandboxOriginalRuleIds.contains(id) || !value.asObject() ||
                 !ReadText(value, "title", text.title) || !ReadText(value, "titleZh", text.titleZh) ||
                 !ReadText(value, "summary", text.summary) || !ReadText(value, "summaryZh", text.summaryZh))
             {
-                return "rules-profile-invalid-sandbox-display-text/" + id;
+                database.warnings.push_back("rules-profile-invalid-sandbox-display-text/" + id);
+                continue;
             }
             database.sandboxDisplayText.emplace(id, std::move(text));
         }
     }
-    // 产品级别：只接受已有规则与四个级别原文，写错编号时明确报错，不静默失效。
+    // 产品级别：只接受已有规则与四个级别原文；写错或规则已被删掉时只记提示，沿用来源级别，不拒绝整份文件。
     if (const auto* overrides = group.find("severityOverrides"))
     {
-        if (!overrides->asObject())
+        const auto* entries = overrides->asObject(); // 原 ID 到级别的映射。
+        if (!entries)
         {
-            return "rules-profile-invalid-sandbox-severity";
+            database.warnings.push_back("rules-profile-invalid-sandbox-severity");
         }
-        for (const auto& [id, value] : *overrides->asObject())
+        for (const auto& [id, value] : entries ? *entries : Evidence::JsonObject{})
         {
             std::string severity; // 产品采用的级别。
             if (!database.sandboxOriginalRuleIds.contains(id) || !value.tryGetString(severity) ||
                 (severity != "high" && severity != "medium" && severity != "low" && severity != "info"))
             {
-                return "rules-profile-invalid-sandbox-severity/" + id;
+                database.warnings.push_back("rules-profile-invalid-sandbox-severity/" + id);
+                continue;
             }
             database.sandboxSeverity.emplace(id, std::move(severity));
         }
