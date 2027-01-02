@@ -223,7 +223,7 @@ ProjectResult ReadNetworkEvidence(const ProjectDocument& project, std::string_vi
 
 // 开始采集前只加载一次已有链；发现中断时保持现场，拒绝换段隐藏损坏材料。
 ProjectResult LoadNetworkEvidenceTail(const ProjectDocument& project, std::string_view sampleId,
-    ProjectNetworkCheckpoint& out)
+    ProjectNetworkCheckpoint& out, const std::function<bool()>& isCanceled)
 {
     using namespace ProjectStorage;
     out = {};
@@ -232,6 +232,7 @@ ProjectResult LoadNetworkEvidenceTail(const ProjectDocument& project, std::strin
     SampleRecord sample;
     if (const auto status = project.ReadSample(sampleId, sample); !status) return status;
     for (std::uint64_t ordinal = 1;; ++ordinal) {
+        if (isCanceled && isCanceled()) return {};
         JsonValue marker; // 先区分标记不存在与标记已存在但正文缺失。
         const auto found = Marker(*root, sampleId, ordinal, marker);
         if (found.error == ProjectError::NotFound) return {};

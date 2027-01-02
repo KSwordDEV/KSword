@@ -254,7 +254,8 @@ std::vector<SandboxNetworkEvent> DeriveSandboxNetworkEvents(const Net::NetworkCo
         std::uint64_t bytesOut = 0;       // 发出的字节合计。
         std::uint64_t bytesIn = 0;        // 收到的字节合计。
     };
-    std::map<std::tuple<std::uint32_t, std::string, std::uint16_t, std::uint8_t, bool>, Group> groups; // 远端端点分组。
+    // 按进程实例分组：PID 会被系统重新分配，只比较 PID 会把两个进程的访问并成一组，算出不存在的固定间隔。
+    std::map<std::tuple<std::uint32_t, std::uint64_t, std::string, std::uint16_t, std::uint8_t, bool>, Group> groups; // 远端端点分组。
     for (std::size_t index = 0; index < network.conversations.size(); ++index)
     {
         const auto& item = network.conversations[index]; // 当前会话。
@@ -263,7 +264,7 @@ std::vector<SandboxNetworkEvent> DeriveSandboxNetworkEvents(const Net::NetworkCo
             continue; // 域名解析按域名给出事件。
         }
         // 对端连进来时，本机端口才有意义。
-        auto& group = groups.try_emplace({item.pid, item.remote, item.inbound ? item.localPort : item.remotePort, item.protocol, item.inbound},
+        auto& group = groups.try_emplace({item.pid, item.creation, item.remote, item.inbound ? item.localPort : item.remotePort, item.protocol, item.inbound},
             Group{index, {}, 0, 0}).first->second;
         group.bytesOut += item.bytesOut;
         group.bytesIn += item.bytesIn;
