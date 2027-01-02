@@ -326,6 +326,13 @@ void TestRules(KswordTests::Suite& suite)
         Feed(periodic, Tcp(true, static_cast<std::uint16_t>(51000 + index), 8443, 1, kTcpSyn), true, steady[static_cast<std::size_t>(index)]);
     }
     suite.expect(Hits(official, periodic.Finish()).contains("network-periodic-beacon-metadata"), L"固定间隔连接要命中");
+    ConversationBuilder shared; // 同一个 PID 先后属于两个进程，各连接几次。
+    for (int index = 0; index < 7; ++index)
+    {
+        const auto packet = Tcp(true, static_cast<std::uint16_t>(52000 + index), 443, 1, kTcpSyn); // 一次连接。
+        shared.Add({kStart + static_cast<std::uint64_t>(index * 60) * kSecond, true, 4321, index < 4 ? 100u : 200u, false, packet});
+    }
+    suite.expect(!Hits(official, shared.Finish()).contains("network-periodic-beacon-metadata"), L"PID 相同的两个进程不合并计算间隔");
     ConversationBuilder names; // 两个域名。
     Feed(names, Udp(true, 50020, 53, Dns("abcdefgh.onion", 1, false)), true);
     suite.expect(Hits(official, names.Finish()).contains("tor-hidden-service-domain"), L"洋葱域名要命中");

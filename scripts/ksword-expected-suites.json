@@ -39,7 +39,7 @@
     { "name": "BA rule regex",       "minAssertions": 37 },
     { "name": "BA process details",  "minAssertions": 16 },
     { "name": "BA api decode",       "minAssertions": 37 },
-    { "name": "BA network decode",   "minAssertions": 53 },
+    { "name": "BA network decode",   "minAssertions": 54 },
     { "name": "BA network archive",  "minAssertions": 13 },
     { "name": "BA static file",      "minAssertions": 18 },
     { "name": "BA window shots",     "minAssertions": 12 },

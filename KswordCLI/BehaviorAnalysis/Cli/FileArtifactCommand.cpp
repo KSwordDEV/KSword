@@ -102,6 +102,9 @@ Result Static(const Args& args)
     std::ifstream input(path, std::ios::binary);
     if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) && !bytes.empty())
         return {3, Json::object({{L"error", Json::string(L"read-failed")}}), {}};
+    // 查询大小之后文件变长时，读到的只是前一部分，算出的哈希不属于这个文件。
+    if (input.peek() != std::ifstream::traits_type::eof())
+        return {6, Json::object({{L"error", Json::string(L"file-changed")}}), {}};
     return {0, Json::object({{L"path", Json::string(path.wstring())}, {L"facts", JsonDocument(P::StaticFileFactsDocument(P::AnalyzeStaticFile(bytes)))}}), {}};
 }
 
