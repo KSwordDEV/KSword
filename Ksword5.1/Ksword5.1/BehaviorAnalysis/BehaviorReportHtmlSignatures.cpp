@@ -57,13 +57,6 @@ namespace
         return summary.empty() ? QString::fromStdString(behavior.ruleId) : QString::fromStdString(summary);
     }
 
-    // StatTitle：规则统计的标题（按语言选中文或默认标题）。
-    QString StatTitle(const Writer& writer, const ReportRuleStat& stat)
-    {
-        const auto& title = writer.chinese() && !stat.titleZh.isEmpty() ? stat.titleZh : stat.title; // 标题。
-        return title.isEmpty() ? stat.ruleId : title;
-    }
-
     // SourceLabel：规则来源（已转义）；未登记的来源显示原 ID。
     QString SourceLabel(const Writer& writer, const QString& sourceId)
     {
@@ -350,6 +343,13 @@ namespace
         writer.raw(QStringLiteral("<div class=\"atk-col\"><h4>") + TacticLabel(writer, tactic) + QStringLiteral("</h4>") + cells
             + QStringLiteral("</div>\n"));
     }
+}
+
+// StatTitle：规则统计的标题（按语言选中文或默认标题）。
+QString StatTitle(const Writer& writer, const ReportRuleStat& stat)
+{
+    const auto& title = writer.chinese() && !stat.titleZh.isEmpty() ? stat.titleZh : stat.title; // 标题。
+    return title.isEmpty() ? stat.ruleId : title;
 }
 
 QString SignatureChips(const Writer& writer, const ReportData& data, const quint32 pid)
