@@ -1,6 +1,8 @@
 #include "StartupDock.Internal.h"
 #include "StartupVerdict.h"
 #include "../UI/VerdictPresentation.h"
+// 表头右键逐列显隐：默认隐藏的列由用户从表头菜单勾回。
+#include "../UI/HeaderColumnMenu.h"
 
 #include <QElapsedTimer>
 #include <QThreadPool>
@@ -112,14 +114,17 @@ namespace
         tableWidget->setWordWrap(false);
         tableWidget->verticalHeader()->setVisible(false);
         tableWidget->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        // detailColumn：“详情”列（补充说明）。它是次要说明，页内详情的“补充说明”字段显示同样内容，
+        // 默认隐藏，剩余宽度改给“命令”列（各行最长、最不相同的文字）；用户可从表头右键菜单勾回。
+        // 本页不保存列布局，首次打开即按此默认。
+        const int detailColumn = StartupDock::toStartupColumn(StartupDock::StartupColumn::Detail);
         tableWidget->horizontalHeader()->setSectionResizeMode(
-            StartupDock::toStartupColumn(StartupDock::StartupColumn::Detail),
+            StartupDock::toStartupColumn(StartupDock::StartupColumn::Command),
             QHeaderView::Stretch);
-        // 判定列：逻辑列在最后（不打乱既有索引），显示时移到名称右侧，由统一判定委托画成着色文字（不画底块）。
+        tableWidget->setColumnHidden(detailColumn, true);
+        // 判定列：逻辑列在最后（不打乱既有索引），显示时移到名称前面（第一列）。
         const int verdictColumn = StartupDock::toStartupColumn(StartupDock::StartupColumn::Verdict);
-        tableWidget->setItemDelegateForColumn(verdictColumn, new ks::ui::VerdictBadgeDelegate(tableWidget));
-        tableWidget->horizontalHeader()->moveSection(tableWidget->horizontalHeader()->visualIndex(verdictColumn), 1);
-        tableWidget->setColumnWidth(verdictColumn, 96);
+        tableWidget->horizontalHeader()->moveSection(tableWidget->horizontalHeader()->visualIndex(verdictColumn), 0);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::Name), 180);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::Publisher), 170);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::ImagePath), 260);
@@ -128,6 +133,12 @@ namespace
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::User), 120);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::Enabled), 70);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::Type), 110);
+        // 判定列改成窄的小图标列（在其它列宽设置之后调用，它会把该列设为固定窄宽）：
+        // 绝大多数启动项判定为“可信”，可信与待检查的行留空，只有需要留意的条目出现图标，
+        // 判定文字与原因放进悬停提示；排序、筛选仍按判定等级。
+        ks::ui::UseVerdictMarkerColumn(tableWidget, verdictColumn);
+        // 表头右键逐列显隐：默认隐藏的“详情”（以及单一类型分类页的“类型”）可由此勾回。
+        ks::ui::InstallHeaderColumnMenu(tableWidget);
         return tableWidget;
     }
 
@@ -346,6 +357,22 @@ void StartupDock::initializeTabs()
     m_registryPage = createRegistryTreePage(&m_registryTree, m_sideTabWidget);
     m_wmiPage = createSingleTablePage(&m_wmiTable, m_sideTabWidget);
     m_hiddenPage = createSingleTablePage(&m_hiddenTable, m_sideTabWidget);
+
+    // “类型”列在服务、驱动、计划任务三个分类页里每行都相同（后端分别固定写
+    // “SCM Service”“Driver”“ScheduledTask”），这三页默认隐藏它；
+    // 总览、登录、映像劫持、WMI、隐藏项各页的类型逐行不同，保持显示。
+    // 隐藏的列可从表头右键菜单勾回；页内详情的“类型”字段始终显示。
+    // singleTypeTableList：类型固定不变的三个分类表格。
+    const QList<QTableWidget*> singleTypeTableList{ m_servicesTable, m_driversTable, m_tasksTable };
+    // typeColumn：“类型”列的逻辑列号。
+    const int typeColumn = toStartupColumn(StartupColumn::Type);
+    for (QTableWidget* tableWidget : singleTypeTableList)
+    {
+        if (tableWidget != nullptr)
+        {
+            tableWidget->setColumnHidden(typeColumn, true);
+        }
+    }
 
     m_navigationTabs.add(kStartupDockNavigation[0], m_sideTabWidget, m_allPage, QIcon(":/Icon/process_list.svg"));
     m_navigationTabs.add(kStartupDockNavigation[1], m_sideTabWidget, m_logonPage, QIcon(":/Icon/process_main.svg"));

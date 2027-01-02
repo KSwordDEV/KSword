@@ -52,9 +52,6 @@ namespace
     const QString kFilterUntrusted = QStringLiteral("untrusted");
     const QString kFilterUnsigned = QStringLiteral("unsigned");
 
-    // kVerdictColumnWidth：判定列初始宽度（像素），容纳“可疑失败命令”等最长判定名。
-    constexpr int kVerdictColumnWidth = 104;
-
     // isServiceAttention 作用：判断服务判定是否计入“需关注”。
     // - 调用方式：筛选、计数与摘要共用；纯计算；
     // - 传入：kind 为 ClassifyServiceVerdict 的结果；
@@ -119,12 +116,13 @@ void ServiceDock::initializeServiceVerdictUi()
         return;
     }
 
-    // 判定列：逻辑列在最后（不改其它列号），显示时移到服务名右侧；着色文字由判定委托在绘制时取色。
+    // 判定列：逻辑列在最后（不改其它列号），显示时移到服务名前面（第一列）。
+    // 绝大多数服务判定为“可信”，判定列改成窄的小图标列：可信与待检查的行留空，
+    // 只有需要留意的服务出现图标，判定文字与原因放进悬停提示；排序、筛选仍按判定等级。
     const int verdictColumn = toServiceColumn(ServiceColumn::Verdict);
-    m_serviceTable->setItemDelegateForColumn(verdictColumn, new ks::ui::VerdictBadgeDelegate(m_serviceTable));
     QHeaderView* header = m_serviceTable->horizontalHeader();
-    header->moveSection(header->visualIndex(verdictColumn), 1);
-    m_serviceTable->setColumnWidth(verdictColumn, kVerdictColumnWidth);
+    header->moveSection(header->visualIndex(verdictColumn), 0);
+    ks::ui::UseVerdictMarkerColumn(m_serviceTable, verdictColumn);
     // 可疑行淡底色的主题切换由共享监听负责；运行状态底色由 changeEvent 另行重设。
     ks::ui::InstallVerdictRowTintRefresh(m_serviceTable, verdictColumn);
 

@@ -7,12 +7,16 @@
 #include <QApplication>
 #include <QFontMetrics>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QPolygonF>
 #include <QStyle>
 #include <QTableView>
+#include <QTextDocument>
+#include <QToolTip>
 
 #include <algorithm>
 #include <limits>
@@ -149,6 +153,62 @@ namespace ks::ui
         return QSize(width, height);
     }
 
+    void PaintVerdictMarker(QPainter* painter, const QRect& cellRect, const VerdictLevel level)
+    {
+        // 可信与待检查不画：整列大部分行都是这两种，留空才能让需要留意的行一眼看出来。
+        if (painter == nullptr || !cellRect.isValid()
+            || level == VerdictLevel::Trusted || level == VerdictLevel::NotChecked)
+        {
+            return;
+        }
+
+        // markerRect：10px 见方的图标区域，画在单元格正中。
+        constexpr qreal kMarkerSize = 10.0;
+        const QPointF center = QRectF(cellRect).center(); // 单元格中心。
+        const QRectF markerRect(center.x() - kMarkerSize / 2.0, center.y() - kMarkerSize / 2.0,
+            kMarkerSize, kMarkerSize);
+        const QColor color = VerdictColor(level); // 判定等级对应的主题色。
+
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        switch (level)
+        {
+        case VerdictLevel::Danger:
+        {
+            // 高危：实心菱形。
+            QPolygonF diamond; // 菱形四个顶点。
+            diamond << QPointF(center.x(), markerRect.top())
+                    << QPointF(markerRect.right(), center.y())
+                    << QPointF(center.x(), markerRect.bottom())
+                    << QPointF(markerRect.left(), center.y());
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(color);
+            painter->drawPolygon(diamond);
+            break;
+        }
+        case VerdictLevel::Suspicious:
+            // 可疑：实心圆点。
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(color);
+            painter->drawEllipse(markerRect.adjusted(1.0, 1.0, -1.0, -1.0));
+            break;
+        case VerdictLevel::Notice:
+            // 提示：空心圆环。
+            painter->setPen(QPen(color, 2.0));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawEllipse(markerRect.adjusted(1.5, 1.5, -1.5, -1.5));
+            break;
+        case VerdictLevel::Unverifiable:
+        default:
+            // 无法检查：灰色短横。
+            painter->setPen(QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(QPointF(markerRect.left() + 1.0, center.y()),
+                QPointF(markerRect.right() - 1.0, center.y()));
+            break;
+        }
+        painter->restore();
+    }
+
     void PaintVerdictBadge(QPainter* painter, const QRect& cellRect, const VerdictLevel level,
         const QString& text, const QFont& font)
     {
@@ -214,9 +274,10 @@ namespace ks::ui
         return QTableWidgetItem::operator<(other);
     }
 
-    VerdictBadgeDelegate::VerdictBadgeDelegate(QTableView* tableView)
+    VerdictBadgeDelegate::VerdictBadgeDelegate(QTableView* tableView, const VerdictBadgeStyle style)
         : QStyledItemDelegate(tableView)
         , m_tableView(tableView)
+        , m_style(style)
     {
     }
 
@@ -243,10 +304,17 @@ namespace ks::ui
         QStyle* style = widget != nullptr ? widget->style() : QApplication::style();
         style->drawControl(QStyle::CE_ItemViewItem, &itemOption, painter, widget);
 
-        // 判定文字画在单元格内容区，与其他列文本对齐。
+        // 判定文字画在单元格内容区，与其他列文本对齐；Marker 样式只在单元格中央画小图标。
         const QRect contentRect = option.rect;
-        PaintVerdictBadge(painter, contentRect, VerdictLevelFromVariant(levelData),
-            index.data(Qt::DisplayRole).toString(), option.font);
+        if (m_style == VerdictBadgeStyle::Marker)
+        {
+            PaintVerdictMarker(painter, contentRect, VerdictLevelFromVariant(levelData));
+        }
+        else
+        {
+            PaintVerdictBadge(painter, contentRect, VerdictLevelFromVariant(levelData),
+                index.data(Qt::DisplayRole).toString(), option.font);
+        }
 
         if (rowSelected)
         {
@@ -262,9 +330,77 @@ namespace ks::ui
         {
             return baseSize;
         }
+        if (m_style == VerdictBadgeStyle::Marker)
+        {
+            // 小图标列只需要放下 10px 图标和两侧留白；判定文字不参与列宽。
+            return QSize(22, baseSize.height());
+        }
         const QSize badgeSize = VerdictBadgeSizeHint(index.data(Qt::DisplayRole).toString(), option.font);
         return QSize(std::max(baseSize.width(), badgeSize.width() + 8),
             std::max(baseSize.height(), badgeSize.height()));
+    }
+
+    bool VerdictBadgeDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view,
+        const QStyleOptionViewItem& option, const QModelIndex& index)
+    {
+        // 只接管 Marker 样式的悬停提示；文字样式沿用单元格自己的提示。
+        if (m_style != VerdictBadgeStyle::Marker || event == nullptr
+            || event->type() != QEvent::ToolTip || !index.data(kVerdictLevelRole).isValid())
+        {
+            return QStyledItemDelegate::helpEvent(event, view, option, index);
+        }
+
+        // tipText：判定文字在前，原因在后；原因是富文本时换行拼接，避免破坏原有格式。
+        const QString verdictText = index.data(Qt::DisplayRole).toString().trimmed(); // 判定短文字。
+        const QString reasonText = index.data(Qt::ToolTipRole).toString().trimmed();  // 判定原因。
+        QString tipText = verdictText;
+        if (!reasonText.isEmpty() && reasonText != verdictText)
+        {
+            if (verdictText.isEmpty())
+            {
+                tipText = reasonText;
+            }
+            else if (Qt::mightBeRichText(reasonText))
+            {
+                tipText = verdictText.toHtmlEscaped() + QStringLiteral("<br/>") + reasonText;
+            }
+            else
+            {
+                tipText = verdictText + QStringLiteral(" — ") + reasonText;
+            }
+        }
+        if (tipText.isEmpty())
+        {
+            QToolTip::hideText();
+            event->ignore();
+            return true;
+        }
+        QToolTip::showText(event->globalPos(), tipText, view);
+        return true;
+    }
+
+    void UseVerdictMarkerColumn(QTableView* const table, const int column)
+    {
+        if (table == nullptr || column < 0)
+        {
+            return;
+        }
+
+        // 新委托随表格销毁；原来这一列的委托保留为表格子对象，页面若还持有指针也不会悬空。
+        table->setItemDelegateForColumn(column, new VerdictBadgeDelegate(table, VerdictBadgeStyle::Marker));
+
+        // 列宽：够放下表头文字即可，判定文字已经移到悬停提示里。
+        QHeaderView* const header = table->horizontalHeader(); // 水平表头。
+        if (header == nullptr || column >= header->count())
+        {
+            return;
+        }
+        const QString headerText = table->model() != nullptr
+            ? table->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString()
+            : QString(); // 表头文字。
+        const int width = std::max(28, header->fontMetrics().horizontalAdvance(headerText) + 20); // 窄列宽度。
+        header->setSectionResizeMode(column, QHeaderView::Fixed);
+        header->resizeSection(column, width);
     }
 
     void VerdictBadgeDelegate::drawRowSelectionOutline(QPainter* painter, const QStyleOptionViewItem& option,

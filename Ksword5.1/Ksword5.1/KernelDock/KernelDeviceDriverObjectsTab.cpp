@@ -7,6 +7,7 @@
 #include "KernelDriverDispatchEditorDialog.h"
 #include "KernelDriverImageEditorDialog.h"
 #include "KernelDock.h"
+#include "../UI/HeaderColumnMenu.h" // 表头右键逐列显隐：默认隐藏的目录路径/状态/能力提示可以勾回。
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -256,13 +257,25 @@ void KernelDeviceDriverObjectsTab::initializeUi()
     m_tableWidget->verticalHeader()->setVisible(false);
     m_tableWidget->horizontalHeader()->setStyleSheet(headerStyle());
     m_tableWidget->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    m_tableWidget->horizontalHeader()->setStretchLastSection(true);
     setColumnWidthIfPresent(m_tableWidget, 0, 190);
     setColumnWidthIfPresent(m_tableWidget, 1, 180);
     setColumnWidthIfPresent(m_tableWidget, 2, 130);
     setColumnWidthIfPresent(m_tableWidget, 3, 320);
     setColumnWidthIfPresent(m_tableWidget, 4, 320);
     setColumnWidthIfPresent(m_tableWidget, 5, 260);
+    // 默认隐藏末尾的“能力提示”后，由“完整路径”（第 3 列）吃掉剩余宽度，
+    // 不再拉伸最后一个可见列（多为“<无>”的目标路径）。
+    m_tableWidget->horizontalHeader()->setStretchLastSection(false);
+    m_tableWidget->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    // 默认隐藏三列（本页不保存列布局，每次打开都按此默认）：
+    // - 目录路径（第 0 列）：完整路径 = 目录路径 + 对象名称，按目录筛选时每行都相同；
+    // - 状态（第 5 列）：绝大多数行是“已枚举”；失败行另在“对象名称”列标出（见 rebuildTableWidget）；
+    // - 能力提示（第 6 列）：同一对象类型是同一句建议。
+    // 复制行与导出 TSV 仍包含全部七列；需要时可从表头右键菜单勾回。
+    m_tableWidget->setColumnHidden(0, true);
+    m_tableWidget->setColumnHidden(5, true);
+    m_tableWidget->setColumnHidden(6, true);
+    ks::ui::InstallHeaderColumnMenu(m_tableWidget);
     m_rootLayout->addWidget(m_tableWidget, 1);
 }
 
@@ -603,6 +616,19 @@ void KernelDeviceDriverObjectsTab::rebuildTableWidget()
         m_tableWidget->setItem(rowIndex, 6, makeReadOnlyItem(entry.capabilityHintText));
         for (int column = 0; column < m_tableWidget->columnCount(); ++column)
             m_tableWidget->item(rowIndex, column)->setData(Qt::UserRole, static_cast<qulonglong>(rowIndex));
+
+        // 状态列默认隐藏：目录打开失败的范围行、符号链接目标解析失败的行，
+        // 在“对象名称”列用警告色标出，并把状态文字追加到悬停提示，默认列布局下仍能看出失败。
+        // statusFailed：本行状态是否为失败说明（而不是“已枚举”一类的正常结果）。
+        const bool statusFailed = (entry.isScopeEntry && !entry.querySucceeded)
+            || (entry.isSymbolicLink && entry.targetPathText.isEmpty());
+        if (statusFailed)
+        {
+            // objectNameItem：本行“对象名称”单元格（第 1 列），上面刚创建。
+            QTableWidgetItem* const objectNameItem = m_tableWidget->item(rowIndex, 1);
+            objectNameItem->setForeground(QBrush(KswordTheme::WarningColor()));
+            objectNameItem->setToolTip(entry.objectNameText + QLatin1Char('\n') + entry.statusText);
+        }
     }
 
     m_tableWidget->setUpdatesEnabled(true);

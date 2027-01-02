@@ -179,10 +179,12 @@ void DriverDock::initializeModuleVerdictUi()
     {
         return;
     }
-    // 判定列：逻辑列在最后，显示时移到模块名右侧，统一徽章绘制。
-    m_moduleTable->setItemDelegateForColumn(ModuleVerdictColumn, new ks::ui::VerdictBadgeDelegate(m_moduleTable));
+    // 判定列：逻辑列在最后，显示时移到模块名右侧。
+    // 绝大多数模块判定为“可信”，判定列改成窄的小图标列：可信与待检查的行留空，
+    // 只有需要留意的模块出现图标，判定文字与原因放进悬停提示；排序、筛选仍按判定等级。
     QHeaderView* header = m_moduleTable->horizontalHeader();
     header->moveSection(header->visualIndex(ModuleVerdictColumn), 1);
+    ks::ui::UseVerdictMarkerColumn(m_moduleTable, ModuleVerdictColumn);
 
     // 筛选标签：紧跟搜索框。“签名无效”“无法检查”按签名结论筛选，同时证据可疑的模块也会列出。
     m_moduleVerdictFilterBar = new ks::ui::ResultFilterBar(m_kernelModulePage);

@@ -928,6 +928,8 @@ void HandleDock::applyFilterGlobalSettingsToControls()
     m_enumModeCombo->setCurrentIndex(enumIndex >= 0 ? enumIndex : 1);
     m_resolveNameCheckBox->setChecked(m_filterDocument.globalSettings.resolveObjectName);
     m_nameBudgetSpinBox->setValue(m_filterDocument.globalSettings.nameResolveBudget);
+    // 下拉信号在上方被屏蔽，这里手动按恢复/导入后的枚举来源同步“差异”列显隐。
+    applyDiffColumnVisibilityForEnumMode();
 }
 
 void HandleDock::collectFilterGlobalSettingsFromControls()

@@ -1844,6 +1844,34 @@ void DriverDock::showSelectedModuleEvidenceDetail()
         document.field(QStringLiteral("映像路径"), moduleRecord->imagePath);
     }
     document.field(QStringLiteral("数字签名"), moduleSignatureStatusText(evidence));
+    // 六个证据列默认隐藏：把该行各证据列的当前结论逐项列进“模块证据聚合”分区，
+    // 文字与表格单元格完全相同（含“待扫描”“未查询”“可疑 N”等），不另算一遍。
+    // 字段名直接取表头文字（表头已是当前语言），因此关闭字段名翻译，避免二次翻译。
+    for (int evidenceColumn = ModuleEvidenceFirstColumn; evidenceColumn <= ModuleEvidenceLastColumn; ++evidenceColumn)
+    {
+        // headerItem：该证据列的表头单元格，提供字段名；evidenceItem：本行该列的单元格，提供结论文字。
+        const QTableWidgetItem* headerItem = m_moduleTable->horizontalHeaderItem(evidenceColumn);
+        const QTableWidgetItem* evidenceItem = m_moduleTable->item(rowIndex, evidenceColumn);
+        if (headerItem == nullptr || evidenceItem == nullptr)
+        {
+            continue;
+        }
+        // evidenceNode：一条“列名: 结论”字段，挂到最近的分区（即上面的“模块证据聚合”）下，
+        // 归属规则与 FieldDocument::field 相同：没有分区时留在文档根部。
+        ks::ui::FieldNode evidenceNode;
+        evidenceNode.kind = ks::ui::FieldNode::Kind::Field;
+        evidenceNode.name = headerItem->text();
+        evidenceNode.value = evidenceItem->text();
+        evidenceNode.translateName = false;
+        if (!document.nodes.isEmpty() && document.nodes.last().kind == ks::ui::FieldNode::Kind::Section)
+        {
+            document.nodes.last().children.append(evidenceNode);
+        }
+        else
+        {
+            document.nodes.append(evidenceNode);
+        }
+    }
     document.nodes += moduleSignatureDetailText(evidence).nodes;
     document.note(QStringLiteral("说明: 本结果仅聚合证据，不执行卸载、移除或修复。"));
     document.nodes += evidence.detailDocument.nodes;

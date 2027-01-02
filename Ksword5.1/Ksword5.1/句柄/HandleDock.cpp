@@ -829,6 +829,16 @@ void HandleDock::initializeHandleTable()
     m_tableWidget->setColumnWidth(static_cast<int>(HandleTableColumn::Source), 140);
     m_tableWidget->setColumnWidth(static_cast<int>(HandleTableColumn::DecodeStatus), 140);
     m_tableWidget->setColumnWidth(static_cast<int>(HandleTableColumn::DiffStatus), 120);
+
+    // 默认隐藏几乎每行都相同的列，减少表格噪音：
+    // - 来源：与工具栏“枚举来源”下拉重复，同一轮刷新每行都一样；
+    // - 解码状态：用户态来源每行固定为 OK，只有内核句柄表才可能出现其它状态；
+    // - 差异：只有内核句柄表会做双源对比，先隐藏，恢复配置后由 applyDiffColumnVisibilityForEnumMode 按来源决定。
+    // 三列都保留在 Object Header 详情字段里，用户也可以从表头右键菜单勾回。
+    // 本页不持久化列显隐，首次和每次启动都从这里的默认状态开始。
+    m_tableWidget->setColumnHidden(static_cast<int>(HandleTableColumn::Source), true);
+    m_tableWidget->setColumnHidden(static_cast<int>(HandleTableColumn::DecodeStatus), true);
+    m_tableWidget->setColumnHidden(static_cast<int>(HandleTableColumn::DiffStatus), true);
 }
 
 void HandleDock::initializeObjectTypeTable()
@@ -918,6 +928,8 @@ void HandleDock::initializeConnections()
     connect(m_enumModeCombo, &QComboBox::currentTextChanged, this, [this](const QString&)
         {
             collectFilterGlobalSettingsFromControls();
+            // 枚举来源变化后立即按新来源显隐“差异”列（只有内核句柄表会做双源对比）。
+            applyDiffColumnVisibilityForEnumMode();
             saveFilterConfiguration();
             requestAsyncRefresh(true);
         });

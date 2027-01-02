@@ -25,6 +25,8 @@
 
 #include <functional>
 
+class QAbstractItemView;
+class QHelpEvent;
 class QPainter;
 class QTableView;
 
@@ -103,6 +105,20 @@ namespace ks::ui
     // VerdictBadgeSizeHint 作用：返回判定文字需要的最小尺寸，供委托 sizeHint 使用。
     QSize VerdictBadgeSizeHint(const QString& text, const QFont& font);
 
+    // VerdictBadgeStyle 作用：判定列的绘制方式。
+    // - Text：着色判定文字（默认）；
+    // - Marker：只在需要留意的行画一个小图标，可信与待检查的行留空；判定文字和原因放进悬停提示。
+    //   高危＝菱形，可疑＝实心圆点，提示＝空心圆环，无法检查＝灰色短横。
+    enum class VerdictBadgeStyle : int
+    {
+        Text = 0,
+        Marker
+    };
+
+    // PaintVerdictMarker 作用：在单元格中央画判定小图标（规则见 VerdictBadgeStyle::Marker）。
+    // 入参 painter：目标画笔；cellRect：单元格矩形；level：判定等级。可信与待检查不绘制。
+    void PaintVerdictMarker(QPainter* painter, const QRect& cellRect, VerdictLevel level);
+
     // ============================================================
     // VerdictTableItem
     // 作用：判定列的表格单元格；点击表头排序时按严重度比较，而不是按判定文字的字典序。
@@ -144,11 +160,16 @@ namespace ks::ui
     class VerdictBadgeDelegate final : public QStyledItemDelegate
     {
     public:
-        explicit VerdictBadgeDelegate(QTableView* tableView);
+        // 入参 tableView：所属表格；style：Text 画判定文字，Marker 只画小图标（见 VerdictBadgeStyle）。
+        explicit VerdictBadgeDelegate(QTableView* tableView, VerdictBadgeStyle style = VerdictBadgeStyle::Text);
 
         void paint(QPainter* painter, const QStyleOptionViewItem& option,
             const QModelIndex& index) const override;
         QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+
+        // helpEvent 作用：Marker 样式下悬停提示同时给出判定文字和原因（单元格里已经看不到文字）。
+        bool helpEvent(QHelpEvent* event, QAbstractItemView* view,
+            const QStyleOptionViewItem& option, const QModelIndex& index) override;
 
     private:
         // drawRowSelectionOutline 作用：与全局表格委托一致地绘制 3px 主题色选中边框。
@@ -156,7 +177,16 @@ namespace ks::ui
             const QModelIndex& index) const;
 
         QPointer<QTableView> m_tableView; // 所属表格：用于判断首/末可见列，绘制整行边框。
+        VerdictBadgeStyle m_style = VerdictBadgeStyle::Text; // 绘制方式。
     };
+
+    // UseVerdictMarkerColumn 作用：把判定列改成窄的小图标列。
+    // - 大部分行是“可信”的完整列表页用它：可信行留空，只有需要留意的行出现图标，
+    //   判定文字与原因在悬停提示里，排序、筛选仍按判定等级；
+    // - 入参 table：表格；column：判定列（模型里须提供 kVerdictLevelRole）；
+    // - 调用时机：列已创建之后（会按表头文字宽度把该列设为固定窄宽）；列的位置由页面决定，
+    //   通常紧挨在名称列前面。
+    void UseVerdictMarkerColumn(QTableView* table, int column);
 
     // ============================================================
     // 以下为列表骨架铺开时追加的通用接口（纯函数，不读主题、不读语言，工作线程可调用）。

@@ -2807,6 +2807,7 @@
     <ClInclude Include="UI\ItemViewContextMenu.h" />
     <ClInclude Include="UI\FullEventStreamConfirm.h" />
     <ClInclude Include="UI\PageTourDemo.h" />
+    <ClInclude Include="UI\HeaderColumnMenu.h" />
     <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h" />
   </ItemGroup>
   <ItemGroup>
@@ -2984,6 +2985,7 @@
     <ClCompile Include="UI\ItemViewContextMenu.cpp" />
     <ClCompile Include="UI\FullEventStreamConfirm.cpp" />
     <ClCompile Include="UI\PageTourDemo.cpp" />
+    <ClCompile Include="UI\HeaderColumnMenu.cpp" />
     <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>

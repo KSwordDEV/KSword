@@ -768,7 +768,7 @@ void ProcessDock::initializeThreadPage()
     ks::i18n::LanguageManager::instance().bindToolTip(
         m_threadColumnPresetBButton,
         QStringLiteral("process.thread.columns.preset_b.tooltip"),
-        QStringLiteral("线程列预设 B：地址与 R0 诊断"));
+        QStringLiteral("线程列预设 B：地址"));
 
     m_threadScopeCombo = new QComboBox(m_threadPage);
     // 逐页引导目标：线程类别筛选下拉框。
@@ -890,11 +890,12 @@ void ProcessDock::applyThreadColumnLayout(const ThreadColumnLayout layout)
         return;
     }
 
-    static constexpr std::array<ThreadTableColumn, 10> PresetAColumns{
+    // PresetAColumns：A 组调度概览列。
+    // “类别”几乎每行都是“普通线程”，且已有类别筛选下拉，不再占 A 组列宽；需要时可从表头右键勾回。
+    static constexpr std::array<ThreadTableColumn, 9> PresetAColumns{
         ThreadTableColumn::ThreadId,
         ThreadTableColumn::OwnerPid,
         ThreadTableColumn::ProcessName,
-        ThreadTableColumn::ThreadClass,
         ThreadTableColumn::Priority,
         ThreadTableColumn::ThreadState,
         ThreadTableColumn::WaitReason,
@@ -902,16 +903,17 @@ void ProcessDock::applyThreadColumnLayout(const ThreadColumnLayout layout)
         ThreadTableColumn::CpuPercent,
         ThreadTableColumn::ContextSwitches
     };
-    static constexpr std::array<ThreadTableColumn, 9> PresetBColumns{
+    // PresetBColumns：B 组地址列。
+    // “R0状态”大多数行都是 OK（无驱动时每行都是 Unavailable），“类别”几乎每行都是“普通线程”，都不再占 B 组列宽；
+    // 仅内核可见等可疑线程仍由整行红色高亮标出，完整状态可从表头右键勾回“R0状态”列查看。
+    static constexpr std::array<ThreadTableColumn, 7> PresetBColumns{
         ThreadTableColumn::ThreadId,
         ThreadTableColumn::OwnerPid,
         ThreadTableColumn::ProcessName,
-        ThreadTableColumn::ThreadClass,
         ThreadTableColumn::StartAddress,
         ThreadTableColumn::Win32StartAddress,
         ThreadTableColumn::TebBaseAddress,
-        ThreadTableColumn::KernelStack,
-        ThreadTableColumn::ThreadR0Status
+        ThreadTableColumn::KernelStack
     };
     const auto columnIsVisible = [layout](const ThreadTableColumn column) {
         if (layout == ThreadColumnLayout::PresetA)
@@ -951,7 +953,6 @@ void ProcessDock::applyThreadColumnLayout(const ThreadColumnLayout layout)
         m_threadTable->setColumnWidth(toThreadColumnIndex(ThreadTableColumn::Win32StartAddress), 132);
         m_threadTable->setColumnWidth(toThreadColumnIndex(ThreadTableColumn::TebBaseAddress), 132);
         m_threadTable->setColumnWidth(toThreadColumnIndex(ThreadTableColumn::KernelStack), 132);
-        m_threadTable->setColumnWidth(toThreadColumnIndex(ThreadTableColumn::ThreadR0Status), 130);
     }
     m_threadApplyingColumnLayout = false;
     m_threadColumnLayout = layout;

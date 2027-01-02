@@ -2363,6 +2363,9 @@ void KernelDock::initializeCallbackEnumTab()
     m_callbackEnumTable->setColumnHidden(static_cast<int>(CallbackEnumColumn::Class), true);
     m_callbackEnumTable->setColumnHidden(static_cast<int>(CallbackEnumColumn::Trust), true);
     m_callbackEnumTable->setColumnHidden(static_cast<int>(CallbackEnumColumn::Status), true);
+    // “来源”是驱动内部的发现方式（如 Psp Notify 数组、Cm 回调链表），基本随类别固定、对排查帮助不大，
+    // 默认隐藏；右侧详情仍显示“来源”，需要时可从表头右键菜单勾回该列。
+    m_callbackEnumTable->setColumnHidden(static_cast<int>(CallbackEnumColumn::Source), true);
     m_callbackEnumTable->setProperty("ksword_kernel_keep_unsorted", true);
     m_callbackEnumTable->setSortingEnabled(false);
     callbackEnumInstallHeaderColumnMenu(m_callbackEnumTable);

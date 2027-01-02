@@ -120,7 +120,7 @@ public:
         Pid,           // Pid：关联 PID。
         Account,       // Account：启动账户。
         Risk,          // Risk：风险摘要。
-        Verdict,       // Verdict：判定（逻辑列追加在最后，显示时移到服务名右侧）。
+        Verdict,       // Verdict：判定（逻辑列追加在最后，显示时移到服务名前面，画成小图标列）。
         Count          // Count：列总数。
     };
 

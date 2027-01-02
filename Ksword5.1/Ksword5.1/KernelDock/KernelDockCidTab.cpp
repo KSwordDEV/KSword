@@ -20,6 +20,7 @@
 #include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
+#include "../UI/HeaderColumnMenu.h" // 表头右键逐列显隐：默认隐藏的标志列可以勾回。
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../theme.h"
@@ -287,6 +288,22 @@ void KernelDockCidTab::initializeUi()
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(static_cast<int>(CidColumn::Image), QHeaderView::Stretch);
     m_table->horizontalHeader()->setSectionResizeMode(static_cast<int>(CidColumn::Status), QHeaderView::Stretch);
+    // 原始标志列默认隐藏：SourceMask / AnomalyFlags / CID Flags / Denoise 显示“0x… [标志]”，
+    // 大多数行是全零或相同组合，DetailStatus 几乎都是 OK。五列的完整值都在右侧详情里，
+    // 需要逐行比较时可从表头右键菜单勾回；有异常标志的行另在“类型”列标色（见 rebuildTable）。
+    // hiddenByDefaultColumns：首次创建表格时默认隐藏的列（本页不保存列布局，每次打开都按此默认）。
+    const CidColumn hiddenByDefaultColumns[] = {
+        CidColumn::SourceMask,
+        CidColumn::AnomalyFlags,
+        CidColumn::CidEntryFlags,
+        CidColumn::DetailStatus,
+        CidColumn::Denoise
+    };
+    for (const CidColumn hiddenColumn : hiddenByDefaultColumns)
+    {
+        m_table->setColumnHidden(static_cast<int>(hiddenColumn), true);
+    }
+    ks::ui::InstallHeaderColumnMenu(m_table);
     rootLayout->addWidget(m_table, 1);
 
     m_detailEditor = new ks::ui::StructuredFieldView(this);
@@ -668,6 +685,20 @@ void KernelDockCidTab::rebuildTable()
             (row.anomalyFlags & KSWORD_ARK_CROSSVIEW_ANOMALY_START_ADDRESS_OUTSIDE_MODULE) != 0U)
         {
             anomalyItem->setForeground(QBrush(KswordTheme::ErrorColor()));
+        }
+        // AnomalyFlags 列默认隐藏：有异常标志的行把同一前景色带到“类型”列，悬停提示写出标志，
+        // 默认列布局下异常行仍然醒目。
+        if (row.anomalyFlags != 0U)
+        {
+            // anomalyForeground：上面按严重程度给异常标志列设置的前景色；未设置时“类型”列保持默认文字色。
+            const QVariant anomalyForeground = anomalyItem->data(Qt::ForegroundRole);
+            if (anomalyForeground.isValid())
+            {
+                kindItem->setData(Qt::ForegroundRole, anomalyForeground);
+            }
+            kindItem->setToolTip(QStringLiteral("%1: %2").arg(
+                QStringLiteral("AnomalyFlags"),
+                anomalyFlagsText(row.anomalyFlags)));
         }
 
         m_table->setItem(rowIndex, static_cast<int>(CidColumn::Kind), kindItem);

@@ -51,6 +51,11 @@ void KernelDockVerdictAccess::initializeCallbackEnumPage(KernelDock& dock, const
     }
     state->resultTabs = resultTabs;
 
+    // 回调列表是完整清单，大多数行判定为“可信”：判定列改成窄的小图标列，
+    // 可信行留空，只有需要留意的行出现图标，判定文字与原因放进悬停提示；筛选与计数仍按判定等级。
+    // 须在 installPage 设置着色文字委托之后调用，由它替换委托并把该列设为固定窄宽。
+    ks::ui::UseVerdictMarkerColumn(dock.m_callbackEnumTable, verdictColumn);
+
     // 筛选标签紧跟搜索框；操作回执标签仍在行尾。
     const int filterEditIndex = dock.m_callbackEnumToolLayout->indexOf(dock.m_callbackEnumFilterEdit);
     dock.m_callbackEnumToolLayout->insertWidget(filterEditIndex + 1, state->filterBar.data());

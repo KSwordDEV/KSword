@@ -1,5 +1,6 @@
 #include "ProcessTraceMonitorWidget.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/HeaderColumnMenu.h" // ks::ui::InstallHeaderColumnMenu：事件表头右键逐列显隐。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -682,6 +683,13 @@ void ProcessTraceMonitorWidget::initializeUi()
     m_eventTable->setColumnWidth(EventColumnRelation, 130);
     m_eventTable->setColumnWidth(EventColumnDetail, 440);
     m_eventTable->setColumnWidth(EventColumnActivityId, 260);
+    // 默认隐藏几乎每行都相同的列，把宽度让给详情：
+    // - 根PID：单目标追踪时每行都是同一个根进程；
+    // - ActivityId：多数事件是全零 GUID，且原列宽 260 占地最大。
+    // 两列仍保留在事件详情（双击行或右键“查看详情”）里；表头右键菜单可把列勾回。本表不持久化列显隐。
+    m_eventTable->setColumnHidden(EventColumnRootPid, true);
+    m_eventTable->setColumnHidden(EventColumnActivityId, true);
+    ks::ui::InstallHeaderColumnMenu(m_eventTable);
     m_eventTable->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_rootLayout->addWidget(m_eventTable, 1);
 
