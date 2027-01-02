@@ -161,6 +161,8 @@ void TestSystem(KswordTests::Suite& suite)
     suite.expect(Field(lookup(L""), "network.domainLower") == "a.test" && !Field(lookup(L""), "network.addresses"), L"没有地址的旧记录照常读取域名");
     const auto dns = Packet(L"Dnsapi", L"DnsQuery_W", EventCategory::Network, L"name=b.test type=16 options=0x0", 0); // 文本记录查询。
     suite.expect(Field(dns, "network.domainLower") == "b.test" && Field(dns, "network.recordType") == "16", L"DnsQuery 的域名与记录类型");
+    const auto actual = Packet(L"KernelBase", L"DeleteFileW", EventCategory::File, L"path=C:\\t\\a.txt flags=0x0 input_before.path=C:\\t\\a.txt arg1=0x7FF", 1); // 采集端实际写出的格式。
+    suite.expect(Field(actual, "file.path") == "C:\\t\\a.txt", L"带调用前路径快照的删除记录");
     const auto renamed = Packet(L"KernelBase", L"MoveFileExW", EventCategory::File, L"src=C:\\a.tmp dst=C:\\a.exe flags=0x1", 1); // 改名。
     suite.expect(Field(renamed, "file.sourcePath") == "C:\\a.tmp" && Field(renamed, "file.path") == "C:\\a.exe", L"改名前后的路径");
     suite.expect(Field(renamed, "file.moveFlags") == "1", L"改名标志");
