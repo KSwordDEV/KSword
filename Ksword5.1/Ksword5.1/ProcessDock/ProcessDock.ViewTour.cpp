@@ -12,8 +12,10 @@
 #include "../UI/PageTourDemo.h"
 #include "../UI/SpotlightGeometry.h"
 
+#include <QAbstractItemModel>
 #include <QComboBox>
 #include <QHeaderView>
+#include <QScrollBar>
 #include <QTableView>
 
 #include <algorithm>
@@ -60,7 +62,12 @@ namespace
         bool saved = false;             // 是否已记下原始状态。
         int comboIndex = -1;            // 引导前的下拉框选项。
         std::vector<char> hiddenColumns; // 引导前每一列是否隐藏。
+        int horizontalScroll = 0;       // 引导前表格的横向滚动位置。
+        int currentMode = -1;           // 当前演示的预设下标（光圈只圈这个预设特有的列）。
     };
+
+    // kFocusRows：光圈从表头往下多圈的数据行数，让用户看到新列里的值。
+    constexpr int kFocusRows = 6;
 }
 
 void ProcessDock::registerViewModeTourDemo()
@@ -72,8 +79,30 @@ void ProcessDock::registerViewModeTourDemo()
     const auto state = std::make_shared<DemoState>(); // 本控件的演示状态。
     ks::ui::PageTourDemo demo; // 登记的演示回调。
 
+    // focusColumns：某个预设特有、当前正在显示的列（去掉各预设都有的进程名与 PID）；
+    // 光圈只圈这些列，用户一眼就能看到切换后多出来的是哪几列。
+    const auto focusColumns = [this](const int mode)
+    {
+        std::vector<int> columns; // 特有列（逻辑下标）。
+        if (mode < 0 || m_processTable == nullptr)
+        {
+            return columns;
+        }
+        const int columnCount = static_cast<int>(TableColumn::Count); // 列总数。
+        for (const int column : defaultVisibleColumnsForViewMode(static_cast<ViewMode>(mode)))
+        {
+            if (column < 0 || column >= columnCount || column == static_cast<int>(TableColumn::Name)
+                || column == static_cast<int>(TableColumn::Pid) || m_processTable->isColumnHidden(column))
+            {
+                continue;
+            }
+            columns.push_back(column);
+        }
+        return columns;
+    };
+
     // show：切到指定预设。第一次演示前记下原始状态；下拉框改选项时屏蔽切换处理，列按预设默认列重铺。
-    demo.show = [this, state](const QString& value)
+    demo.show = [this, state, focusColumns](const QString& value)
     {
         const int mode = PresetModeOf(value); // 预设下标。
         if (mode < 0 || m_viewModeCombo == nullptr || m_processTable == nullptr)
@@ -89,8 +118,10 @@ void ProcessDock::registerViewModeTourDemo()
             {
                 state->hiddenColumns[static_cast<std::size_t>(column)] = m_processTable->isColumnHidden(column) ? 1 : 0;
             }
+            state->horizontalScroll = m_processTable->horizontalScrollBar() != nullptr ? m_processTable->horizontalScrollBar()->value() : 0;
             state->saved = true;
         }
+        state->currentMode = mode;
         const int item = m_viewModeCombo->findData(mode); // 预设在下拉框里的位置。
         if (item >= 0)
         {
@@ -118,6 +149,24 @@ void ProcessDock::registerViewModeTourDemo()
         }
         hideProcessListDetailOnlyColumns();
         applyAdaptiveColumnWidths();
+
+        // 列多时预设特有的列可能在表格右侧看不到：按显示顺序取最左边的一列，横向滚到它可见。
+        const auto columns = focusColumns(mode); // 本预设特有的列。
+        QHeaderView* const header = m_processTable->horizontalHeader(); // 水平表头。
+        int firstColumn = -1; // 显示顺序最靠左的特有列。
+        for (const int column : columns)
+        {
+            if (firstColumn < 0 || header->visualIndex(column) < header->visualIndex(firstColumn))
+            {
+                firstColumn = column;
+            }
+        }
+        QAbstractItemModel* const model = m_processTable->model(); // 表格模型。
+        if (firstColumn >= 0 && model != nullptr && model->rowCount() > 0)
+        {
+            const int topRow = (std::max)(m_processTable->rowAt(0), 0); // 当前可视区最上面一行（只做横向调整）。
+            m_processTable->scrollTo(model->index(topRow, firstColumn), QAbstractItemView::EnsureVisible);
+        }
         // 新显示的列（路径、命令行等）需要补数据，走正常的后台刷新。
         requestAsyncRefresh(false);
     };
@@ -140,23 +189,85 @@ void ProcessDock::registerViewModeTourDemo()
         {
             m_processTable->setColumnHidden(column, state->hiddenColumns[static_cast<std::size_t>(column)] != 0);
         }
+        applyAdaptiveColumnWidths();
+        if (m_processTable->horizontalScrollBar() != nullptr)
+        {
+            m_processTable->horizontalScrollBar()->setValue(state->horizontalScroll);
+        }
         state->saved = false;
         state->hiddenColumns.clear();
-        applyAdaptiveColumnWidths();
+        state->currentMode = -1;
         requestAsyncRefresh(false);
     };
 
-    // area：光圈同时圈住下拉框和表头，用户能看到切换预设后表头的列跟着变。
-    demo.area = [this](QWidget* host) -> QRect
+    // area：光圈只圈这个预设特有、且在可视范围内的列，从表头往下带几行数据；
+    // 不再从顶部下拉框一直圈到表头（那样会把工具栏、图表全罩进去，看不出变的是哪几列）。
+    demo.area = [this, state, focusColumns](QWidget* host) -> QRect
     {
-        if (m_viewModeCombo == nullptr || m_processTable == nullptr || host == nullptr)
+        if (m_processTable == nullptr || host == nullptr)
         {
             return QRect();
         }
-        const QRect comboRect = ks::ui::spotlight::WidgetRectInHost(m_viewModeCombo, host); // 下拉框。
-        const QRect headerRect = ks::ui::spotlight::WidgetRectInHost(m_processTable->horizontalHeader(), host); // 表头。
-        return headerRect.isEmpty() ? comboRect : comboRect.united(headerRect);
+        QHeaderView* const header = m_processTable->horizontalHeader(); // 水平表头。
+        const QRect headerRect = ks::ui::spotlight::WidgetRectInHost(header, host); // 表头在宿主里的位置。
+        if (headerRect.isEmpty())
+        {
+            return QRect();
+        }
+        // 特有列在表头里的可见横向范围（表头坐标）；一列都不可见时退回整条表头。
+        int left = header->width(); // 可见范围左端。
+        int right = 0; // 可见范围右端。
+        for (const int column : focusColumns(state->currentMode))
+        {
+            const int x = header->sectionViewportPosition(column); // 该列在表头可视区里的左端。
+            const int width = header->sectionSize(column); // 该列宽度。
+            if (x + width <= 0 || x >= header->width())
+            {
+                continue;
+            }
+            left = (std::min)(left, (std::max)(x, 0));
+            right = (std::max)(right, (std::min)(x + width, header->width()));
+        }
+        if (left >= right)
+        {
+            left = 0;
+            right = header->width();
+        }
+        // 往下带几行数据，让新列里的值也在光圈里；不超过表格可视区。
+        const QRect viewportRect = ks::ui::spotlight::WidgetRectInHost(m_processTable->viewport(), host); // 数据区。
+        const int rowHeight = m_processTable->verticalHeader() != nullptr
+            ? m_processTable->verticalHeader()->defaultSectionSize() : 24; // 行高。
+        const int rowsHeight = viewportRect.isEmpty() ? 0 : (std::min)(viewportRect.height(), rowHeight * kFocusRows); // 数据行高度。
+        return QRect(headerRect.left() + left, headerRect.top(), right - left, headerRect.height() + rowsHeight);
     };
 
     ks::ui::RegisterPageTourDemo(m_viewModeCombo, std::move(demo));
+
+    // 判定图标一步（目标名 “ks_process_list_table#marker”）：只圈进程名列左侧一段（图标画在名字前）和前几行，
+    // 不再圈住整张表。show/restore 不改任何显示。
+    ks::ui::PageTourDemo markerDemo; // 判定图标的光圈范围。
+    markerDemo.show = [](const QString&) {};
+    markerDemo.restore = []() {};
+    markerDemo.area = [this](QWidget* host) -> QRect
+    {
+        if (m_processTable == nullptr || host == nullptr)
+        {
+            return QRect();
+        }
+        QHeaderView* const header = m_processTable->horizontalHeader(); // 水平表头。
+        const QRect headerRect = ks::ui::spotlight::WidgetRectInHost(header, host); // 表头在宿主里的位置。
+        if (headerRect.isEmpty())
+        {
+            return QRect();
+        }
+        const int nameColumn = static_cast<int>(TableColumn::Name); // 进程名列。
+        const int x = (std::max)(header->sectionViewportPosition(nameColumn), 0); // 进程名列可见左端。
+        const int width = (std::min)(header->sectionSize(nameColumn), 280); // 只取名字前部：图标与名称。
+        const QRect viewportRect = ks::ui::spotlight::WidgetRectInHost(m_processTable->viewport(), host); // 数据区。
+        const int rowHeight = m_processTable->verticalHeader() != nullptr
+            ? m_processTable->verticalHeader()->defaultSectionSize() : 24; // 行高。
+        const int rowsHeight = viewportRect.isEmpty() ? 0 : (std::min)(viewportRect.height(), rowHeight * kFocusRows); // 数据行高度。
+        return QRect(headerRect.left() + x, headerRect.top(), width, headerRect.height() + rowsHeight);
+    };
+    ks::ui::RegisterPageTourDemo(m_processTable, std::move(markerDemo));
 }

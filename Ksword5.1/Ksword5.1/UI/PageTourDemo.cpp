@@ -10,6 +10,7 @@
 #include <QTableView>
 #include <QWidget>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -71,6 +72,9 @@ namespace
         }
         return nullptr;
     }
+
+    // kFocusRows：列组演示的光圈从表头往下多圈的数据行数，让用户看到这组列里的值。
+    constexpr int kFocusRows = 6;
 
     // ColumnPresetDemoState：A/B/C 列组演示在第一次切换前记下的页面状态。
     struct ColumnPresetDemoState
@@ -240,22 +244,58 @@ void RegisterColumnPresetTourDemo(
         state->hiddenColumns.clear();
     };
 
-    // area：光圈圈住字母按钮和当前可见表格的表头，用户能看到按下按钮后表头的列跟着变。
+    // area：光圈只圈当前可见表格里正在显示的列（表头 + 前几行数据），不再把字母按钮和整条表头合成一个大框
+    //（按钮离表格远时会把中间的工具栏、状态栏全罩进去，看不出变的是哪几列）。
     demo.area = [buttonList, tableList](QWidget* host) -> QRect
     {
-        QRect area; // 累积的光圈范围（宿主坐标）。
+        for (const QPointer<QTableView>& table : *tableList)
+        {
+            if (!table || !table->isVisible() || table->horizontalHeader() == nullptr)
+            {
+                continue;
+            }
+            QHeaderView* const header = table->horizontalHeader(); // 水平表头。
+            const QRect headerRect = spotlight::WidgetRectInHost(header, host); // 表头在宿主里的位置。
+            if (headerRect.isEmpty())
+            {
+                continue;
+            }
+            // 正在显示的列在表头可视区里的横向范围；列没铺满表格时只圈到最后一列。
+            int left = header->width(); // 可见范围左端。
+            int right = 0; // 可见范围右端。
+            for (int column = 0; column < header->count(); ++column)
+            {
+                if (table->isColumnHidden(column))
+                {
+                    continue;
+                }
+                const int x = header->sectionViewportPosition(column); // 该列左端。
+                const int width = header->sectionSize(column); // 该列宽度。
+                if (x + width <= 0 || x >= header->width())
+                {
+                    continue;
+                }
+                left = (std::min)(left, (std::max)(x, 0));
+                right = (std::max)(right, (std::min)(x + width, header->width()));
+            }
+            if (left >= right)
+            {
+                left = 0;
+                right = header->width();
+            }
+            // 往下带前几行数据，不超过表格可视区。
+            const QRect viewportRect = spotlight::WidgetRectInHost(table->viewport(), host); // 数据区。
+            const int rowHeight = table->verticalHeader() != nullptr ? table->verticalHeader()->defaultSectionSize() : 24; // 行高。
+            const int rowsHeight = viewportRect.isEmpty() ? 0 : (std::min)(viewportRect.height(), rowHeight * kFocusRows); // 数据行高度。
+            return QRect(headerRect.left() + left, headerRect.top(), right - left, headerRect.height() + rowsHeight);
+        }
+        // 没有可见表格时退回圈住字母按钮。
+        QRect area; // 按钮范围。
         for (const QPointer<QAbstractButton>& button : *buttonList)
         {
             if (button && button->isVisible())
             {
                 area = area.united(spotlight::WidgetRectInHost(button, host));
-            }
-        }
-        for (const QPointer<QTableView>& table : *tableList)
-        {
-            if (table && table->isVisible() && table->horizontalHeader() != nullptr)
-            {
-                area = area.united(spotlight::WidgetRectInHost(table->horizontalHeader(), host));
             }
         }
         return area;

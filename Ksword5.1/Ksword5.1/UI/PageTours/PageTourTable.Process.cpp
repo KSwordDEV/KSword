@@ -23,7 +23,7 @@ namespace ks::ui::page_tours
             {"process", "list", 2, "", "进程列表", "查看运行中的程序，可结束、挂起或看详情"},
             {"process", "list", 2, "processListDetectionRefresh", "刷新", "刷新进程列表，并运行所选隐藏进程检测方法。"},
             {"process", "list", 2, "ks_process_list_search", "搜索进程", "按 PID、名称、路径、命令行或用户筛选当前列表。"},
-            {"process", "list", 2, "ks_process_list_table", "判定图标", "名字前红色菱形是隐藏，实心点是签名不可信，空心圈是无签名。"},
+            {"process", "list", 2, "ks_process_list_table#marker", "判定图标", "名字前红色菱形是隐藏，实心点是签名不可信，空心圈是无签名。"},
             {"process", "list", 2, "ProcessDockViewModeCombo#monitor", "监视视图", "看 CPU、内存、磁盘、网络的实时占用，找出占资源的进程。"},
             {"process", "list", 2, "ProcessDockViewModeCombo#detail", "详细信息", "看路径、命令行、用户和签名，确认进程是谁、从哪启动。"},
             {"process", "list", 2, "ProcessDockViewModeCombo#memory", "内存视图", "看工作集、提交量和页面错误，排查内存占用。"},

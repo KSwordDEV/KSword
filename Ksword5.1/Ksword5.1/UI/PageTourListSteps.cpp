@@ -245,7 +245,7 @@ namespace ks::ui
             };
             verdictStep.padding = 2;
             verdictStep.titleSource = QStringLiteral("判定列");
-            verdictStep.bodySource = QStringLiteral("判定列用颜色标出结论：红色高危，橙色可疑。");
+            verdictStep.bodySource = QStringLiteral("判定列标出结论：红色高危，橙色可疑；窄列里是图标，悬停看原因。");
             steps.append(verdictStep);
         }
 

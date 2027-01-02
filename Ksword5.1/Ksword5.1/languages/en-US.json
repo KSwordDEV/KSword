@@ -12439,7 +12439,7 @@
     "筛选标签": "Filter tabs",
     "标签带计数，点“需关注”只看值得检查的条目。": "Each tab shows a count. Click Needs attention to see only the items worth checking.",
     "判定列": "Verdict column",
-    "判定列用颜色标出结论：红色高危，橙色可疑。": "The verdict column colours each result: red means high risk, orange means suspicious.",
+    "判定列标出结论：红色高危，橙色可疑；窄列里是图标，悬停看原因。": "The verdict column marks each result: red is high risk, orange is suspicious. Narrow columns show an icon; hover for the reason.",
     "原因与建议": "Reason and advice",
     "选中被标出的行，表格下方会写明原因和处理建议。": "Select a flagged row to see the reason and advice below the table.",
     "重新查看主要入口的简短介绍": "Replay the short tour of the main entry points",
