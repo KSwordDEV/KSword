@@ -205,6 +205,7 @@ int RunNetworkArchiveTests()
             suite.expect(web && web->http.size() == 1 && web->http[0].request.host == "dl.test" && web->http[0].response &&
                 web->http[0].response->bodyMagic == "MZ" && web->http[0].source.segment == 1 && web->http[0].source.sequence != 0, L"HTTP 请求带归档位置");
             suite.expect(web && web->pid == kPid && web->creation == kCreation && web->weakPid, L"创建时间取自采集窗口，归属仍标为推测");
+            suite.expect(summary.images.size() == 1 && summary.images.contains({kPid, kCreation}) && summary.images.at({kPid, kCreation}) == "C:\\u\\a.exe", L"带出采集时保存的映像路径");
             suite.expect(list.size() == 3 && list[2].tls && list[2].tls->ja4 == "t13d1516h2_8daaf6152771_e5627efa2ab1" && !list[2].tls->ja3.empty(),
                 L"汇总时计算 TLS 指纹");
             suite.expect(summary.conversations.dns.size() == 1 && summary.conversations.dns[0].answers.size() == 1, L"域名解析与应答");

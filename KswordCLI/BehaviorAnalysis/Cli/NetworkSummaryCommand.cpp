@@ -101,9 +101,15 @@ V DnsDocument(const net::DnsLookup& item)
         {"responseCode", item.answered ? Number(item.code) : V::makeNull()}, {"answers", V::makeArray(std::move(answers))}});
 }
 
-// RuleHits：用当前规则库对报文事件求值。传出 error：规则文件不可用时的原因。
-V RuleHits(const net::NetworkConversations& network, std::string& error)
+// RuleHits：用当前规则库对报文事件求值。进程映像取自归档，很多规则要先排除已知进程才有结论。
+// 传出 error：规则文件不可用时的原因。
+V RuleHits(const project::NetworkTrafficSummary& summary, std::string& error)
 {
+    const auto imagePath = [&summary](std::uint32_t pid, std::uint64_t creation) // 采集时保存的映像路径。
+    {
+        const auto found = summary.images.find({pid, creation}); // 同一进程实例。
+        return found == summary.images.end() ? std::string() : found->second;
+    };
     Ksword::Evidence::JsonArray hits; // 命中清单。
     const auto database = rules::LoadApiPresetDatabase(); // 与其它离线命令使用同一份规则。
     error = database.error;
@@ -111,7 +117,7 @@ V RuleHits(const net::NetworkConversations& network, std::string& error)
     {
         return V::makeNull();
     }
-    for (const auto& item : rules::DeriveSandboxNetworkEvents(network, {}))
+    for (const auto& item : rules::DeriveSandboxNetworkEvents(summary.conversations, imagePath))
     {
         const auto analysis = rules::AnalyzeSandboxOriginalEvent(database, item.event.View()); // 本条事件的命中。
         for (const auto& behavior : analysis.behaviors)
@@ -182,7 +188,7 @@ Result Summary(const Args& args)
         }
     }
     std::string ruleError; // 规则文件错误。
-    auto hits = RuleHits(network, ruleError);
+    auto hits = RuleHits(summary, ruleError);
     const int code = summary.status ? 0 : summary.segments ? 6 : 3; // 只核验了前面一部分时返回 6。
     return Finish(code, V::makeObject({{"sampleId", V::makeString(sampleId)}, {"projectError", Issue(summary.status)},
         {"segments", Number(summary.segments)}, {"packets", Number(network.packets)}, {"undecodedPackets", Number(network.undecoded)},
