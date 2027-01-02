@@ -1514,29 +1514,40 @@ namespace
         // 返回值：始终继续 Qt 默认事件分发。
         bool eventFilter(QObject* watchedObject, QEvent* eventObject) override
         {
-            updateUserColumnResizeState(watchedObject, eventObject);
+            const QEvent::Type eventType = eventObject->type(); // 先按用途分流，再定位表头或视图。
+            switch (eventType)
+            {
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseMove:
+            case QEvent::MouseButtonRelease:
+                // 手动拖动只需要更新表头状态，不重新查找普通视口。
+                updateUserColumnResizeState(watchedObject, eventObject);
+                return false;
+            case QEvent::Show:
+            case QEvent::Resize:
+            case QEvent::Polish:
+            case QEvent::LayoutRequest:
+            case QEvent::StyleChange:
+            case QEvent::FontChange:
+            case QEvent::LanguageChange:
+            case QEvent::DevicePixelRatioChange:
+                break;
+            default:
+                return false;
+            }
 
-            QAbstractItemView* view = eventObjectToSupportedView(watchedObject);
-            if (view != nullptr && eventObject != nullptr)
+            // 保留惰性页面首显和迟到的布局/样式事件；无关事件不再查找视口和表头。
+            if (QAbstractItemView* view = eventObjectToSupportedView(watchedObject))
             {
                 installHeaderAutoFitHooks(view);
 
-                const QEvent::Type eventType = eventObject->type();
                 if (watchedObject == view && (eventType == QEvent::StyleChange
                     || eventType == QEvent::FontChange || eventType == QEvent::LanguageChange
                     || eventType == QEvent::DevicePixelRatioChange))
                 {
                     widthCacheForView(view)->invalidate();
                 }
-                if (eventType == QEvent::Show ||
-                    eventType == QEvent::Resize ||
-                    eventType == QEvent::Polish ||
-                    eventType == QEvent::LayoutRequest ||
-                    eventType == QEvent::StyleChange || eventType == QEvent::FontChange ||
-                    eventType == QEvent::LanguageChange || eventType == QEvent::DevicePixelRatioChange)
-                {
-                    scheduleColumnFit(view);
-                }
+                scheduleColumnFit(view);
             }
 
             return QObject::eventFilter(watchedObject, eventObject);
@@ -1561,8 +1572,12 @@ namespace ks::ui
 
     void RequestTableColumnAutoFit(QAbstractItemView* view)
     {
-        // Explicit requests may follow business changes that do not emit model signals.
-        if (isAutoFitEnabled(view)) widthCacheForView(view)->invalidate();
+        // 业务显式请求可紧跟模型或表头替换，也可无模型信号；在此接管新表头并标记重测。
+        if (isAutoFitEnabled(view))
+        {
+            installHeaderAutoFitHooks(view);
+            widthCacheForView(view)->invalidate();
+        }
         scheduleColumnFit(view);
     }
 
@@ -1584,6 +1599,7 @@ namespace ks::ui
             return;
         }
 
+        installHeaderAutoFitHooks(view);
         scheduleColumnFit(view);
     }
 }

@@ -510,30 +510,21 @@ namespace ks::ui
         return false;
     }
 
+    // 输入为鼠标事件目标；目标位于本面板已展开的下拉列表内时返回 true。
     bool CommandExecutionPopup::isComboPopupEvent(QObject* watchedObject) const
     {
-        QWidget* watchedWidget = qobject_cast<QWidget*>(watchedObject);
-        if (watchedWidget == nullptr || QApplication::activePopupWidget() == nullptr)
+        QWidget* const watchedWidget = qobject_cast<QWidget*>(watchedObject); // 事件目标控件。
+        QWidget* const popupWindow = QApplication::activePopupWidget(); // 当前真实的弹层窗口。
+        if (watchedWidget == nullptr || popupWindow == nullptr
+            || !widgetBelongsToBranch(watchedWidget, popupWindow))
         {
             return false;
         }
 
-        const QComboBox* comboBoxList[] = {m_userModeCombo, m_privilegeCombo};
-        for (const QComboBox* comboBox : comboBoxList)
+        // Qt 的弹层容器仍由组合框持有；沿对象父链识别默认或自定义列表。
+        for (const QObject* owner = popupWindow->parent(); owner != nullptr; owner = owner->parent())
         {
-            if (comboBox == nullptr || comboBox->view() == nullptr)
-            {
-                continue;
-            }
-
-            // QComboBox 的列表通常位于独立 Qt::Popup 窗口，不能只沿 parentWidget 判断归属。
-            QWidget* comboPopupWindow = comboBox->view()->window();
-            if (comboPopupWindow == nullptr)
-            {
-                continue;
-            }
-            if (watchedWidget == comboPopupWindow
-                || widgetBelongsToBranch(watchedWidget, comboPopupWindow))
+            if (owner == m_userModeCombo || owner == m_privilegeCombo)
             {
                 return true;
             }

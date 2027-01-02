@@ -16,3 +16,6 @@
 - 2026-11-01 表格先全屏再缩小时，快照/比对按钮仍停在初始宽度：全局 Resize/LayoutRequest 队列虽正常触发，但 `ResultTableHost::refresh()` 的 `m_configured` 门禁跳过了操作条定位。`TableInteractionSupport::configureTable()` 在宿主刷新后单独调用已有条的 `updatePosition()`；保留合并队列和 QPointer，不为几何变化重跑主题/模型初始化。覆盖进程列表的 TableActionTableView 和连接等列表的 VisibleTableWidget，Full/Compact 沿用原布局及窄窗“更多”入口，无新用户文本或页面皮肤。
 - 回归入口 `tools/result_table_tests.ps1 -ResizeOnly` 编译实际操作条、宿主与表格几何：宽→窄→宽、RTL、隐藏后改尺寸再显示均通过（168 项）；换回修改前的操作条对象，同一检查报 24 项失败。完整旧夹具还存在 10 项相同基线失败（暂停恢复、搜索换绑/隐藏行、冻结菜单断言和工具行等高），本次不将其算作通过或扩大修复范围。输出/剪贴板与标题栏搜索为未调用的适配口，不据此验收这些能力；主程序 GUI 仍由用户查看。
 - 本轮主程序 HostX64 Release、i18n 和主题门禁通过；额外 `test_table_default_first_frame_ui.py` 夹具虽编译成功，运行以 `0xC0000135`（依赖 DLL 缺失）退出，补 Release 搜索路径后仍相同，不能记为首帧回归通过。此夹具不是前述已通过的实际操作条缩放检查。
+
+- 浮动滚动条可在视口可见且对应轴有实际范围时才创建视觉控件；原生条的折叠样式、信号和替换监听须先绑定，首次创建从当前原生条同步范围、位置、倍率与避让距离。列宽全局过滤可以先按事件类型分流，保留 Show/Polish、Resize/LayoutRequest、字体/样式事件以及显式请求换绑表头。迟到数据用另一列先占据剩余空间的夹具验证，避免把「原本就是唯一扩宽列、宽度无需变化」误判成没有重算。
+- Qt 6.9.3 的 `QComboBox::view()` 会创建默认列表，`setIconSize()` 和 `setEditable()` 也可能间接创建。查找已打开的弹层可以沿 `activePopupWidget()` 的对象父链识别归属；普通弹层的主题、裁切与淡入仍由主窗口共享入口在显示时接管。删掉业务的 `view()` 调用不等于 Qt 不会创建列表，须从未截断的页面对象树核对实际数量。

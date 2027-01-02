@@ -466,43 +466,52 @@ namespace
             : QObject(area), m_area(area)
         {
             setObjectName(QString::fromLatin1(kControllerName));
-            m_overlays[0] = new FloatingScrollbar(Qt::Vertical, area);
-            m_overlays[1] = new FloatingScrollbar(Qt::Horizontal, area);
             area->installEventFilter(this);
-            for (int axis = 0; axis < 2; ++axis)
-            {
-                FloatingScrollbar* overlay = m_overlays[axis].data();
-                connect(overlay, &QScrollBar::sliderPressed, this, [this, axis]()
-                {
-                    if (!m_sources[axis].isNull())
-                    {
-                        m_sources[axis]->setSliderDown(true);
-                    }
-                });
-                connect(overlay, &QScrollBar::sliderReleased, this, [this, axis]()
-                {
-                    if (!m_sources[axis].isNull())
-                    {
-                        m_sources[axis]->setSliderDown(false);
-                    }
-                });
-                connect(overlay, &QScrollBar::sliderMoved, this, [this, axis](int position)
-                {
-                    if (!m_sources[axis].isNull())
-                    {
-                        m_sources[axis]->setSliderPosition(position);
-                    }
-                });
-                connect(overlay, &QScrollBar::valueChanged, this, [this, axis](int value)
-                {
-                    if (!m_sources[axis].isNull())
-                    {
-                        m_sources[axis]->setValue(value);
-                    }
-                });
-            }
         }
 
+    private:
+        // updateGeometry 在可见视口确实溢出时调用；axis 为原生条下标，无返回值。
+        void createOverlay(int axis)
+        {
+            auto* overlay = new FloatingScrollbar(axis == 0 ? Qt::Vertical : Qt::Horizontal, m_area.data()); // 新建的视觉条由滚动区持有。
+            m_overlays[axis] = overlay;
+            overlay->setSource(m_sources[axis].data());
+
+            // 把拖动状态和位置交给同轴原生滚动条，保留原对象的业务信号。
+            connect(overlay, &QScrollBar::sliderPressed, this, [this, axis]()
+            {
+                if (!m_sources[axis].isNull())
+                {
+                    m_sources[axis]->setSliderDown(true);
+                }
+            });
+            connect(overlay, &QScrollBar::sliderReleased, this, [this, axis]()
+            {
+                if (!m_sources[axis].isNull())
+                {
+                    m_sources[axis]->setSliderDown(false);
+                }
+            });
+            // position 是拖动位置，value 是已提交值；原生条仍决定追踪规则。
+            connect(overlay, &QScrollBar::sliderMoved, this, [this, axis](int position)
+            {
+                if (!m_sources[axis].isNull())
+                {
+                    m_sources[axis]->setSliderPosition(position);
+                }
+            });
+            connect(overlay, &QScrollBar::valueChanged, this, [this, axis](int value)
+            {
+                if (!m_sources[axis].isNull())
+                {
+                    m_sources[axis]->setValue(value);
+                }
+            });
+            // 首次定位前带入完整的量程、样式和缩放。
+            mirrorSource(axis);
+        }
+
+    public:
         void setScale(qreal scale)
         {
             m_scale = std::clamp(std::isfinite(scale) ? scale : 1.0, 0.25, 3.0);
@@ -596,7 +605,10 @@ namespace
                 {
                     for (const QPointer<FloatingScrollbar>& overlay : m_overlays)
                     {
-                        overlay->setNearEdge(false);
+                        if (overlay)
+                        {
+                            overlay->setNearEdge(false);
+                        }
                     }
                 }
                 break;
@@ -606,7 +618,10 @@ namespace
                 {
                     for (const QPointer<FloatingScrollbar>& overlay : m_overlays)
                     {
-                        overlay->reveal();
+                        if (overlay)
+                        {
+                            overlay->reveal();
+                        }
                     }
                 }
                 break;
@@ -661,6 +676,10 @@ namespace
             const int margin = std::max(2, qRound(4.0 * m_scale));
             for (const QPointer<FloatingScrollbar>& overlay : m_overlays)
             {
+                if (!overlay)
+                {
+                    continue;
+                }
                 const QRect nearby = overlay->geometry().adjusted(-margin, -margin, margin, margin);
                 overlay->setNearEdge(nearby.contains(point));
             }
@@ -685,7 +704,10 @@ namespace
                 oldSource->setStyleSheet(withoutOwnedStyle(oldSource->styleSheet()));
             }
             m_sources[axis] = source;
-            m_overlays[axis]->setSource(source);
+            if (m_overlays[axis])
+            {
+                m_overlays[axis]->setSource(source);
+            }
             if (source == nullptr)
             {
                 return;
@@ -694,7 +716,10 @@ namespace
             const auto changed = [this]() { scheduleRefresh(); };
             const auto scrolled = [this, axis]()
             {
-                m_overlays[axis]->reveal();
+                if (m_overlays[axis])
+                {
+                    m_overlays[axis]->reveal();
+                }
                 // 横向滚动也会复制纵向条，纵向滚动也会复制横向条；两轴窄带一起失效。
                 for (const QPointer<FloatingScrollbar>& overlay : m_overlays)
                 {
@@ -765,6 +790,14 @@ namespace
             {
                 show[0] = show[1] = false;
             }
+            // 只有符合原可见条件的轴才创建浮条；现有轴仍沿用原显隐和拾取逻辑。
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                if (show[axis] && !m_overlays[axis])
+                {
+                    createOverlay(axis);
+                }
+            }
             const int verticalWidth = show[0] ? std::min(content.width(), m_overlays[0]->hitThickness()) : 0;
             const int horizontalHeight = show[1] ? std::min(content.height(), m_overlays[1]->hitThickness()) : 0;
             const bool rightToLeft = m_area->layoutDirection() == Qt::RightToLeft;
@@ -773,7 +806,10 @@ namespace
                 FloatingScrollbar* overlay = m_overlays[axis].data();
                 if (!show[axis])
                 {
-                    overlay->setAvailable(false);
+                    if (overlay != nullptr)
+                    {
+                        overlay->setAvailable(false);
+                    }
                     continue;
                 }
                 // 两轴相交处留空，不覆盖表头、动作条或冻结区，也不改视口留白。
@@ -814,7 +850,7 @@ namespace
         QPointer<QAbstractScrollArea> m_area;       // 控制器唯一宿主。
         QPointer<QWidget> m_viewport;              // 可被 GPU 回退等业务替换的实际视口。
         QPointer<QScrollBar> m_sources[2];         // 两轴的原生业务条。
-        QPointer<FloatingScrollbar> m_overlays[2]; // 两轴的纯视觉条。
+        QPointer<FloatingScrollbar> m_overlays[2]; // 两轴按需创建的视觉条。
         QVector<QMetaObject::Connection> m_connections[2]; // 原条更换时解除自己的连接。
         QMargins m_insets;                        // 页面右缘动作等显式避让距离。
         qreal m_scale = 1.0;                       // 当前浮窗内容倍率。

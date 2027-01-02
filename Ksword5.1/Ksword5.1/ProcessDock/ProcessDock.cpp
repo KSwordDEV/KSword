@@ -1534,14 +1534,37 @@ namespace
 
         // setHeaderTexts 作用：
         // - 接收 ProcessDock 按当前可见行计算出的动态表头；
-        // - 仅刷新横向表头，避免为“CPU 总和”等文本变化重置整张表；
+        // - 只通知文本发生变化的连续列段，避免每轮使静态列的尺寸缓存失效；
         // - 返回：无返回值。
         void setHeaderTexts(QStringList headerTexts)
         {
-            m_headerTexts = std::move(headerTexts);
-            if (!m_headerTexts.isEmpty())
+            // 首次填入或列定义变化时，通知现有模型的完整列范围。
+            const int columns = columnCount();
+            if (m_headerTexts.size() != headerTexts.size())
             {
-                emit headerDataChanged(Qt::Horizontal, 0, m_headerTexts.size() - 1);
+                m_headerTexts = std::move(headerTexts);
+                if (columns > 0)
+                {
+                    emit headerDataChanged(Qt::Horizontal, 0, columns - 1);
+                }
+                return;
+            }
+            // 上一轮文本用于比较；先发布整份新值，保证信号观察者读到一致的汇总。
+            const QStringList previous = std::exchange(m_headerTexts, std::move(headerTexts));
+            const int end = static_cast<int>(std::min<qsizetype>(columns, m_headerTexts.size()));
+            for (int column = 0; column < end;)
+            {
+                if (previous.at(column) == m_headerTexts.at(column))
+                {
+                    ++column;
+                    continue;
+                }
+                const int first = column++; // 当前连续变化段的首列。
+                while (column < end && previous.at(column) != m_headerTexts.at(column))
+                {
+                    ++column;
+                }
+                emit headerDataChanged(Qt::Horizontal, first, column - 1);
             }
         }
 
@@ -4401,20 +4424,8 @@ namespace
         return false;
     }
 
-    // buildBlueComboBoxPopupViewStyle 作用：
-    // - 给 QComboBox::view() 直接设置弹出列表样式；
-    // - QComboBox 的 popup 是独立 item view，父级选择器在某些 Qt/Windows 主题下压不住白底；
-    // - 返回：仅作用于 popup view 的 QSS，主框样式由共享 StylePrimaryCombo 负责。
-    QString buildBlueComboBoxPopupViewStyle()
-    {
-        return KswordTheme::ThemedComboBoxPopupViewStyle();
-    }
-
-    // applyBlueComboBoxRuntimeStyle 作用：
-    // - 运行时同时设置 stylesheet 与 palette；
-    // - 输入 comboBoxPointer 为进程页顶部的两个下拉框；
-    // - 返回：无，直接修正主框与 popup view 的深色/浅色配色。
-    void applyBlueComboBoxRuntimeStyle(QComboBox* comboBoxPointer)
+    // 设置进程视图模式下拉框本体的样式，无返回值；弹层实际显示时由共享主题接管。
+    void applyProcessViewModeComboStyle(QComboBox* comboBoxPointer)
     {
         if (comboBoxPointer == nullptr)
         {
@@ -4425,8 +4436,6 @@ namespace
         const QColor comboBackgroundColor = KswordTheme::ControlInputSurfaceColor();
         const QColor comboTextColor = KswordTheme::EnsureTextContrast(
             KswordTheme::TextPrimaryColor(), comboBackgroundColor);
-        const QColor popupBackgroundColor = KswordTheme::SurfaceAltColor();
-
         // 主框只由共享组合框样式拥有，避免刷新进程数据时重置圆角或覆盖主题绑定。
         ks::ui::StylePrimaryCombo(comboBoxPointer);
         ks::ui::StyleStandaloneInput(comboBoxPointer);
@@ -4441,31 +4450,9 @@ namespace
         comboPalette.setColor(
             QPalette::HighlightedText,
             KswordTheme::MaximumContrastMonochromeColor(KswordTheme::ControlAccentColor()));
-        comboBoxPointer->setPalette(comboPalette);
-
-        QAbstractItemView* popupView = comboBoxPointer->view();
-        if (popupView == nullptr)
+        if (comboBoxPointer->palette() != comboPalette)
         {
-            return;
-        }
-
-        // 独立 Popup 使用内容表面，避免继承输入框或透明父级的错误背景角色。
-        QPalette popupPalette = comboPalette;
-        popupPalette.setColor(QPalette::Base, popupBackgroundColor);
-        popupPalette.setColor(QPalette::Window, popupBackgroundColor);
-        popupPalette.setColor(QPalette::Text, KswordTheme::EnsureTextContrast(
-            KswordTheme::TextPrimaryColor(), popupBackgroundColor));
-        popupView->setPalette(popupPalette);
-        popupView->setAutoFillBackground(true);
-        popupView->setStyleSheet(buildBlueComboBoxPopupViewStyle());
-        if (popupView->viewport() != nullptr)
-        {
-            popupView->viewport()->setAutoFillBackground(true);
-            popupView->viewport()->setPalette(popupPalette);
-            popupView->viewport()->setStyleSheet(QStringLiteral(
-                "background:%1 !important;"
-                "background-color:%1 !important;")
-                .arg(popupBackgroundColor.name()));
+            comboBoxPointer->setPalette(comboPalette);
         }
     }
 
@@ -5262,7 +5249,7 @@ namespace
 void ProcessDock::refreshThemeVisuals()
 {
     // 主表颜色由 processTableData 实时求值；主题只请求绘制，不重建/排序或清空线程选区。
-    applyBlueComboBoxRuntimeStyle(m_viewModeCombo);
+    applyProcessViewModeComboStyle(m_viewModeCombo);
     updateThreadColumnPresetButtons();
     for (QAbstractItemView* view : {static_cast<QAbstractItemView*>(m_processTable),
         static_cast<QAbstractItemView*>(m_threadTable)})
@@ -5509,7 +5496,7 @@ void ProcessDock::initializeTopControls()
     m_viewModeCombo->setMinimumContentsLength(8);
     m_viewModeCombo->setMaximumWidth(180);
 
-    applyBlueComboBoxRuntimeStyle(m_viewModeCombo);
+    applyProcessViewModeComboStyle(m_viewModeCombo);
 
     // 开始/暂停按钮：按需求仅显示图标。
     m_startButton = new QPushButton(QIcon(IconStart), "", this);
@@ -9599,9 +9586,8 @@ void ProcessDock::rebuildTable()
     // 仅实际提交完成后清 dirty；菜单延迟回调仍保留待展示状态。
     m_processTableProjectionPending = false;
     m_lastProcessTableRebuildTime = std::chrono::steady_clock::now();
-    // 表格重建完成后恢复刷新绘制。
+    // Qt 恢复更新时会安排表格及其视口绘制，无需再请求同一视口全量更新。
     m_processTable->setUpdatesEnabled(true);
-    m_processTable->viewport()->update();
     refreshMetricAreaViews(true);
     const auto tableRebuildElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - tableRebuildStartTime).count();
