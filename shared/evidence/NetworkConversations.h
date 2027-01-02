@@ -89,7 +89,7 @@ namespace Ksword::Evidence::Net
         std::optional<TlsClientHello> tls; // TLS 握手信息。
     };
 
-    // DnsLookup：一个域名的解析过程。
+    // DnsLookup：一个进程向一台服务器解析一个域名的过程。
     struct DnsLookup
     {
         std::string name;                // 域名。
@@ -126,12 +126,26 @@ namespace Ksword::Evidence::Net
         NetworkConversations Finish();
 
     private:
+        // HttpBody：正在经过的 HTTP 正文。知道它在哪里结束，才能读到同一报文里的下一条消息。
+        struct HttpBody
+        {
+            // Kind：没有正文、长度已知、分块传输、长度未知（直到连接关闭或出现新的头部）。
+            enum class Kind { None, Length, Chunked, Open } kind = Kind::None;
+            std::uint64_t left = 0;             // 正文或当前分块还剩的字节数。
+            std::string line;                   // 分块传输里还没收完整的长度行。
+            bool lastChunk = false;             // 已经收到长度为 0 的结尾块。
+            std::optional<std::size_t> exchange; // 属于第几个请求；已经认出文件类型或没有对应请求时为空。
+            bool response = false;              // 正文属于响应。
+            std::vector<std::uint8_t> head;     // 正文开头的几个字节，用来判断文件类型。
+        };
+
         // Stream：会话的一个方向，用来接续跨报文的头部。
         struct Stream
         {
             bool started = false;              // 是否已经知道下一个序号。
             std::uint32_t next = 0;            // 下一个期望的 TCP 序号。
             std::vector<std::uint8_t> partial; // 还没有收完整的 HTTP 头或 ClientHello。
+            HttpBody body;                     // 正在经过的 HTTP 正文。
         };
 
         // Entry：一个会话与它两个方向的接续状态。
@@ -148,12 +162,21 @@ namespace Ksword::Evidence::Net
         // AddPayload：识别一段按顺序到达的正文。
         void AddPayload(Entry& entry, Stream& stream, Bytes payload, const PacketInput& input);
 
+        // AcceptHead：登记一条完整的 HTTP 头部，并按它设置正文。
+        void AcceptHead(Conversation& conversation, Stream& stream, HttpHead head, const PacketInput& input);
+
+        // TakeBody：取走属于正文的字节，返回正文之后剩下的部分。
+        static Bytes TakeBody(Conversation& conversation, HttpBody& body, Bytes data);
+
+        // SkipBytes：有 count 个字节没有抓到；头部无法继续，正文按长度扣除。
+        static void SkipBytes(Stream& stream, std::uint64_t count);
+
         // AddDns：并入一条 DNS 报文。
         void AddDns(const DnsMessage& message, const Conversation& conversation, std::string_view application, const PacketInput& input);
 
         std::map<std::tuple<std::uint8_t, std::string, std::uint16_t, std::string, std::uint16_t>, std::size_t> m_index; // 五元组 → 下标。
         std::vector<Entry> m_entries;                                                     // 会话，按出现顺序。
-        std::map<std::tuple<std::string, std::string, std::string>, std::size_t> m_names; // （协议、域名、类型）→ 下标。
+        std::map<std::tuple<std::string, std::string, std::string, std::string, std::uint32_t>, std::size_t> m_names; // （协议、域名、类型、服务器、进程）→ 下标。
         NetworkConversations m_out;                                                       // 计数与域名清单。
     };
 }

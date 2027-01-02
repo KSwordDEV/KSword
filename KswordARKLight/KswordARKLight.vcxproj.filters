@@ -478,6 +478,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentWriter.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
@@ -1097,6 +1098,7 @@
     <ClInclude Include="Features\BehaviorAnalysis\ModuleExportDialog.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleExpression.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>

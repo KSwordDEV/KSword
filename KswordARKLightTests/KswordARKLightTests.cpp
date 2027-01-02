@@ -595,6 +595,7 @@ int wmain() {
     failures += RunStaticFileFactsTests();
     failures += RunWindowScreenshotsTests();
     failures += RunStixExportTests();
+    failures += RunRuleSelectionTextTests();
     failures += RunMemoryTamperCrossViewTests();
     failures += RunDmaProcessOpPlanTests();
     failures += RunArkRiskScoreTests();

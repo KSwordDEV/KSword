@@ -157,6 +157,8 @@
     <ClCompile Include="WindowScreenshotsTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\WindowScreenshots.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="StixExportTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\RuleSelectionText.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="RuleSelectionTextTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\CrossViewDiff.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\EvidenceEnvelope.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\EvidenceJson.cpp"><Filter>Production\Evidence</Filter></ClCompile>

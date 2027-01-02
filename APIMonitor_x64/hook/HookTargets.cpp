@@ -640,6 +640,60 @@ namespace apimon
             }
         }
 
+        // AppendHttpRequestText 作用：
+        // - 输入：request 为刚发送的请求句柄；winHttp 为 true 时属于 WinHTTP，否则属于 WinINet；
+        //   argumentChars 为后面要追加的入口参数预留的字符数；
+        // - 处理：向所属组件读取请求方法与完整网址，追加“ method=… cut=0|1 url=… end=1”；放不下时网址只写前一部分并标 cut=1；
+        // - 返回：无返回值；读不到时什么都不追加，读侧按没有网址处理。
+        template <std::size_t kCount>
+        void AppendHttpRequestText(wchar_t(&targetBuffer)[kCount], const HINTERNET request, const bool winHttp, const std::size_t argumentChars)
+        {
+            wchar_t url[2084] = {};  // 网址，长度上限与 WinINet 一致。
+            wchar_t method[16] = {}; // 请求方法。
+            DWORD urlBytes = sizeof(url) - sizeof(wchar_t);          // 两套接口都按字节计长度。
+            DWORD methodBytes = sizeof(method) - sizeof(wchar_t);
+            const HMODULE module = ::GetModuleHandleW(winHttp ? L"winhttp.dll" : L"wininet.dll"); // 目标刚用过，一定已经装载。
+            if (module == nullptr) { return; }
+            bool known = false; // 方法与网址是否都读到。
+            if (winHttp)
+            {
+                const auto option = reinterpret_cast<decltype(&::WinHttpQueryOption)>(::GetProcAddress(module, "WinHttpQueryOption"));
+                const auto headers = reinterpret_cast<decltype(&::WinHttpQueryHeaders)>(::GetProcAddress(module, "WinHttpQueryHeaders"));
+                known = option != nullptr && headers != nullptr && option(request, WINHTTP_OPTION_URL, url, &urlBytes) != FALSE &&
+                    headers(request, WINHTTP_QUERY_REQUEST_METHOD | WINHTTP_QUERY_FLAG_REQUEST_HEADERS, nullptr, method, &methodBytes, nullptr) != FALSE;
+            }
+            else
+            {
+                const auto option = reinterpret_cast<decltype(&::InternetQueryOptionW)>(::GetProcAddress(module, "InternetQueryOptionW"));
+                const auto headers = reinterpret_cast<decltype(&::HttpQueryInfoW)>(::GetProcAddress(module, "HttpQueryInfoW"));
+                known = option != nullptr && headers != nullptr && option(request, INTERNET_OPTION_URL, url, &urlBytes) != FALSE &&
+                    headers(request, HTTP_QUERY_REQUEST_METHOD | HTTP_QUERY_FLAG_REQUEST_HEADERS, method, &methodBytes, nullptr) != FALSE;
+            }
+            const std::size_t used = ::wcslen(targetBuffer) + ::wcslen(method) + std::size(L" method= cut=0 url= end=1") + argumentChars; // 网址以外占用的字符数。
+            if (!known || url[0] == L'\0' || used + 16 > kCount) { return; }
+            const bool cut = ::wcslen(url) > kCount - used; // 放不下完整网址。
+            if (cut) { url[kCount - used] = L'\0'; }
+            AppendWideText(targetBuffer, L" method=");
+            AppendWideText(targetBuffer, method);
+            AppendWideText(targetBuffer, cut ? L" cut=1 url=" : L" cut=0 url=");
+            AppendWideText(targetBuffer, url);
+            AppendWideText(targetBuffer, L" end=1");
+        }
+
+        // AppendSocketTypeText 作用：
+        // - 输入：socketValue 为刚执行过 connect 的套接字；
+        // - 处理：追加“ type=”与套接字类型（1 流式，2 数据报）；查询失败写 0；
+        // - 返回：无返回值；套接字错误码由外层包装器恢复。
+        template <std::size_t kCount>
+        void AppendSocketTypeText(wchar_t(&targetBuffer)[kCount], const SOCKET socketValue)
+        {
+            int type = 0;             // 套接字类型。
+            int size = sizeof(type);  // 输出长度。
+            if (::getsockopt(socketValue, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &size) != 0 || type < 0) { type = 0; }
+            AppendWideText(targetBuffer, L" type=");
+            AppendUnsignedText(targetBuffer, static_cast<unsigned long long>(type));
+        }
+
         // AppendRegistryRootText 作用：
         // - 输入：rootKey 为注册表根键或普通 HKEY 句柄；
         // - 处理：常见根键输出 HKxx，普通句柄输出十六进制；
@@ -1418,7 +1472,13 @@ namespace apimon
             void add(const int family, const void* const address)
             {
                 wchar_t one[INET6_ADDRSTRLEN] = {};
-                if (::InetNtopW(family, address, one, std::size(one)) == nullptr || ::wcsstr(text, one) != nullptr) { return; }
+                if (::InetNtopW(family, address, one, std::size(one)) == nullptr) { return; }
+                const std::size_t length = ::wcslen(one); // 地址长度。
+                for (const wchar_t* found = ::wcsstr(text, one); found != nullptr; found = ::wcsstr(found + 1, one))
+                {
+                    // 前后都是分隔处才是同一个地址，11.2.3.4 里包含的 1.2.3.4 不算。
+                    if ((found == text || found[-1] == L',') && (found[length] == L'\0' || found[length] == L',')) { return; }
+                }
                 if (::wcslen(text) + ::wcslen(one) + 2 > std::size(text)) { return; }
                 if (text[0] != L'\0') { AppendWideText(text, L","); }
                 AppendWideText(text, one);
@@ -1509,6 +1569,7 @@ namespace apimon
             {
                 AppendWideText(detailBuffer, L" remote=");
                 AppendSocketAddress(detailBuffer, addressPointer, addressLength);
+                if (verbText != nullptr && ::wcscmp(verbText, L"connect") == 0) { AppendSocketTypeText(detailBuffer, socketValue); } // 数据报套接字的 connect 不联网。
                 AppendWideText(detailBuffer, L" end=1"); // 完整标记：读侧据此确认地址没有被截断。
             }
         }

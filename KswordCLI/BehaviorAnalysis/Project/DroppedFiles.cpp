@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <tuple>
 #include <utility>
 
 namespace Ksword::BehaviorAnalysis {
@@ -20,12 +21,16 @@ std::string PlainPath(const std::string& path)
     return path.starts_with(local) ? path.substr(local.size()) : path;
 }
 
+// FileKey：进程 PID、进程创建时间与小写路径。PID 会被系统重新分配，只比较 PID 会把两个进程写的文件并成一项。
+using FileKey = std::tuple<std::uint32_t, std::uint64_t, std::string>;
+
 // Key：同一进程写的同一路径归为一项；路径未知的记录各自单列。
-std::pair<std::uint32_t, std::string> Key(const FileArtifact& artifact)
+FileKey Key(const FileArtifact& artifact)
 {
     auto path = PlainPath(artifact.observation.path); // 比较用的小写路径。
     std::transform(path.begin(), path.end(), path.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
-    return {artifact.observation.source.pid, path.empty() ? '#' + std::to_string(artifact.ordinal) : path};
+    const auto& source = artifact.observation.source; // 写入文件的进程。
+    return {source.pid, source.processCreation100ns, path.empty() ? '#' + std::to_string(artifact.ordinal) : path};
 }
 
 // TimeOf：写入时间；API 来源是事件时间，其它来源用读取内容的时间。
@@ -70,7 +75,7 @@ DroppedFileList CollectDroppedFiles(const ProjectDocument& project, std::string_
         artifacts = &owned;
     }
     // 1) 合并同一文件的多份内容：优先最后一份完整的，没有完整的就用最后一份。
-    std::map<std::pair<std::uint32_t, std::string>, std::size_t> index; // 归并键 → 下标。
+    std::map<FileKey, std::size_t> index; // 归并键 → 下标。
     for (const auto& artifact : *artifacts)
     {
         if (artifact.observation.selectedReference)

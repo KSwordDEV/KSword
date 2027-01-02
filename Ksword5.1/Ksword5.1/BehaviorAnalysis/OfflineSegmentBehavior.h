@@ -2,6 +2,7 @@
 
 #include "OfflineProjectReader.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresets.h"
+#include <QStringList>
 #include <map>
 
 namespace ks::behavior_analysis
@@ -38,6 +39,9 @@ namespace ks::behavior_analysis
         QString error; // 规则加载或求值失败的原始诊断。
         QString presetSet; // 本次实际加载的规则集标识。
         QString sourceSha256; // 本次规则文件内容身份，不冒充采集时的规则。
+        QStringList disabledRules; // 规则文件里停用的规则 ID（规则选择器）。
+        QStringList disabledSources; // 规则文件里停用的来源 ID。
+        qsizetype disabledRuleCount = 0; // 因停用而不运行的规则条数（含来源规则包）。
         qsizetype analyzedRows = 0; // 当前窗口中实际提交求值的API/ETW/网络观测数。
         QList<SegmentBehaviorMatch> matches; // 只保留 behavior 存在的真实命中。
         QList<SegmentBehaviorDiagnostic> diagnostics; // 与原行坐标绑定的原引擎聚合诊断。

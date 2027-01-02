@@ -19,6 +19,13 @@ std::optional<T> Parameter(const Rules::ApiBehaviorObservation& observation, std
     return std::nullopt;
 }
 
+// IsDeferredMove：改名指定了“重启后执行”，文件还没有变化，新路径上没有可保存的内容。
+bool IsDeferredMove(const Rules::ApiBehaviorObservation& observation)
+{
+    constexpr std::uint64_t delayUntilReboot = 4; // MOVEFILE_DELAY_UNTIL_REBOOT。
+    return (Parameter<std::uint64_t>(observation, "file.moveFlags").value_or(0) & delayUntilReboot) != 0;
+}
+
 // 只把原分类器和返回解释器确认的成功复制/同步完成写入作为落地观察。
 std::optional<FileArtifactObservation> Observe(const Evidence::ArchivedApiMonitorClue& clue,
     const ProjectApiCheckpoint& checkpoint, const A::DecodedRecord& record)
@@ -33,7 +40,7 @@ std::optional<FileArtifactObservation> Observe(const Evidence::ArchivedApiMonito
         // 先写成 .tmp 再改成 .exe 的文件，写入时的内容可能还没写完；扩展名变了就按新名字再保存一份。
         const auto from = Parameter<std::string>(*observation, "file.sourcePath"); // 改名前的路径。
         const auto to = Parameter<std::string>(*observation, "file.path"); // 改名后的路径。
-        if (!from || !to || Evidence::FileExtension(*from) == Evidence::FileExtension(*to)) return std::nullopt;
+        if (!from || !to || IsDeferredMove(*observation) || Evidence::FileExtension(*from) == Evidence::FileExtension(*to)) return std::nullopt;
         result.operation = "rename-file";
         result.path = *to;
     } else if (entry->family == "file-copy") {
@@ -77,7 +84,7 @@ bool NeedsPromptFileCapture(const ks::winapi_monitor::ApiMonitorEventPacket& pac
         return false;
     }
     const auto observation = Rules::ReadApiBehaviorObservation(packet); // 严格解码的参数与返回值。
-    const auto path = observation && observation->succeeded ? Parameter<std::string>(*observation, "file.path") : std::nullopt; // 新文件路径。
+    const auto path = observation && observation->succeeded && !IsDeferredMove(*observation) ? Parameter<std::string>(*observation, "file.path") : std::nullopt; // 新文件路径。
     return path && Evidence::IsExecutableExtension(Evidence::FileExtension(*path));
 }
 

@@ -322,6 +322,18 @@ ol.story::before{background:#999}
         // 3) 规则身份：回放用当前规则，采集时的规则单列。
         writer.row(writer.label(QStringLiteral("回放规则集")), writer.value(coverage.replayPresetSet), true);
         writer.row(writer.label(QStringLiteral("回放规则摘要")), writer.value(coverage.replaySourceSha256), true);
+        if (coverage.replayDisabledRuleCount > 0)
+        {
+            // 规则选择器：停用的规则 ID 与来源逐项列出，条数包含来源规则包里被停用的规则。
+            QStringList parts = coverage.replayDisabledRules; // 停用项原文。
+            for (const auto& source : coverage.replayDisabledSources)
+            {
+                parts << writer.tr(QStringLiteral("来源 %1")).arg(source);
+            }
+            writer.row(writer.label(QStringLiteral("停用的规则")),
+                writer.text(writer.tr(QStringLiteral("%1 条没有运行")).arg(coverage.replayDisabledRuleCount)) + QStringLiteral("<br>")
+                    + writer.value(parts.join(QStringLiteral(", "))), true);
+        }
         writer.row(writer.label(QStringLiteral("采集时规则集")), writer.value(coverage.recordedPresetSet), true);
         writer.row(writer.label(QStringLiteral("采集时规则摘要")), writer.value(coverage.recordedSourceSha256), true);
         if (!coverage.behaviorError.isEmpty())

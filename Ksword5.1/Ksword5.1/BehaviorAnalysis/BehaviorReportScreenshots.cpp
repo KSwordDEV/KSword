@@ -78,7 +78,7 @@ bool CollectReportScreenshots(const ReportRequest& request, const CancelCheck& i
             return value.pid == shot.pid && (shot.creation == 0 || value.creation == shot.creation);
         }); // 窗口所属进程。
         shot.processName = node == data.processes.cend() ? QString() : node->name;
-        // 前面的截图优先内嵌；超出张数或总大小后只列说明。
+        // 前面的截图优先内嵌；超出张数，或者这一张放不进剩余的大小时，只列说明。
         if (embedded < kEmbeddedLimit && bytes < kEmbeddedBytes)
         {
             project::Screenshot checked; // 读取时重新核对的说明。
@@ -88,6 +88,10 @@ bool CollectReportScreenshots(const ReportRequest& request, const CancelCheck& i
                 shot.png = FitToReport(png);
             }
             data.screenshotsDamaged = data.screenshotsDamaged || shot.png.isEmpty();
+            if (shot.png.size() > kEmbeddedBytes - bytes)
+            {
+                shot.png.clear();
+            }
             embedded += shot.png.isEmpty() ? 0 : 1;
             bytes += shot.png.size();
         }
