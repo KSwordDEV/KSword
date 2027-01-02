@@ -168,7 +168,7 @@ void TestRegistryKeys(KswordTests::Suite& suite)
 // TestConnections：套接字连接与按网址下载。
 void TestConnections(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRulePtr>& rules)
 {
-    Call connect{{{"api.family", "network-connect"}, {"api.name", "connect"}, {"network.remoteAddress", "203.0.113.5"}}, {{"network.remotePort", 9050}, {"result.status", 10035}}}; // 非阻塞连接。
+    Call connect{{{"api.family", "network-connect"}, {"api.name", "connect"}, {"network.remoteAddress", "203.0.113.5"}}, {{"network.remotePort", 9050}, {"network.socketType", 1}, {"result.status", 10035}}}; // 非阻塞连接。
     connect.succeeded = false;
     suite.expect(TypeOf(connect) == "network.tcp", L"非阻塞连接也表示已经发起");
     suite.expect(Match(rules, connect).contains("tor-or-proxy-port-observed"), L"Tor 端口要命中");
@@ -176,8 +176,14 @@ void TestConnections(KswordTests::Suite& suite, const std::vector<SandboxBehavio
     suite.expect(TypeOf(connect) == "network.tcp", L"被对端拒绝的连接已经发了出去");
     connect.number.back().second = 10022; // 参数错误，系统没有发出任何数据。
     suite.expect(TypeOf(connect).empty(), L"本机直接拒绝的连接不换算");
+    const Call datagram{{{"api.family", "network-connect"}, {"api.name", "connect"}, {"network.remoteAddress", "203.0.113.5"}}, {{"network.remotePort", 9050}, {"network.socketType", 2}}}; // 数据报套接字。
+    suite.expect(TypeOf(datagram).empty(), L"数据报套接字的 connect 不联网");
     const Call download{{{"api.family", "network-download"}, {"api.name", "URLDownloadToFileW"}, {"network.url", "http://a.test/gate"}, {"file.path", "C:\\t\\a.exe"}}, {}}; // 按网址下载。
-    suite.expect(Match(rules, download).contains("http-post-or-checkin-beacon"), L"下载地址参与网址规则");
+    const auto downloadHits = Match(rules, download); // 命中的规则。
+    suite.expect(downloadHits.contains("http-post-or-checkin-beacon"), L"下载地址参与网址规则");
+    suite.expect(!downloadHits.contains("http-direct-ip-or-nonstandard-port"), L"普通域名不算直接访问 IP");
+    const Call local{{{"api.family", "network-download"}, {"api.name", "URLDownloadToFileW"}, {"network.url", "file:///C:/a.exe"}, {"file.path", "C:\\t\\a.exe"}}, {}}; // 复制本地文件。
+    suite.expect(TypeOf(local).empty(), L"file:// 地址不是 HTTP 请求");
 }
 
 // TestFiles：落地文件类规则。
@@ -193,12 +199,16 @@ void TestFiles(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRuleP
     {
         return Call{{{"api.family", "file-rename"}, {"api.name", "MoveFileExW"}, {"file.sourcePath", from}, {"file.path", to}}, {{"actor.pid", 100}}};
     };
+    auto deferred = renameCall("C:\\Temp\\p.tmp", "C:\\Temp\\p.exe"); // 重启后才执行。
+    deferred.number.push_back({"file.moveFlags", 4});
+    suite.expect(TypeOf(deferred).empty(), L"重启后才执行的改名还没有发生");
     const auto armed = renameCall("C:\\Users\\u\\AppData\\Local\\Temp\\p.tmp", "C:\\Users\\u\\AppData\\Local\\Temp\\p.EXE"); // 先写 .tmp 再改成 .exe。
     suite.expect(TypeOf(armed) == "file.renamed", L"改名换算成 file.renamed");
     suite.expect(Match(rules, armed).contains("executable-file-write"), L"改名成 EXE 等同落地 EXE");
     suite.expect(!Match(rules, renameCall("C:\\old\\a.exe", "C:\\new\\a.exe")).contains("executable-file-write"), L"扩展名没变的改名不算新落地文件");
     suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericWrite, 3)).empty(), L"只以写权限打开已有文件，不算已经改动");
     suite.expect(TypeOf(FileCall("C:\\a.txt", kGenericWrite, 5)) == "file.modified", L"截断已有文件是改动");
+    suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericWrite, 4)).empty(), L"按需新建的打开方式分不出有没有改动，等写入记录");
     suite.expect(TypeOf(FileCall("\\\\.\\PhysicalDrive0", kGenericWrite, 2)).empty(), L"设备路径不是落地文件");
     suite.expect(TypeOf(FileCall("C:\\t\\KswordApiMon\\config_1.ini", kGenericWrite, 2)).empty(), L"监控自身的文件不换算");
 
@@ -211,12 +221,23 @@ void TestFiles(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRuleP
 // TestNetwork：域名解析与 HTTP 请求。
 void TestNetwork(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRulePtr>& rules)
 {
-    const Call request{{{"api.family", "network-request"}, {"api.name", "WinHttpOpenRequest"}, {"actor.imagePath", "C:\\x\\a.exe"},
-        {"network.method", "POST"}, {"network.object", "/gate.php?id=1"}}, {}}; // 典型回连路径。
-    suite.expect(TypeOf(request) == "http.request", L"打开请求换算成 http.request");
-    suite.expect(Match(rules, request).contains("http-post-or-checkin-beacon"), L"回连路径要命中");
-    const Call send{{{"api.family", "network-request"}, {"api.name", "WinHttpSendRequest"}}, {}}; // 发送调用没有路径。
-    suite.expect(TypeOf(send).empty(), L"发送调用不重复计数");
+    const Call open{{{"api.family", "network-request"}, {"api.name", "WinHttpOpenRequest"}, {"actor.imagePath", "C:\\x\\a.exe"},
+        {"network.method", "POST"}, {"network.object", "/gate.php?id=1"}}, {}}; // 只打开了请求句柄。
+    suite.expect(TypeOf(open).empty(), L"打开请求句柄还没有联网");
+    Call send{{{"api.family", "network-request"}, {"api.name", "WinHttpSendRequest"}, {"actor.imagePath", "C:\\x\\a.exe"},
+        {"network.method", "POST"}, {"network.url", "https://a.test:8443/gate.php?id=1"}}, {}}; // 典型回连路径。
+    suite.expect(TypeOf(send) == "http.request", L"发送请求换算成 http.request");
+    const auto hits = Match(rules, send); // 命中的规则。
+    suite.expect(hits.contains("http-post-or-checkin-beacon") && hits.contains("http-direct-ip-or-nonstandard-port"), L"回连路径与非常用端口要命中");
+    const auto sent = send.event(); // 事件字段。
+    const auto request = DeriveSandboxSemanticEvents(sent.View()).front();
+    suite.expect(request.data.at("host").value == "a.test" && request.data.at("uri").value == "/gate.php?id=1" && request.data.at("url").value == "a.test:8443/gate.php?id=1",
+        L"主机、路径与不带协议的网址");
+    send.succeeded = false;
+    send.number = {{"result.status", 997}}; // 异步发送。
+    suite.expect(TypeOf(send) == "http.request", L"异步发送也算已发出");
+    send.number = {{"result.status", 12029}}; // 连不上服务器。
+    suite.expect(TypeOf(send).empty(), L"没有发出去的请求不换算");
 
     Call query{{{"api.family", "network-name-query"}, {"api.name", "GetAddrInfoW"}, {"network.domainLower", "abcdef.example.com"}}, {}}; // 域名解析。
     query.succeeded = false;

@@ -163,7 +163,7 @@ void CaptureOpenThreadToken(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDeta
 { AppendWideText(detailBuffer, L"thread="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle)); AppendWideText(detailBuffer, L" access="); AppendHexText(detailBuffer, desiredAccess); AppendWideText(detailBuffer, L" openAsSelf="); AppendUnsignedText(detailBuffer, openAsSelf != FALSE ? 1ULL : 0ULL); AppendWideText(detailBuffer, L" token="); AppendWideText(detailBuffer, L"<see-out_after>"); }
 
 void CaptureAdjustTokenPrivileges(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HANDLE tokenHandle, BOOL disableAllPrivileges, PTOKEN_PRIVILEGES newStatePointer, DWORD bufferLength, PTOKEN_PRIVILEGES previousStatePointer, PDWORD returnLengthPointer, BOOL resultValue)
-{ AppendWideText(detailBuffer, L"token="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(tokenHandle)); AppendWideText(detailBuffer, L" disableAll="); AppendUnsignedText(detailBuffer, disableAllPrivileges != FALSE ? 1ULL : 0ULL); AppendWideText(detailBuffer, L" privilegeCount="); AppendUnsignedText(detailBuffer, newStatePointer != nullptr ? newStatePointer->PrivilegeCount : 0); AppendWideText(detailBuffer, L" returnLen="); AppendUnsignedText(detailBuffer, returnLengthPointer != nullptr ? *returnLengthPointer : 0); AppendWideText(detailBuffer, L" enable="); AppendPrivilegeText(detailBuffer, newStatePointer); AppendWideText(detailBuffer, L" end=1"); }
+{ const DWORD outcome = ReadHookLastError(); /* 返回 TRUE 时错误码仍可能是 ERROR_NOT_ALL_ASSIGNED：令牌里没有所请求的特权。 */ AppendWideText(detailBuffer, L"token="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(tokenHandle)); AppendWideText(detailBuffer, L" disableAll="); AppendUnsignedText(detailBuffer, disableAllPrivileges != FALSE ? 1ULL : 0ULL); AppendWideText(detailBuffer, L" privilegeCount="); AppendUnsignedText(detailBuffer, newStatePointer != nullptr ? newStatePointer->PrivilegeCount : 0); AppendWideText(detailBuffer, L" returnLen="); AppendUnsignedText(detailBuffer, returnLengthPointer != nullptr ? *returnLengthPointer : 0); AppendWideText(detailBuffer, L" enable="); AppendPrivilegeText(detailBuffer, newStatePointer); AppendWideText(detailBuffer, L" assigned="); AppendUnsignedText(detailBuffer, resultValue != FALSE && outcome == ERROR_SUCCESS ? 1ULL : 0ULL); AppendWideText(detailBuffer, L" end=1"); }
 
 void CaptureDuplicateToken(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HANDLE existingTokenHandle, SECURITY_IMPERSONATION_LEVEL impersonationLevel, PHANDLE newTokenHandlePointer, BOOL resultValue)
 { AppendWideText(detailBuffer, L"token="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(existingTokenHandle)); AppendWideText(detailBuffer, L" level="); AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(impersonationLevel)); AppendWideText(detailBuffer, L" newToken="); AppendWideText(detailBuffer, L"<see-out_after>"); }
@@ -424,7 +424,14 @@ void CaptureWinHttpOpenRequest(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxD
 { AppendWideText(detailBuffer, L"connect="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(connectHandle)); AppendWideText(detailBuffer, L" verb="); AppendWideText(detailBuffer, verbPointer); AppendWideText(detailBuffer, L" object="); AppendWideText(detailBuffer, objectNamePointer); AppendWideText(detailBuffer, L" flags="); AppendHexText(detailBuffer, flagsValue); AppendWideText(detailBuffer, L" handle="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultHandle)); }
 
 void CaptureWinHttpSendRequest(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HINTERNET requestHandle, LPCWSTR headersPointer, DWORD headersLength, LPVOID optionalPointer, DWORD optionalLength, DWORD totalLength, DWORD_PTR contextValue, BOOL resultValue)
-{ AppendWideText(detailBuffer, L"request="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(requestHandle)); AppendWideText(detailBuffer, L" headersLen="); AppendUnsignedText(detailBuffer, headersLength); AppendWideText(detailBuffer, L" optionalLen="); AppendUnsignedText(detailBuffer, optionalLength); AppendWideText(detailBuffer, L" total="); AppendUnsignedText(detailBuffer, totalLength); }
+{
+    // 头部长度与总长度在入口参数里，这里省下空间写网址。
+    AppendWideText(detailBuffer, L"request=");
+    AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(requestHandle));
+    AppendWideText(detailBuffer, L" optionalLen=");
+    AppendUnsignedText(detailBuffer, optionalLength);
+    AppendHttpRequestText(detailBuffer, requestHandle, true, 150);
+}
 
 void CaptureWinHttpReceiveResponse(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HINTERNET requestHandle, LPVOID reservedPointer, BOOL resultValue)
 { BuildSimpleHandleDetail(detailBuffer, L"request", requestHandle); }
@@ -466,10 +473,24 @@ void CaptureHttpOpenRequestA(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDet
 { AppendWideText(detailBuffer, L"connect="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(connectHandle)); AppendWideText(detailBuffer, L" verb="); AppendAnsiText(detailBuffer, verbPointer); AppendWideText(detailBuffer, L" object="); AppendAnsiText(detailBuffer, objectNamePointer); AppendWideText(detailBuffer, L" flags="); AppendHexText(detailBuffer, flagsValue); AppendWideText(detailBuffer, L" handle="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultHandle)); }
 
 void CaptureHttpSendRequestW(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HINTERNET requestHandle, LPCWSTR headersPointer, DWORD headersLength, LPVOID optionalPointer, DWORD optionalLength, BOOL resultValue)
-{ AppendWideText(detailBuffer, L"request="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(requestHandle)); AppendWideText(detailBuffer, L" headersLen="); AppendUnsignedText(detailBuffer, headersLength); AppendWideText(detailBuffer, L" optionalLen="); AppendUnsignedText(detailBuffer, optionalLength); }
+{
+    // 头部长度与总长度在入口参数里，这里省下空间写网址。
+    AppendWideText(detailBuffer, L"request=");
+    AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(requestHandle));
+    AppendWideText(detailBuffer, L" optionalLen=");
+    AppendUnsignedText(detailBuffer, optionalLength);
+    AppendHttpRequestText(detailBuffer, requestHandle, false, 110);
+}
 
 void CaptureHttpSendRequestA(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HINTERNET requestHandle, LPCSTR headersPointer, DWORD headersLength, LPVOID optionalPointer, DWORD optionalLength, BOOL resultValue)
-{ AppendWideText(detailBuffer, L"request="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(requestHandle)); AppendWideText(detailBuffer, L" headersLen="); AppendUnsignedText(detailBuffer, headersLength); AppendWideText(detailBuffer, L" optionalLen="); AppendUnsignedText(detailBuffer, optionalLength); }
+{
+    // 头部长度与总长度在入口参数里，这里省下空间写网址。
+    AppendWideText(detailBuffer, L"request=");
+    AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(requestHandle));
+    AppendWideText(detailBuffer, L" optionalLen=");
+    AppendUnsignedText(detailBuffer, optionalLength);
+    AppendHttpRequestText(detailBuffer, requestHandle, false, 110);
+}
 
 void CaptureInternetReadFile(wchar_t (&detailBuffer)[ks::winapi_monitor::kMaxDetailChars], HINTERNET fileHandle, LPVOID bufferPointer, DWORD bytesToRead, LPDWORD bytesReadPointer, BOOL resultValue)
 { AppendWideText(detailBuffer, L"handle="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(fileHandle)); AppendWideText(detailBuffer, L" requestBytes="); AppendUnsignedText(detailBuffer, bytesToRead); AppendWideText(detailBuffer, L" read="); AppendUnsignedText(detailBuffer, bytesReadPointer != nullptr ? *bytesReadPointer : 0); }

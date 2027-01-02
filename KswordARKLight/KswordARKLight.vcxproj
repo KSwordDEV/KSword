@@ -369,6 +369,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Archive\SegmentWriter.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.cpp" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h" />
@@ -814,6 +815,7 @@
     <ClInclude Include="Features\BehaviorAnalysis\NativeLiveSession.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleExpression.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\ExpressionVariables.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Rules\RuleVariableCatalog.h" />

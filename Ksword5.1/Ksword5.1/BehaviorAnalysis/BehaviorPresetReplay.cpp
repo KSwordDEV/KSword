@@ -220,6 +220,16 @@ PresetReplayResult ReadBehaviorPresets(const PresetReplayRequest& request, const
     }
     result.presetSet = DisplayUtf8(database.presetSet);
     result.ruleSourceSha256 = DisplayUtf8(database.sourceSha256); // 与本轮已准备的谓词来自同一份文件。
+    // 规则选择器：停用列表随结果一起交给命中页说明。
+    for (const auto& id : database.disabledRules)
+    {
+        result.disabledRules << DisplayUtf8(id);
+    }
+    for (const auto& id : database.disabledSources)
+    {
+        result.disabledSources << DisplayUtf8(id);
+    }
+    result.disabledRuleCount = static_cast<qsizetype>(database.disabledRuleCount);
     result.groupedCounts = CountPresetMatches(database, rule::ApiPresetProfile::Grouped, grouped);
     result.categoryCounts = CountPresetMatches(database, rule::ApiPresetProfile::ByCategory, result.report);
     return result;

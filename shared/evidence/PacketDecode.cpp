@@ -576,6 +576,30 @@ std::optional<DnsMessage> ReadDnsMessage(Bytes payload)
     return out;
 }
 
+// kHttpMethods：认识的请求方法。
+constexpr std::array<std::string_view, 9> kHttpMethods{"GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH", "CONNECT", "PROPFIND"};
+
+bool MayStartMessage(Bytes stream)
+{
+    // 1) TLS：记录类型、主版本与握手类型分别在第 1、2、6 字节。
+    if (!stream.empty() && stream.size() < 6 && stream[0] == 0x16 && (stream.size() < 2 || stream[1] == 3))
+    {
+        return true;
+    }
+    // 2) HTTP 状态行至少要有 12 个字符，请求行至少要有方法和后面的空格。
+    const std::string_view text(reinterpret_cast<const char*>(stream.data()), stream.size()); // 按字符查看。
+    constexpr std::string_view version = "HTTP/1."; // 状态行开头。
+    if (text.empty())
+    {
+        return false;
+    }
+    if (text.size() < 12 && (text.starts_with(version) || version.starts_with(text)))
+    {
+        return true;
+    }
+    return std::any_of(kHttpMethods.begin(), kHttpMethods.end(), [text](std::string_view method) { return method.starts_with(text); });
+}
+
 std::optional<HttpHead> ReadHttpHead(Bytes payload)
 {
     const std::string_view text(reinterpret_cast<const char*>(payload.data()), payload.size()); // 按字符查看正文。
@@ -594,11 +618,9 @@ std::optional<HttpHead> ReadHttpHead(Bytes payload)
     }
     else
     {
-        constexpr std::array<std::string_view, 9> methods{"GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH",
-            "CONNECT", "PROPFIND"}; // 请求方法。
         const auto space = line.find(' '); // 方法结尾。
         const auto method = line.substr(0, space);
-        if (space == line.npos || std::find(methods.begin(), methods.end(), method) == methods.end())
+        if (space == line.npos || std::find(kHttpMethods.begin(), kHttpMethods.end(), method) == kHttpMethods.end())
         {
             return std::nullopt;
         }
@@ -632,6 +654,7 @@ std::optional<HttpHead> ReadHttpHead(Bytes payload)
             else if (SameName(name, "content-type")) out.contentType = Printable(value);
             else if (SameName(name, "location")) out.location = Printable(value);
             else if (SameName(name, "server")) out.server = Printable(value);
+            else if (SameName(name, "transfer-encoding")) out.chunked = value.size() >= 7 && SameName(value.substr(value.size() - 7), "chunked"); // 分块总是最后一种编码。
             else if (SameName(name, "content-length"))
             {
                 std::uint64_t length = 0; // 正文长度。

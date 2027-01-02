@@ -6,7 +6,7 @@
 #include <QUuid>
 
 #include <algorithm>
-#include <set>
+#include <map>
 #include <utility>
 
 // ============================================================
@@ -119,14 +119,17 @@ bool CollectReportFiles(const ReportRequest& request, const SegmentSnapshot& sna
 
 void MarkExecutedFiles(ReportData& data)
 {
-    std::set<QString> images; // 进程树里出现过的映像路径，小写盘符写法。
+    std::map<QString, quint64> launches; // 小写盘符写法的映像路径 → 最后一次启动的时间。
     for (const auto& node : data.processes)
     {
-        images.insert(ReportDisplayPath(data, node.imagePath).toLower());
+        auto& last = launches[ReportDisplayPath(data, node.imagePath).toLower()]; // 这个映像最后一次启动。
+        last = (std::max)(last, node.creation);
     }
     for (auto& file : data.droppedFiles)
     {
-        file.executed = !file.path.isEmpty() && images.contains(ReportDisplayPath(data, file.path).toLower());
+        // 写入之后又启动过才算运行了写出的内容；写入之前就在运行的进程用的是旧内容。
+        const auto launch = file.path.isEmpty() ? launches.end() : launches.find(ReportDisplayPath(data, file.path).toLower());
+        file.executed = launch != launches.end() && file.firstUtc != 0 && launch->second >= file.firstUtc;
     }
 }
 

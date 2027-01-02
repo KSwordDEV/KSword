@@ -872,6 +872,10 @@ namespace
         {
             lines << sourceText(QStringLiteral("当前规则和采集时不同，结果可能和监控时看到的不一样。"));
         }
+        if (result.disabledRuleCount > 0)
+        {
+            lines << sourceText(QStringLiteral("当前规则停用了 %1 条，停用的规则不会命中。")).arg(result.disabledRuleCount);
+        }
         return lines.join(QLatin1Char('\n'));
     }
 
@@ -893,7 +897,23 @@ namespace
         const auto consistency = result.recordedRuleSourceSha256.isEmpty() ? sourceText(QStringLiteral("采集时没有记录"))
             : result.recordedRuleSourceSha256 == result.ruleSourceSha256 ? sourceText(QStringLiteral("与采集时相同"))
             : sourceText(QStringLiteral("与采集时不同")); // 规则是否变化。
-        document.field(QStringLiteral("当前规则"), consistency)
+        document.field(QStringLiteral("当前规则"), consistency);
+        if (result.disabledRuleCount > 0)
+        {
+            // 停用项原文：规则 ID 与“来源 X”逐项列出，条数包含来源规则包。
+            QStringList parts = result.disabledRules; // 停用项。
+            for (const auto& source : result.disabledSources)
+            {
+                parts << sourceText(QStringLiteral("来源 %1")).arg(source);
+            }
+            constexpr qsizetype kShownItems = 30; // 详情里最多逐项列出的停用项，其余只给总数。
+            const auto listed = parts.size() > kShownItems
+                ? parts.mid(0, kShownItems).join(QStringLiteral(", ")) + sourceText(QStringLiteral("……（共 %1 项）")).arg(parts.size())
+                : parts.join(QStringLiteral(", ")); // 停用项文字。
+            document.field(QStringLiteral("停用的规则"), sourceText(QStringLiteral("%1 条没有运行：%2"))
+                .arg(result.disabledRuleCount).arg(listed));
+        }
+        document
             .field(QStringLiteral("判断范围"), sourceText(QStringLiteral("只根据记录到的 API 调用和返回值判断；目标身份、调用效果和采集是否完整需结合其它证据确认。")));
         document.section(QStringLiteral("技术信息"))
             .field(QStringLiteral("项目 ID"), result.projectId)

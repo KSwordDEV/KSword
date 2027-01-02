@@ -168,6 +168,9 @@ namespace
         coverage.historyError = snapshot.behaviorHistory.error;
         coverage.replayPresetSet = snapshot.behavior.presetSet;
         coverage.replaySourceSha256 = snapshot.behavior.sourceSha256;
+        coverage.replayDisabledRules = snapshot.behavior.disabledRules;
+        coverage.replayDisabledSources = snapshot.behavior.disabledSources;
+        coverage.replayDisabledRuleCount = snapshot.behavior.disabledRuleCount;
         coverage.recordedPresetSet = snapshot.recordedRulePresetSet;
         coverage.recordedSourceSha256 = snapshot.recordedRuleSourceSha256;
         coverage.eligibleRows = snapshot.behaviorHistory.eligibleRows;

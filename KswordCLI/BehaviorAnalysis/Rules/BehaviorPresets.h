@@ -65,6 +65,7 @@ struct ApiPresetDefinition {
     ApiPresetBehavior description; // 目录和命中共用的规则说明。
     std::string predicate; // 规则文件中的 UTF-8 谓词。
     PreparedPredicate prepared; // 装载时校验，分段时复用。
+    bool enabled = true; // 规则选择器：false 表示被 disabledRules/disabledSources 停用，留在目录里但不求值。
 };
 
 struct SandboxRuleDisplayText {
@@ -76,6 +77,9 @@ struct ApiPresetDatabase {
     std::string presetSet; // 本次加载的规则版本。
     std::string sourceSha256; // 实际解析文件字节的 SHA-256（小写十六进制）；加载失败为空，本轮冻结。
     std::string error; // 加载失败的诊断；成功时为空。
+    // warnings：加载通过但需要提醒的诊断码，例如 rules-profile-ambiguous-family/<分组>/<分类>
+    //（同一分类被多条分类规则同时匹配，求值时按文件里先出现的一条处理）。不影响规则运行。
+    std::vector<std::string> warnings;
     std::array<std::vector<ApiPresetDefinition>, 2> profiles; // 汇总、细分两个回放配置。
     std::vector<ApiPresetDefinition> behaviorRules; // 同一观测按文件顺序保留全部命中，首条另供兼容摘要。
     std::string expressionProfile = "predicate-expr-v2"; // 旧规则文件未声明时保持原准入。
@@ -88,6 +92,13 @@ struct ApiPresetDatabase {
     // 以原ID索引的产品级别：来源规则为专用沙箱编写，把普通联网、查询系统信息也标成中高级别；
     // 桌面机器上这些只是观察，由规则文件下调，条件与来源身份不变。
     std::map<std::string, std::string, std::less<>> sandboxSeverity;
+    // 规则选择器（RuleSelection.h）：规则文件根对象上的 disabledRules / disabledSources。
+    // sandboxOriginalRules 与 sourceRules 只含启用的规则（求值用）；完整列表另存，供目录显示与缓存比对。
+    std::shared_ptr<const std::vector<SandboxBehaviorRulePtr>> sandboxOriginalCatalog; // 全部原规则（含停用）。
+    std::shared_ptr<const SourceRuleDatabase> sourceRulesLoaded; // 实际读到的完整来源包（含停用）。
+    std::vector<std::string> disabledRules; // 文件里写的停用规则 ID（去重、保持文件顺序、已去掉分类规则）。
+    std::vector<std::string> disabledSources; // 文件里写的停用来源 ID（去重、保持文件顺序）。
+    std::size_t disabledRuleCount = 0; // 因停用而不运行的规则条数（含来源规则包）。
 };
 
 // 输入冻结数据库及原身份，返回产品显示文本；未配置覆盖时逐字段沿用来源原文，不改身份或条件。

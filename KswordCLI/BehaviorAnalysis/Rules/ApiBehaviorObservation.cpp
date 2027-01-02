@@ -248,6 +248,18 @@ bool SplitEndpoint(ApiBehaviorObservation& result)
     return false;
 }
 
+// ConfirmPrivileges：请求的特权没有全部启用时去掉特权清单，规则只对确实启用的特权下结论。
+// AdjustTokenPrivileges 在令牌缺少某个特权时仍返回 TRUE，无法得知启用了哪几个。
+void ConfirmPrivileges(ApiBehaviorObservation& result)
+{
+    const auto assigned = std::find_if(result.parameters.begin(), result.parameters.end(),
+        [](const ApiBehaviorParameter& field) { return field.id == "token.privilegesAssigned"; }); // 采集端核对的结果。
+    if (assigned != result.parameters.end() && std::get<std::uint64_t>(assigned->value) == 1) {
+        return;
+    }
+    std::erase_if(result.parameters, [](const ApiBehaviorParameter& field) { return field.id == "token.enabledPrivileges"; });
+}
+
 // 文本投影额外发布有明确定义的比较字段，规则作者无需使用正则。
 void ComparisonFields(ApiBehaviorObservation& result)
 {
@@ -570,18 +582,19 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
     } else if (family == "file-delete") {
         decoded = Layout(result, detail, ansi, {{L"path=", E::Text, "file.path"}, {L" flags=", E::Hex}});
     } else if (family == "file-rename") {
-        decoded = Layout(result, detail, ansi, {{L"src=", E::Text, "file.sourcePath"}, {L" dst=", E::Text, "file.path"}, {L" flags=", E::Hex}});
+        decoded = Layout(result, detail, ansi, {{L"src=", E::Text, "file.sourcePath"}, {L" dst=", E::Text, "file.path"}, {L" flags=", E::Hex, "file.moveFlags"}});
     } else if (family == "mutex-create") {
         decoded = Layout(result, detail, ansi, {{L"name=", E::Text, "mutex.name"}, {L" initialOwner=", E::Decimal}, {L" handle=", E::Hex}});
     } else if (family == "token-privilege") {
         decoded = Layout(result, detail, ansi, {{L"token=", E::Hex}, {L" disableAll=", E::Decimal}, {L" privilegeCount=", E::Decimal},
-            {L" returnLen=", E::Decimal}, {L" enable=", E::Text, "token.enabledPrivileges"}, {L" end=", E::Decimal}});
+            {L" returnLen=", E::Decimal}, {L" enable=", E::Text, "token.enabledPrivileges"}, {L" assigned=", E::Decimal, "token.privilegesAssigned"}, {L" end=", E::Decimal}});
+        ConfirmPrivileges(result);
     } else if (family == "com-create") {
         decoded = Layout(result, detail, ansi, {{L"clsctx=", E::Hex}, {L" object=", E::Hex}, {L" clsid=", E::Text, "com.classId"}, {L" end=", E::Decimal}});
     } else if (family == "network-connect") {
         // 动作词固定为 connect；地址与端口在读侧拆开，IPv6 地址里的冒号不影响端口。
         decoded = Layout(result, detail, ansi, {{L"socket=", E::Hex}, {L" connect request=", E::Decimal}, {L" transferred=", E::Decimal},
-            {L" flags=", E::Hex}, {L" remote=", E::Text, "network.remote"}, {L" end=", E::Decimal}}) && SplitEndpoint(result);
+            {L" flags=", E::Hex}, {L" remote=", E::Text, "network.remote"}, {L" type=", E::Decimal, "network.socketType"}, {L" end=", E::Decimal}}) && SplitEndpoint(result);
     } else if (family == "network-download") {
         decoded = Layout(result, detail, ansi, {{L"url=", E::Text, "network.url"}, {L" file=", E::Text, "file.path"}, {L" end=", E::Decimal}});
     } else if (api == L"ShellExecuteExW" || api == L"ShellExecuteExA") {
@@ -779,6 +792,10 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
         // 只发布完整方法及对象；响应状态、正文和上下游连接均没有当前包证据。
         decoded = Layout(result, detail, ansi, {{L"connect=", E::Hex}, {L" verb=", E::Text, "network.method"},
             {L" object=", E::Text, "network.object"}, {L" flags=", E::Hex}, {L" handle=", E::Hex}});
+    } else if ((api == L"WinHttpSendRequest" || api == L"HttpSendRequestW" || api == L"HttpSendRequestA") && detail.find(L" url=") != detail.npos) {
+        // 采集端在发送后读回的方法与完整网址；cut 为 1 表示网址只有前一部分。
+        decoded = Layout(result, detail, ansi, {{L"request=", E::Hex}, {L" optionalLen=", E::Decimal}, {L" method=", E::Text, "network.method"},
+            {L" cut=", E::Decimal, "network.urlCut"}, {L" url=", E::Text, "network.url"}, {L" end=", E::Decimal}});
     } else if (api == L"WinHttpSendRequest") {
         decoded = Layout(result, detail, ansi, {{L"request=", E::Hex}, {L" headersLen=", E::Decimal},
             {L" optionalLen=", E::Decimal}, {L" total=", E::Decimal}});

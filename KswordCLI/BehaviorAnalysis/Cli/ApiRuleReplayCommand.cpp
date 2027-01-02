@@ -9,6 +9,8 @@
 
 #include <iterator>
 #include <filesystem>
+#include <set>
+#include <string>
 #include <utility>
 
 namespace ks::cli::behavior_analysis {
@@ -434,6 +436,7 @@ Json DescribePresets(std::span<const rules::ApiPresetDefinition> definitions, bo
         const auto& text = preset.description;
         const auto document = rules::ApiPresetBehaviorDocument(text); // 固定拥有者，目录 source 取同一生产投影。
         entries.push_back(Json::object({{L"ruleId", Json::string(Wide(text.ruleId))},
+            {L"enabled", Json::boolean(preset.enabled)},
             {L"predicate", Json::string(ks::str::Utf8ToUtf16(preset.predicate))},
             {L"evidence", Json::string(Wide(text.evidence))}, {L"summary", Json::string(ks::str::Utf8ToUtf16(text.summary))},
             {L"summaryZh", text.summaryZh.empty() ? Json{} : Json::string(ks::str::Utf8ToUtf16(text.summaryZh))},
@@ -495,10 +498,20 @@ Result RunConditionFields(const Args& args)
 Json DescribeOriginalRules(const rules::ApiPresetDatabase& database)
 {
     evidence::JsonArray entries; // 原顺序与数据库共享列表一致，不按标题去重。
+    // 目录列出全部原规则（含停用）；enabled 看它是否在求值列表里。
+    const auto& catalog = database.sandboxOriginalCatalog ? database.sandboxOriginalCatalog : database.sandboxOriginalRules; // 完整列表。
+    std::set<const rules::SandboxBehaviorRule*> running; // 启用的原规则。
     if (database.sandboxOriginalRules)
     {
-        entries.reserve(database.sandboxOriginalRules->size());
         for (const auto& rule : *database.sandboxOriginalRules)
+        {
+            running.insert(rule.get());
+        }
+    }
+    if (catalog)
+    {
+        entries.reserve(catalog->size());
+        for (const auto& rule : *catalog)
         {
             const auto& identity = rule->identity(); // 准备一次的原名称与双语说明。
             const auto text = rules::SandboxOriginalDisplayText(database, identity); // 与实际命中使用同一产品文案。
@@ -513,6 +526,7 @@ Json DescribeOriginalRules(const rules::ApiPresetDatabase& database)
             }
             entries.push_back(evidence::JsonValue::makeObject({
                 {"ruleId", evidence::JsonValue::makeString(identity.id)},
+                {"enabled", evidence::JsonValue::makeBool(running.contains(rule.get()))},
                 {"title", evidence::JsonValue::makeString(text.title)},
                 {"titleZh", evidence::JsonValue::makeString(text.titleZh)},
                 {"summary", evidence::JsonValue::makeString(text.summary)},
@@ -531,16 +545,28 @@ Json DescribeOriginalRules(const rules::ApiPresetDatabase& database)
 Json DescribeSourceRules(const rules::ApiPresetDatabase& database)
 {
     using V = evidence::JsonValue;
-    if (!database.sourceRules)
+    // 目录列出实际读到的完整来源包（含停用）；启用副本与完整包不同时按规则 ID 标出停用。
+    const auto& loaded = database.sourceRulesLoaded ? database.sourceRulesLoaded : database.sourceRules; // 完整来源包。
+    if (!loaded)
     {
         return Json{};
     }
-    const auto& source = *database.sourceRules; // 与本次API库一起冻结的真实旁置来源包。
+    const auto& source = *loaded; // 与本次API库一起冻结的真实旁置来源包。
+    const bool filtered = database.sourceRules && database.sourceRules != loaded; // 是否有规则被停用。
+    std::set<std::string> running; // 启用的来源规则 ID。
+    if (filtered)
+    {
+        for (const auto& rule : database.sourceRules->rules)
+        {
+            running.insert(rule.ruleId);
+        }
+    }
     evidence::JsonArray entries; // 已完整准备的规则，按原顺序全部输出，不设条数截断。
     entries.reserve(source.rules.size());
     for (const auto& rule : source.rules)
     {
         entries.push_back(V::makeObject({{"ruleId", V::makeString(rule.ruleId)},
+            {"enabled", V::makeBool(!filtered || running.contains(rule.ruleId))},
             {"kind", V::makeString(rule.kind)}, {"title", V::makeString(rule.title)},
             {"titleZh", V::makeString(rule.titleZh)}, {"summary", V::makeString(rule.summary)},
             {"summaryZh", V::makeString(rule.summaryZh)}, {"source", rule.source}, {"ast", rule.ast}}));
@@ -564,7 +590,25 @@ Result RunCatalog(const Args& args)
         return {4, Json::object({{L"status", Json::string(L"rule-profile-unavailable")},
             {L"source", Json::string(source)}, {L"configError", Json::string(Wide(database.error))}}), {}};
     }
+    // warnings：加载通过但需要提醒的诊断（例如同一分类被多条分类规则同时匹配，按文件里先出现的一条处理）。
+    std::vector<std::wstring> warnings; // 提示诊断码。
+    for (const auto& warning : database.warnings) {
+        warnings.push_back(Wide(warning));
+    }
+    // 规则选择器：文件里实际生效的停用列表与不运行的规则条数。
+    std::vector<std::wstring> disabledRules; // 停用的规则 ID。
+    for (const auto& id : database.disabledRules) {
+        disabledRules.push_back(Wide(id));
+    }
+    std::vector<std::wstring> disabledSources; // 停用的来源 ID。
+    for (const auto& id : database.disabledSources) {
+        disabledSources.push_back(Wide(id));
+    }
     return {0, Json::object({{L"presetSet", Json::string(Wide(database.presetSet))},
+        {L"warnings", Json::strings(warnings)},
+        {L"disabledRules", Json::strings(disabledRules)},
+        {L"disabledSources", Json::strings(disabledSources)},
+        {L"disabledRuleCount", Json::count(database.disabledRuleCount)},
         {L"expressionProfile", Json::string(Wide(database.expressionProfile))},
         {L"sourceSha256", Json::string(Wide(database.sourceSha256))},
         {L"source", Json::string(source)}, {L"scope", Json::string(L"verified-single-api-observation")},
@@ -611,6 +655,8 @@ void RegisterApiRuleReplayCommand()
     catalog.options += L" sourceRules independently reports the adjacent Sigma/YARA IR package hash, loadError, full prepared catalog and unsupported inventory. A usable legacy profile does not imply a usable source package.";
     catalog.notes = L"Lists rule IDs, predicates, fields, typedFields with types/sources/missing quality, expressionProfile, evidence scope and sourceSha256 of the parsed file bytes. No project or live source is opened.";
     catalog.notes += L" An explicit --rules file is never installed or applied to an active sample. Invalid files return exit 4 with configError; no fallback profile is substituted.";
+    catalog.notes += L" warnings lists non-fatal findings such as rules-profile-ambiguous-family/<group>/<family>: several classification rules match one family and the first one in file order is used.";
+    catalog.notes += L" Rule selection: the profile root may carry \"disabledRules\": [rule IDs] and \"disabledSources\": [source IDs such as sigma]. Disabled rules stay in the catalog with enabled=false and are not evaluated; disabledRuleCount counts them, including source-package rules. Classification rules cannot be disabled (warning rules-profile-disable-classification/<id>); unknown IDs and malformed lists only add warnings (rules-profile-disabled-rule-unknown/<id>, rules-profile-disabled-source-unknown/<id>, rules-profile-invalid-disabled-list/<key>).";
     // 三端使用同一预置表达式准备器；文本比较范围由该采样字段目录决定，不新增采集字段。
     catalog.notes += L" Profile v3 also accepts == and != between two registered text fields, such as file.path == file.sourcePath. Comparisons are case-sensitive; missing, truncated or failed reads yield Unknown. Two explicit nulls compare equal; null and known empty text differ. Other text operators still take literal patterns. Legacy v1/v2 keep field-to-literal syntax.";
     catalog.notes += L" sandboxRules retains legacy converted api.call branches. sandboxOriginalRules lists product display titles and summaries alongside unchanged originalRule declarations, provenance and preparation diagnostics. Optional sandboxOriginalRules.displayText overrides only those display strings by source rule ID; original conditions and source fileSha256 remain unchanged, while sourceSha256 identifies the full current profile. Original declarations take precedence for the same source rule ID. API, ETW and network events use same-record collected fields; missing inputs, unsupported declarations and budget exhaustion remain Unknown. Loading a declaration does not establish source coverage. behaviorMatchMode is all-known-true; behavior remains the legacy first summary and behaviors retains every known-true match with source metadata and basis.";

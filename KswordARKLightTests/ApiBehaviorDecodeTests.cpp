@@ -112,15 +112,22 @@ void TestNetwork(KswordTests::Suite& suite)
 {
     const auto connect = [](const std::wstring& remote, std::uint64_t bits, std::int32_t status)
     {
-        return Packet(L"Ws2_32", L"connect", EventCategory::Network, L"socket=0x1 connect request=0 transferred=0 flags=0x0 remote=" + remote + L" end=1", bits, status);
+        return Packet(L"Ws2_32", L"connect", EventCategory::Network, L"socket=0x1 connect request=0 transferred=0 flags=0x0 remote=" + remote + L" type=1 end=1", bits, status);
     };
     const auto v4 = connect(L"203.0.113.5:4444", 0, 0); // IPv4。
+    suite.expect(Field(v4, "network.socketType") == "1", L"套接字类型");
     suite.expect(Field(v4, "network.remoteAddress") == "203.0.113.5" && Field(v4, "network.remotePort") == "4444" && Succeeded(v4) == true, L"IPv4 对端");
     const auto v6 = connect(L"2001:db8::1:443", 0, 0); // IPv6 地址本身含冒号。
     suite.expect(Field(v6, "network.remoteAddress") == "2001:db8::1" && Field(v6, "network.remotePort") == "443", L"IPv6 对端按最后一个冒号拆端口");
     const auto pending = connect(L"203.0.113.5:80", 0xffffffffu, 10035); // 非阻塞套接字。
     suite.expect(Succeeded(pending) == false && Field(pending, "network.remotePort") == "80", L"非阻塞连接保留对端");
     suite.expect(!Field(connect(L"<unknown>", 0, 0), "network.remoteAddress"), L"对端未知时不给地址");
+    const auto send = Packet(L"Winhttp", L"WinHttpSendRequest", EventCategory::Network,
+        L"request=0x2 optionalLen=5 method=POST cut=0 url=http://a.test/gate.php?id=1&u=2 end=1 arg1=0x2 arg2=0x0 arg3=0x0 arg4=0x0 arg5=0x5 arg6=0x5 arg7=0x0", 1); // 带网址的发送记录。
+    suite.expect(Field(send, "network.url") == "http://a.test/gate.php?id=1&u=2" && Field(send, "network.method") == "POST" && Field(send, "network.urlCut") == "0", L"发送记录的方法与网址");
+    const auto oldSend = Packet(L"Winhttp", L"WinHttpSendRequest", EventCategory::Network,
+        L"request=0x2 headersLen=0 optionalLen=5 total=5 arg1=0x2 arg2=0x0 arg3=0x0 arg4=0x0 arg5=0x5 arg6=0x5 arg7=0x0", 1); // 旧记录没有网址。
+    suite.expect(Succeeded(oldSend) == true && !Field(oldSend, "network.url"), L"旧的发送记录照常读取");
 }
 
 // TestSystem：互斥体、特权、COM、外壳启动、删除与改名。
@@ -129,8 +136,11 @@ void TestSystem(KswordTests::Suite& suite)
     const auto mutex = Packet(L"KernelBase", L"CreateMutexW", EventCategory::Thread, L"name=Global\\abc initialOwner=1 handle=0x50 arg1=0x0 arg2=0x1 arg3=0x7", 0x50); // 互斥体。
     suite.expect(Field(mutex, "mutex.name") == "Global\\abc" && Succeeded(mutex) == true, L"互斥体名称");
     const auto privilege = Packet(L"Advapi32", L"AdjustTokenPrivileges", EventCategory::Security,
-        L"token=0x1 disableAll=0 privilegeCount=1 returnLen=0 enable=20 end=1 arg1=0x1 arg2=0x0", 1); // 启用特权。
+        L"token=0x1 disableAll=0 privilegeCount=1 returnLen=0 enable=20 assigned=1 end=1 arg1=0x1 arg2=0x0", 1); // 启用特权。
     suite.expect(Field(privilege, "token.enabledPrivileges") == "20", L"启用的特权编号");
+    const auto refused = Packet(L"Advapi32", L"AdjustTokenPrivileges", EventCategory::Security,
+        L"token=0x1 disableAll=0 privilegeCount=1 returnLen=0 enable=20 assigned=0 end=1 arg1=0x1 arg2=0x0", 1); // 返回 TRUE，但令牌里没有这个特权。
+    suite.expect(Succeeded(refused) == true && !Field(refused, "token.enabledPrivileges"), L"没有生效的特权不列出");
     const auto com = Packet(L"Ole32", L"CoCreateInstance", EventCategory::Com,
         L"clsctx=0x1 object=0x9 clsid={0F87369F-A4E5-4CFC-BD3E-73E6154572DD} end=1 arg2=0x0", 0); // 计划任务组件。
     suite.expect(Field(com, "com.classId") == "{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}" && Succeeded(com) == true, L"COM 类标识");
@@ -153,6 +163,7 @@ void TestSystem(KswordTests::Suite& suite)
     suite.expect(Field(dns, "network.domainLower") == "b.test" && Field(dns, "network.recordType") == "16", L"DnsQuery 的域名与记录类型");
     const auto renamed = Packet(L"KernelBase", L"MoveFileExW", EventCategory::File, L"src=C:\\a.tmp dst=C:\\a.exe flags=0x1", 1); // 改名。
     suite.expect(Field(renamed, "file.sourcePath") == "C:\\a.tmp" && Field(renamed, "file.path") == "C:\\a.exe", L"改名前后的路径");
+    suite.expect(Field(renamed, "file.moveFlags") == "1", L"改名标志");
 }
 }
 

@@ -14,6 +14,20 @@ namespace
 {
     namespace rule = Ksword::BehaviorAnalysis::Rules;
 
+    // CopySelection：把规则库里实际生效的停用列表与条数写进投影，报告据此说明哪些规则没有运行。
+    void CopySelection(const rule::ApiPresetDatabase& database, SegmentBehaviorProjection& projection)
+    {
+        for (const auto& id : database.disabledRules)
+        {
+            projection.disabledRules << QString::fromStdString(id);
+        }
+        for (const auto& id : database.disabledSources)
+        {
+            projection.disabledSources << QString::fromStdString(id);
+        }
+        projection.disabledRuleCount = static_cast<qsizetype>(database.disabledRuleCount);
+    }
+
     // 输入当前已解码 API 行和稳定的 UTF-8 文本，返回同一原包的规则输入值。
     rule::ArchivedApiObservation BehaviorInput(const SegmentRow& row, const QByteArray& api, const QByteArray& family)
     {
@@ -312,6 +326,7 @@ void ProjectOfflineSegmentBehavior(SegmentSnapshot& snapshot, const CancelCheck&
     const auto& database = *prepared; // 活动追读字节未变时不再准备整份规则；仍用真实当前文件。
     projection.presetSet = QString::fromStdString(database.presetSet);
     projection.sourceSha256 = QString::fromStdString(database.sourceSha256);
+    CopySelection(database, projection);
     if (!database.error.empty())
     {
         projection.error = QString::fromStdString(database.error);
@@ -406,6 +421,7 @@ void LiveSegmentBehaviorProjector::project(SegmentSnapshot& snapshot, const Canc
     SegmentBehaviorProjection projection; // 当前最终窗口的拥有型结果，不声称已归档。
     projection.presetSet = QString::fromStdString(m_database.presetSet);
     projection.sourceSha256 = QString::fromStdString(m_database.sourceSha256);
+    CopySelection(m_database, projection);
     if (!m_database.error.empty())
     {
         projection.state = SegmentBehaviorState::Failed;
