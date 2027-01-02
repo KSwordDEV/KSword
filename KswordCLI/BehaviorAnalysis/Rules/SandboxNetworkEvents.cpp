@@ -15,11 +15,6 @@ using Text = SandboxEventProjection::Text;
 // kNetworkEventSource：报文事件的来源标识。
 constexpr char kNetworkEventSource[] = "ksword-packet-v1";
 
-// kCollectorOnlyFields：只有外部沙箱采集器才会写的噪声标记；这里的事件由本机报文直接换算，明确没有它们。
-constexpr std::string_view kCollectorOnlyFields[] = {"producer", "component", "status", "healthStatus", "message", "noise",
-    "selfNoise", "collectorSelfNoise", "collectorNoise", "selfNoiseClass", "collectorNoiseClass", "behaviorCounted",
-    "nonbehavior", "verdict", "sampleBehaviorCandidate"};
-
 // Put：把同一个值写到规则库使用的多个同义字段；空值不写。
 void Put(SandboxEventProjection& event, std::initializer_list<std::string_view> names, const std::string& value)
 {
