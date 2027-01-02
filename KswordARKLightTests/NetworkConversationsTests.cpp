@@ -272,6 +272,17 @@ void TestDnsOwners(KswordTests::Suite& suite)
     const auto out = builder.Finish().dns; // 结果。
     suite.expect(out.size() == 3 && out[0].pid == 11 && !out[0].answered && out[1].pid == 22 && out[1].answered, L"两个进程解析同一域名分开列");
     suite.expect(out.size() == 3 && out[2].pid == 33 && out[2].queries == 1 && out[2].answered, L"应答时才知道归属的查询合并成一项");
+    // 同一个 UDP 端口先后或同时属于两个进程：报文交替出现时各自归并，没有归属的应答接最近的会话。
+    ConversationBuilder owners; // 归并器。
+    owners.Add({kStart, true, 11, 100, false, Udp(true, 50030, 53, Dns("c.test", 1, false))});
+    owners.Add({kStart + 1, true, 22, 200, false, Udp(true, 50030, 53, Dns("c.test", 1, false))});
+    owners.Add({kStart + 2, true, 11, 100, false, Udp(true, 50030, 53, Dns("d.test", 1, false))});
+    owners.Add({kStart + 3, true, 11, 300, false, Udp(true, 50030, 53, Dns("e.test", 1, false))}); // PID 被重新分配。
+    owners.Add({kStart + 4, false, 0, 0, false, Udp(false, 50030, 53, Dns("e.test", 1, true, 3))});
+    const auto shared = owners.Finish(); // 结果。
+    suite.expect(shared.conversations.size() == 3 && shared.conversations[0].packetsOut == 2 && shared.conversations[1].pid == 22 &&
+        shared.conversations[1].packetsOut == 1 && shared.conversations[2].creation == 300 && shared.conversations[2].packetsIn == 1, L"同一 UDP 端口按进程分开归并");
+    suite.expect(shared.dns.size() == 4 && shared.dns[0].pid == 11 && shared.dns[1].pid == 22, L"后一个进程的查询不算给前一个进程");
     // TCP 上的 DNS：长度字段单独到达，两条消息又挤在一起。
     const auto framed = [](const Data& message) // 加上两字节长度。
     {

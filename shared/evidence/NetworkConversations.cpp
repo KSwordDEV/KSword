@@ -38,6 +38,42 @@ std::string_view ConnectStateKey(ConnectState state)
     }
 }
 
+std::optional<std::size_t> ConversationBuilder::FindEntry(const std::vector<std::size_t>& sessions, const IpPacket& packet, const PacketInput& input) const
+{
+    // 1) TCP：只接最近的一个。又出现新的连接请求时端口被重新使用；序号相同的是同一请求的重传。
+    if (packet.protocol == 6)
+    {
+        const auto& entry = m_entries[sessions.back()]; // 最近的会话。
+        const bool opening = (packet.flags & (kTcpSyn | kTcpAck)) == kTcpSyn; // 连接请求。
+        if (opening && (input.outbound ? entry.out : entry.in).syn != packet.sequence)
+        {
+            return std::nullopt;
+        }
+        return sessions.back();
+    }
+    // 2) 其它协议没有连接过程，按归属区分：端口可以先后属于两个进程，也可以由几个进程同时共用。
+    std::optional<std::size_t> latest;  // 最近有报文的会话。
+    std::optional<std::size_t> unowned; // 还不知道归属的会话。
+    for (const auto index : sessions)
+    {
+        const auto& item = m_entries[index].conversation; // 候选会话。
+        if (input.pid != 0 && item.pid == input.pid && (item.creation == input.creation || item.creation == 0 || input.creation == 0))
+        {
+            return index;
+        }
+        if (item.pid == 0)
+        {
+            unowned = index;
+        }
+        if (!latest || item.last >= m_entries[*latest].conversation.last)
+        {
+            latest = index;
+        }
+    }
+    // 报文没有归属时接最近的会话；有归属时只能认领还没有归属的会话。
+    return input.pid == 0 ? latest : unowned;
+}
+
 void ConversationBuilder::Add(const PacketInput& input)
 {
     ++m_out.packets;
@@ -53,20 +89,9 @@ void ConversationBuilder::Add(const PacketInput& input)
     const auto localPort = input.outbound ? packet->sourcePort : packet->destinationPort;   // 本地端口。
     const auto remotePort = input.outbound ? packet->destinationPort : packet->sourcePort;  // 远端端口。
     const auto key = std::make_tuple(packet->protocol, local, localPort, remote, remotePort); // 五元组。
-    auto found = m_index.find(key);
-    // 同一五元组上又出现新的连接请求，说明端口被重新使用，另起一个会话。
-    const bool opening = packet->protocol == 6 && (packet->flags & (kTcpSyn | kTcpAck)) == kTcpSyn; // 连接请求。
-    if (found != m_index.end() && opening)
-    {
-        // 序号相同的是同一个连接请求的重传；不同就是新的连接，与旧连接有没有传过数据无关。
-        const auto& entry = m_entries[found->second]; // 旧会话。
-        if ((input.outbound ? entry.out : entry.in).syn != packet->sequence)
-        {
-            m_index.erase(found);
-            found = m_index.end();
-        }
-    }
-    if (found == m_index.end())
+    const auto known = m_index.find(key); // 同一五元组上已有的会话。
+    auto found = known == m_index.end() ? std::nullopt : FindEntry(known->second, *packet, input); // 所属会话。
+    if (!found)
     {
         if (m_entries.size() >= kMaxConversations)
         {
@@ -81,12 +106,13 @@ void ConversationBuilder::Add(const PacketInput& input)
         entry.conversation.remotePort = remotePort;
         entry.conversation.first = input.time;
         entry.conversation.source = input.source;
-        entry.conversation.inbound = opening && !input.outbound;
-        found = m_index.emplace(key, m_entries.size()).first;
+        entry.conversation.inbound = packet->protocol == 6 && (packet->flags & (kTcpSyn | kTcpAck)) == kTcpSyn && !input.outbound; // 对端发来连接请求。
+        found = m_entries.size();
+        m_index[key].push_back(*found);
         m_entries.push_back(std::move(entry));
     }
     // 2) 累计时间、字节与归属；首个已知的进程归属保持不变。
-    auto& entry = m_entries[found->second];  // 当前会话。
+    auto& entry = m_entries[*found];         // 当前会话。
     auto& conversation = entry.conversation; // 对外结果。
     conversation.first = (std::min)(conversation.first, input.time);
     conversation.last = (std::max)(conversation.last, input.time);
