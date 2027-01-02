@@ -82,6 +82,9 @@
     <ClCompile Include="HvmWatchTests.cpp" />
     <ClCompile Include="DdmaPlanTests.cpp" />
     <ClCompile Include="NumericTextParseTests.cpp" />
+    <ClCompile Include="BehaviorReportClassifyTests.cpp" />
+    <ClCompile Include="..\shared\evidence\BehaviorReportClassify.cpp" />
+    <ClCompile Include="..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
     <ClCompile Include="MemoryTamperCrossViewTests.cpp" />
     <ClCompile Include="DmaProcessOpPlanTests.cpp" />
     <ClCompile Include="..\shared\evidence\DmaProcessOpPlan.cpp" />

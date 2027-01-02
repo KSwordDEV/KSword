@@ -584,6 +584,7 @@ int wmain() {
     failures += RunHvmWatchTests();
     failures += RunDdmaPlanTests();
     failures += RunNumericTextParseTests();
+    failures += RunBehaviorReportClassifyTests();
     failures += RunMemoryTamperCrossViewTests();
     failures += RunDmaProcessOpPlanTests();
     failures += RunArkRiskScoreTests();

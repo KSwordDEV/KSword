@@ -22,6 +22,11 @@ namespace Ksword::BehaviorAnalysis::Rules
     enum class ReplayIssue : unsigned;
 }
 
+namespace ks::i18n
+{
+    class SourceTextSnapshot;
+}
+
 namespace ks::behavior_analysis
 {
     // BehaviorEvidenceText：
@@ -33,9 +38,15 @@ namespace ks::behavior_analysis
 
     // RuleProfileErrorText：
     // - 作用：翻译规则文件加载、校验、保存时的诊断码；
-    // - 入参 code：如 rules-profile-unavailable、rules-profile-invalid-predicate/<规则>/<原因>；
-    // - 返回：“发生了什么，怎么办（码）”；空码返回空字符串。
+    // - 入参 code：如 rules-profile-unavailable、rules-profile-invalid-predicate/<规则>/<原因>、
+    //   rules-profile-duplicate-rule-id/<分组>/<第几条>/<规则 ID>；
+    // - 返回：“发生了什么，怎么办（码）”；带位置的码会说出分组、第几条和出错的字段或 ID；空码返回空字符串。
     QString RuleProfileErrorText(const QString& code);
+
+    // RuleProfileErrorText（快照版）：
+    // - 作用：同上，但翻译使用调用方在 UI 线程冻结的词条快照，可在后台线程调用（报告生成用）；
+    // - 入参 texts：ks::i18n::LanguageManager 导出的 SourceTextSnapshot。
+    QString RuleProfileErrorText(const QString& code, const ks::i18n::SourceTextSnapshot& texts);
 
     // RuleExpressionErrorText：
     // - 作用：翻译条件表达式诊断码（expression-*），只返回原因短句，不带码；

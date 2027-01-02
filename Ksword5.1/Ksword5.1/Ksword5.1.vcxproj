@@ -648,6 +648,13 @@
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.DetailsPane.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportFileWrite.cpp" />
     <ClCompile Include="BehaviorAnalysis\ModuleExportPane.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportRowParts.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportNetwork.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportActivity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportRefine.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlOverview.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlCharts.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlActivity.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -1485,6 +1492,10 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorRuleSeverity.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportFileWrite.h" />
     <ClInclude Include="BehaviorAnalysis\ModuleExportPane.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportRowParts.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportNetwork.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportActivity.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportRefine.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />
@@ -3068,6 +3079,8 @@
     <ClCompile Include="..\..\shared\evidence\NativeStackSlotObservationProjection.cpp" />
     <ClCompile Include="..\..\shared\evidence\NativeStackStringProjection.cpp" />
     <ClCompile Include="..\..\shared\evidence\NativeStackXmmProjection.cpp" />
+    <ClCompile Include="..\..\shared\evidence\BehaviorReportClassify.cpp" />
+    <ClCompile Include="..\..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
   </ItemGroup>
@@ -3130,5 +3143,6 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeExecutionEntryRead.h" />
     <ClInclude Include="..\..\shared\evidence\ApiCallerSnapshot.h" />
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
+    <ClInclude Include="..\..\shared\evidence\BehaviorReportClassify.h" />
   </ItemGroup>
 </Project>

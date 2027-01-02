@@ -629,15 +629,31 @@ jobs:
         run: |
           # 用刚编出的 CLI 与共享加载器校验随包规则文件；任一条目无效（重复 ID、缺字段、谓词错误）
           # 时加载器会丢弃整份规则，行为规则在三端都不会运行，因此在发布前拦下。
+          # 除源码里的规则文件外，也校验实际打进包的两份部署副本（正式规则与“恢复默认”用的出厂副本）：
+          # 构建后复制使用 SkipUnchangedFiles，副本与源文件不一致时只校验源文件会漏掉真正发布的那份。
           $cli = 'Ksword5.1/x64/Release/KswordCLI.exe'
-          $rules = 'Ksword5.1/Ksword5.1/profiles/behavior_analysis_api_rules.json'
-          $output = & $cli analyze api-rule-catalog --rules $rules --json 2>&1
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $output | Select-Object -First 40 | ForEach-Object { Write-Host $_ }
-            throw "Shipped API behavior rules failed to load with exit code $code."
+          $source = 'Ksword5.1/Ksword5.1/profiles/behavior_analysis_api_rules.json'
+          $deployed = @(
+            'Ksword5.1/x64/Release/profiles/behavior_analysis_api_rules.json',
+            'Ksword5.1/x64/Release/profiles/behavior_analysis_api_rules.default.json'
+          )
+          $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+          foreach ($rules in @($source) + $deployed) {
+            if (-not (Test-Path -LiteralPath $rules)) {
+              throw "Shipped API behavior rules are missing: $rules"
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $rules).Hash
+            if ($hash -ne $sourceHash) {
+              throw "Deployed API behavior rules differ from the source file: $rules ($hash vs $sourceHash)."
+            }
+            $output = & $cli analyze api-rule-catalog --rules $rules --json 2>&1
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $output | Select-Object -First 40 | ForEach-Object { Write-Host $_ }
+              throw "API behavior rules failed to load with exit code ${code}: $rules"
+            }
+            Write-Host "API behavior rules loaded: $rules"
           }
-          Write-Host "Shipped API behavior rules loaded."
 
       - name: Verify QADS runtime matches the checked-out library
         if: ${{ !cancelled() && steps.usermode_build.outcome != 'skipped' }}

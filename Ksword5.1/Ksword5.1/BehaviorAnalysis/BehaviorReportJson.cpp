@@ -6,9 +6,11 @@
 
 // ============================================================
 // BehaviorReportJson.cpp
-// 作用：报告的 JSON 文档。
+// 作用：报告的 JSON 文档（schema ksword.behavior-report/v2）。
 // JSON：键名全部为英文蛇形；FILETIME、创建时间、序号等 64 位值写成十进制字符串（无损），
 //      计数写成数字；采集计划与回执原文能解析时嵌入对象，否则保留原文字符串。
+// 与 HTML 共用同一套稳定键：操作类（operation_class）、来源（sources）、关注程度（relevance/reason）、
+//      目标状态（target_state）、网络请求（network.requests）；HTML 只是把这些键翻译成文字。
 // 两份文件的写入与提交在 BehaviorReportFileWrite.cpp。
 // ============================================================
 
@@ -44,11 +46,17 @@ namespace
         return json::JsonValue::makeBool(value);
     }
 
+    // Null：JSON null。
+    json::JsonValue Null()
+    {
+        return json::JsonValue::makeNull();
+    }
+
     // Utc：FILETIME 转 ISO 时间字符串，0 或无效时为 null。
     json::JsonValue Utc(quint64 filetime)
     {
         const auto text = ReportIsoUtc(filetime); // ISO 文本。
-        return text.isEmpty() ? json::JsonValue::makeNull() : Str(text);
+        return text.isEmpty() ? Null() : Str(text);
     }
 
     // List：字符串列表转 JSON 数组。
@@ -62,12 +70,29 @@ namespace
         return json::JsonValue::makeArray(std::move(items));
     }
 
+    // Pids：PID 集合转数字数组。
+    json::JsonValue Pids(const std::set<quint32>& pids)
+    {
+        Array items; // 数组。
+        for (const auto pid : pids)
+        {
+            items.push_back(Num(pid));
+        }
+        return json::JsonValue::makeArray(std::move(items));
+    }
+
+    // OptionalText：空串写 null。
+    json::JsonValue OptionalText(const QString& text)
+    {
+        return text.isEmpty() ? Null() : Str(text);
+    }
+
     // Embedded：采集计划或回执原文；能解析成 JSON 时嵌入，空串为 null，解析失败保留原文。
     json::JsonValue Embedded(const QString& text)
     {
         if (text.isEmpty())
         {
-            return json::JsonValue::makeNull();
+            return Null();
         }
         const auto utf8 = text.toUtf8(); // 原文字节。
         auto parsed = json::ParseJson(std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
@@ -87,25 +112,47 @@ namespace
         return QStringLiteral("not-requested");
     }
 
+    // RelationKey：进程关系编号转稳定键；0 为 null。
+    json::JsonValue RelationKey(int relation)
+    {
+        if (relation == 1)
+        {
+            return Str(QStringLiteral("same-process"));
+        }
+        if (relation == 2)
+        {
+            return Str(QStringLiteral("other-process"));
+        }
+        return Null();
+    }
+
     // EventJson：一条事件摘要。
     json::JsonValue EventJson(const ReportEventRef& event)
     {
         const bool wall = event.clock.key == QLatin1String("filetime"); // 是否为墙上时间。
         return json::JsonValue::makeObject(Object{
-            {"time_utc", wall ? Utc(event.clock.value) : json::JsonValue::makeNull()},
-            {"clock_key", event.clock.key.isEmpty() ? json::JsonValue::makeNull() : Str(event.clock.key)},
-            {"clock_value", event.clock.key.isEmpty() ? json::JsonValue::makeNull() : Big(event.clock.value)},
+            {"time_utc", wall ? Utc(event.clock.value) : Null()},
+            {"clock_key", OptionalText(event.clock.key)},
+            {"clock_value", event.clock.key.isEmpty() ? Null() : Big(event.clock.value)},
             {"lane", Str(ReportLaneKey(event.anchor.lane))},
             {"segment", Big(event.anchor.segment)},
             {"sequence", Big(event.anchor.sequence)},
             {"source_sequence", Big(event.sourceSequence)},
             {"category", Str(ReportCategoryKey(event.category))},
             {"source_kind", Str(event.sourceKind)},
+            {"operation_class", Str(event.operationClass.isEmpty() ? QStringLiteral("other") : event.operationClass)},
             {"pid", Num(event.pid)},
             {"process_creation", Big(event.creation)},
             {"process_name", Str(event.processName)},
             {"event", Str(event.event)},
-            {"target", Str(event.target)}});
+            {"target", Str(event.target)},
+            {"target_pid", event.targetPid != 0 ? Num(event.targetPid) : Null()},
+            {"target_tid", event.targetTid != 0 ? Num(event.targetTid) : Null()},
+            {"target_process_creation", event.targetCreation != 0 ? Big(event.targetCreation) : Null()},
+            {"target_name", OptionalText(event.targetName)},
+            {"process_relation", RelationKey(event.processRelation)},
+            {"method", OptionalText(event.method)},
+            {"body_bytes", event.bodyBytes != 0 ? Num(event.bodyBytes) : Null()}});
     }
 
     // IdentityJson：报告身份。
@@ -142,7 +189,7 @@ namespace
             eligible.emplace_back(ReportLaneKey(lane).toStdString(), Num(count));
         }
         // 2) 混合 ETW 与网络通道。
-        json::JsonValue mixed = json::JsonValue::makeNull(); // 混合 ETW 通道。
+        json::JsonValue mixed = Null(); // 混合 ETW 通道。
         if (coverage.mixed)
         {
             mixed = json::JsonValue::makeObject(Object{{"api_end", Str(ReportEndKey(coverage.mixed->apiEnd))},
@@ -151,7 +198,7 @@ namespace
                 {"etw_verified_rows", Num(coverage.mixed->etwVerifiedRows)},
                 {"etw_failed_segment", Big(coverage.mixed->etwFailedOrdinal)}});
         }
-        json::JsonValue network = json::JsonValue::makeNull(); // 网络通道。
+        json::JsonValue network = Null(); // 网络通道。
         if (coverage.network)
         {
             network = json::JsonValue::makeObject(Object{{"end", Str(ReportEndKey(coverage.network->end))},
@@ -187,8 +234,11 @@ namespace
             {"etw_rows_undecoded", Num(coverage.etwRowsUndecoded)},
             {"ioc_from_recent_window_only", Flag(coverage.iocFromWindowOnly)},
             {"ioc_unavailable", Flag(coverage.iocUnavailable)},
+            {"routine_rows", Num(coverage.routineRows)},
+            {"instrumentation_rows_excluded", Num(coverage.instrumentationRows)},
+            {"untimed_rows", Num(coverage.untimedRows)},
             {"rules", rules},
-            {"qt_archive_dropped", coverage.qtArchiveDropped ? Num(*coverage.qtArchiveDropped) : json::JsonValue::makeNull()},
+            {"qt_archive_dropped", coverage.qtArchiveDropped ? Num(*coverage.qtArchiveDropped) : Null()},
             {"capture_integrity", Embedded(coverage.captureIntegrityJson)},
             {"file_artifact_error", Str(coverage.fileArtifactError)},
             {"file_artifacts", Num(coverage.fileArtifacts)},
@@ -197,20 +247,21 @@ namespace
     }
 
     // TargetJson：监控目标与导出时现算的文件事实。
-    json::JsonValue TargetJson(const ReportTarget& target)
+    json::JsonValue TargetJson(const ReportData& data)
     {
+        const auto& target = data.target; // 目标。
         const auto& file = target.file; // 文件事实。
         const auto facts = json::JsonValue::makeObject(Object{
             {"computed_at_export", Flag(true)},
             {"attempted", Flag(file.attempted)},
             {"computed", Flag(file.computed)},
-            {"sha256", file.computed ? Str(file.sha256) : json::JsonValue::makeNull()},
-            {"size", file.size >= 0 ? Num(static_cast<quint64>(file.size)) : json::JsonValue::makeNull()},
+            {"sha256", file.computed ? Str(file.sha256) : Null()},
+            {"size", file.size >= 0 ? Num(static_cast<quint64>(file.size)) : Null()},
             {"signature_evaluated", Flag(file.signatureEvaluated)},
             {"has_signature", Flag(file.hasSignature)},
             {"signature_trusted", Flag(file.trusted)},
             {"publisher", Str(file.publisher)},
-            {"skip_reason", file.skipReason.isEmpty() ? json::JsonValue::makeNull() : Str(file.skipReason)},
+            {"skip_reason", OptionalText(file.skipReason)},
             {"win32_error", Num(file.error)},
             {"computed_utc", Utc(file.computedUtc)}});
         return json::JsonValue::makeObject(Object{
@@ -218,13 +269,14 @@ namespace
             {"process_creation", Big(target.creation)},
             {"process_creation_utc", Utc(target.creation)},
             {"image_path", Str(target.imagePath)},
+            {"image_path_display", Str(ReportDisplayPath(data, target.imagePath))},
             {"name", Str(target.name)},
-            {"command_line", target.commandLine.isEmpty() ? json::JsonValue::makeNull() : Str(target.commandLine)},
+            {"command_line", OptionalText(target.commandLine)},
             {"source", Str(target.source)},
             {"file", facts}});
     }
 
-    // CaptureJson：监控方式、时间与原始计划/回执。
+    // CaptureJson：监控方式、时间、目标状态与原始计划/回执。
     json::JsonValue CaptureJson(const ReportCapture& capture)
     {
         return json::JsonValue::makeObject(Object{
@@ -232,13 +284,14 @@ namespace
             {"mixed_etw", Flag(capture.mixedEtw)},
             {"network", Flag(capture.network)},
             {"multi_process", Flag(capture.multiProcess)},
-            {"requested_duration_ms", capture.requestedDurationMs ? Num(*capture.requestedDurationMs) : json::JsonValue::makeNull()},
+            {"requested_duration_ms", capture.requestedDurationMs ? Num(*capture.requestedDurationMs) : Null()},
             {"start_utc", Utc(capture.startUtc)},
             {"start_source", Str(capture.startSource)},
             {"first_event_utc", Utc(capture.firstEventUtc)},
             {"last_event_utc", Utc(capture.lastEventUtc)},
-            {"target_exited", capture.targetExited ? Flag(*capture.targetExited) : json::JsonValue::makeNull()},
-            {"exit_code", capture.exitCode ? Num(*capture.exitCode) : json::JsonValue::makeNull()},
+            {"target_state", Str(capture.targetState.isEmpty() ? QStringLiteral("unknown") : capture.targetState)},
+            {"target_exited", capture.targetExited ? Flag(*capture.targetExited) : Null()},
+            {"exit_code", capture.exitCode ? Num(*capture.exitCode) : Null()},
             {"api_plan", Embedded(capture.apiPlanJson)},
             {"etw_plan", Embedded(capture.etwPlanJson)},
             {"startup", Embedded(capture.startupJson)},
@@ -246,7 +299,7 @@ namespace
             {"termination", Embedded(capture.terminationJson)}});
     }
 
-    // ProcessJson：进程树与跨进程请求。
+    // ProcessJson：进程树、跨进程请求与同进程操作。
     json::JsonValue ProcessJson(const ReportData& data)
     {
         Array nodes; // 进程节点。
@@ -258,31 +311,47 @@ namespace
                 {"process_creation_utc", Utc(node.creation)},
                 {"name", Str(node.name)},
                 {"image_path", Str(node.imagePath)},
-                {"parent_pid", node.hasParent ? Num(node.parentPid) : json::JsonValue::makeNull()},
-                {"parent_creation", node.hasParent ? Big(node.parentCreation) : json::JsonValue::makeNull()},
+                {"image_path_display", Str(ReportDisplayPath(data, node.imagePath))},
+                {"parent_pid", node.hasParent ? Num(node.parentPid) : Null()},
+                {"parent_creation", node.hasParent ? Big(node.parentCreation) : Null()},
                 {"create_api", Str(node.createApi)},
                 {"is_target", Flag(node.isTarget)},
                 {"events", Num(node.events)},
                 {"rule_hits", Num(node.hits)}}));
         }
-        Array requests; // 跨进程请求。
+        Array requests; // 跨进程请求（合并后）。
         for (const auto& item : data.crossProcess)
         {
             requests.push_back(json::JsonValue::makeObject(Object{
                 {"actor_pid", Num(item.actorPid)},
+                {"actor_creation", Big(item.actorCreation)},
                 {"actor_name", Str(item.actorName)},
                 {"target_pid", Num(item.targetPid)},
+                {"target_creation", Big(item.targetCreation)},
                 {"target_tid", Num(item.targetTid)},
                 {"target_name", Str(item.targetName)},
                 {"api", Str(item.api)},
-                {"kind", json::JsonValue::makeInt(item.kind)}}));
+                {"kind", json::JsonValue::makeInt(item.kind)},
+                {"count", Num(item.count)}}));
+        }
+        Array self; // 同进程操作（合并后）。
+        for (const auto& item : data.selfOperations)
+        {
+            self.push_back(json::JsonValue::makeObject(Object{
+                {"pid", Num(item.pid)},
+                {"name", Str(item.name)},
+                {"api", Str(item.api)},
+                {"kind", json::JsonValue::makeInt(item.kind)},
+                {"count", Num(item.count)}}));
         }
         return json::JsonValue::makeObject(Object{
             {"nodes", json::JsonValue::makeArray(std::move(nodes))},
             {"nodes_truncated", Flag(data.processesTruncated)},
             {"cross_process", json::JsonValue::makeArray(std::move(requests))},
             {"cross_process_total", Num(data.crossProcessTotal)},
-            {"cross_process_limit", Num(kReportCrossProcessLimit)}});
+            {"cross_process_limit", Num(kReportCrossProcessLimit)},
+            {"self_operations", json::JsonValue::makeArray(std::move(self))},
+            {"self_operation_total", Num(data.selfOperationTotal)}});
     }
 
     // TimelineJson：时间线。
@@ -360,6 +429,7 @@ namespace
                 {"category", Str(row.category)},
                 {"operation_class", Str(row.operationClass)},
                 {"count", Num(row.count)},
+                {"notable", Num(row.notable)},
                 {"operations", json::JsonValue::makeObject(std::move(operations))}}));
         }
         return json::JsonValue::makeObject(Object{
@@ -367,47 +437,172 @@ namespace
             {"network_flows", Num(data.networkFlows)}});
     }
 
-    // IocJson：各类 IOC 完整清单。
+    // IocJson：各类 IOC 完整清单（含常见活动；监控自身只给计数）。
     json::JsonValue IocJson(const ReportData& data)
     {
         Object kinds; // 种类 → 清单。
         kinds.emplace_back("limit_per_kind", Num(data.iocLimit));
+        kinds.emplace_back("routine_limit_per_kind", Num(kReportRoutinePerKind));
         for (std::size_t index = 0; index < kReportIocKindCount; ++index)
         {
             const auto& list = data.iocs[index]; // 一类 IOC。
             Array entries; // 条目。
             for (const auto& entry : list.entries)
             {
-                Array pids; // 强归属 PID。
-                for (const auto pid : entry.pids)
-                {
-                    pids.push_back(Num(pid));
-                }
-                Array weakPids; // 推测归属 PID。
-                for (const auto pid : entry.weakPids)
-                {
-                    weakPids.push_back(Num(pid));
-                }
                 entries.push_back(json::JsonValue::makeObject(Object{
                     {"value", Str(entry.value)},
                     {"value_truncated", Flag(entry.valueTruncated)},
+                    {"aliases", List(entry.aliases)},
+                    {"relevance", Str(entry.relevance)},
+                    {"reason", OptionalText(entry.reason)},
                     {"count", Num(entry.count)},
                     {"first_seen_utc", Utc(entry.firstUtc)},
-                    {"pids", json::JsonValue::makeArray(std::move(pids))},
-                    {"inferred_pids", json::JsonValue::makeArray(std::move(weakPids))},
+                    {"pids", Pids(entry.pids)},
+                    {"inferred_pids", Pids(entry.weakPids)},
                     {"pids_truncated", Flag(entry.pidsTruncated)},
+                    {"operation_classes", List(entry.operationClasses)},
                     {"operations", List(entry.operations)},
-                    {"details", List(entry.details)}}));
+                    {"sources", List(entry.sources)},
+                    {"details", List(entry.details)},
+                    {"scope", OptionalText(entry.scope)},
+                    {"persistence", Flag(entry.persistence)}}));
+            }
+            Object reasons; // 常见活动：原因 → 条目数。
+            for (const auto& [reason, count] : list.routineByReason)
+            {
+                reasons.emplace_back(reason.toStdString(), Num(count));
             }
             kinds.emplace_back(ReportIocKindKey(static_cast<ReportIocKind>(index)).toStdString(),
                 json::JsonValue::makeObject(Object{{"entries", json::JsonValue::makeArray(std::move(entries))},
-                    {"dropped_occurrences", Num(list.dropped)}}));
+                    {"dropped_occurrences", Num(list.dropped)},
+                    {"routine_dropped_occurrences", Num(list.routineDropped)},
+                    {"routine_entries_by_reason", json::JsonValue::makeObject(std::move(reasons))},
+                    {"instrumentation_excluded_occurrences", Num(list.instrumentation)}}));
         }
         return json::JsonValue::makeObject(std::move(kinds));
     }
+
+    // NetworkJson：网络请求、对端与域名解析。
+    json::JsonValue NetworkJson(const ReportData& data)
+    {
+        Array requests; // 请求。
+        for (const auto& request : data.network.requests)
+        {
+            requests.push_back(json::JsonValue::makeObject(Object{
+                {"pid", Num(request.pid)},
+                {"process_name", Str(request.processName)},
+                {"api", Str(request.api)},
+                {"method", OptionalText(request.method)},
+                {"host", OptionalText(request.host)},
+                {"port", request.port != 0 ? Num(request.port) : Null()},
+                {"path", Str(request.path)},
+                {"host_source", Str(request.hostSource)},
+                {"count", Num(request.count)},
+                {"sends", Num(request.sends)},
+                {"body_bytes", Num(request.bodyBytes)},
+                {"first_utc", Utc(request.firstUtc)},
+                {"last_utc", Utc(request.lastUtc)}}));
+        }
+        Array endpoints; // 对端。
+        for (const auto& endpoint : data.network.endpoints)
+        {
+            endpoints.push_back(json::JsonValue::makeObject(Object{
+                {"address", Str(endpoint.address)},
+                {"port", endpoint.port != 0 ? Num(endpoint.port) : Null()},
+                {"scope", Str(endpoint.scope)},
+                {"protocols", List(endpoint.protocols)},
+                {"directions", List(endpoint.directions)},
+                {"sources", List(endpoint.sources)},
+                {"pids", Pids(endpoint.pids)},
+                {"pid_inferred", Flag(endpoint.weakPid)},
+                {"count", Num(endpoint.count)},
+                {"first_utc", Utc(endpoint.firstUtc)}}));
+        }
+        Array dns; // 域名解析。
+        for (const auto& query : data.network.dns)
+        {
+            dns.push_back(json::JsonValue::makeObject(Object{
+                {"name", Str(query.name)},
+                {"valid_host_name", Flag(query.validName)},
+                {"count", Num(query.count)},
+                {"first_utc", Utc(query.firstUtc)},
+                {"pids", Pids(query.pids)}}));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"requests", json::JsonValue::makeArray(std::move(requests))},
+            {"endpoints", json::JsonValue::makeArray(std::move(endpoints))},
+            {"dns", json::JsonValue::makeArray(std::move(dns))},
+            {"truncated", Flag(data.network.truncated)},
+            {"limit", Num(kReportNetworkLimit)}});
+    }
+
+    // ActivityJson：活动图（每个桶各类别的事件数）。
+    json::JsonValue ActivityJson(const ReportData& data)
+    {
+        const auto& activity = data.activity; // 活动图。
+        Array categories; // 类别键（counts 每行的列顺序）。
+        for (std::size_t index = 0; index < kReportActivityCategories; ++index)
+        {
+            categories.push_back(Str(ReportActivityCategoryKey(index)));
+        }
+        Array counts; // 每桶计数。
+        for (const auto& bucket : activity.counts)
+        {
+            Array row; // 一个桶。
+            for (const auto value : bucket)
+            {
+                row.push_back(Num(value));
+            }
+            counts.push_back(json::JsonValue::makeArray(std::move(row)));
+        }
+        Array notable; // 每桶值得关注的事件数。
+        for (const auto value : activity.notable)
+        {
+            notable.push_back(Num(value));
+        }
+        Array hits; // 每桶规则命中数。
+        for (const auto value : activity.hits)
+        {
+            hits.push_back(Num(value));
+        }
+        return json::JsonValue::makeObject(Object{
+            {"start_utc", Utc(activity.startUtc)},
+            {"bucket_ms", Num(activity.bucket100ns / 10000ULL)},
+            {"categories", json::JsonValue::makeArray(std::move(categories))},
+            {"counts", json::JsonValue::makeArray(std::move(counts))},
+            {"notable", json::JsonValue::makeArray(std::move(notable))},
+            {"rule_hits", json::JsonValue::makeArray(std::move(hits))}});
+    }
+
+    // HighlightsJson：行为要点。
+    json::JsonValue HighlightsJson(const ReportData& data)
+    {
+        Array items; // 要点。
+        for (const auto& highlight : data.highlights)
+        {
+            items.push_back(json::JsonValue::makeObject(Object{
+                {"key", Str(highlight.key)},
+                {"severity", highlight.severity >= 0 ? Str(ReportSeverityKey(highlight.severity)) : Null()},
+                {"count", Num(highlight.count)},
+                {"occurrences", Num(highlight.occurrences)},
+                {"samples", List(highlight.samples)}}));
+        }
+        return json::JsonValue::makeArray(std::move(items));
+    }
+
+    // VolumeMapJson：从采样推出的卷映射。
+    json::JsonValue VolumeMapJson(const ReportData& data)
+    {
+        Object map; // 设备卷名 → 盘符。
+        for (const auto& [volume, drive] : data.volumeMap)
+        {
+            map.emplace_back(volume.toStdString(), Str(drive));
+        }
+        return json::JsonValue::makeObject(std::move(map));
+    }
 }
 
-// 组装完整文档：身份 → 判定 → 覆盖范围 → 目标 → 监控方式 → 进程 → 时间线 → 规则 → 汇总 → IOC。
+// 组装完整文档：身份 → 判定 → 要点 → 覆盖范围 → 目标 → 监控方式 → 进程 → 网络 → 活动图 → 时间线 → 规则 → 汇总 → IOC。
 json::JsonValue BuildBehaviorReportJson(const ReportData& data)
 {
     return json::JsonValue::makeObject(Object{
@@ -419,10 +614,14 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
             {"level", Str(ReportVerdictKey(data.verdict))},
             {"incomplete", Flag(data.incomplete)},
             {"basis", json::JsonValue::makeString("highest-matched-rule-severity")}})},
+        {"highlights", HighlightsJson(data)},
         {"coverage", CoverageJson(data.coverage)},
-        {"target", TargetJson(data.target)},
+        {"volume_map", VolumeMapJson(data)},
+        {"target", TargetJson(data)},
         {"capture", CaptureJson(data.capture)},
         {"processes", ProcessJson(data)},
+        {"network", NetworkJson(data)},
+        {"activity", ActivityJson(data)},
         {"timeline", TimelineJson(data)},
         {"rules", RulesJson(data)},
         {"behavior_summary", SummaryJson(data)},

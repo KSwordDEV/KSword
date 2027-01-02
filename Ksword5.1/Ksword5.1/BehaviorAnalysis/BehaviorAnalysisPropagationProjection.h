@@ -37,6 +37,10 @@ namespace ks::behavior_analysis
         std::vector<Ksword::Evidence::NativeExecutionHistoryEntry> observations; // 精确匹配的原生来源。
     };
 
+    // 单行投影：输入一条已核验的原行，输出这条请求自身声明的发起方、目标与种类（与图内同一判据）；
+    // 没有明确目标的普通 API、缺强身份或失败的创建请求返回空。报告按行判断“同一进程还是跨进程”时使用。
+    std::optional<PropagationRelation> ProjectPropagationRequest(const SegmentRow& row);
+
     // 纯值投影：输入已核验快照，输出所有保留请求与独立历史，不发起I/O。
     // 执行请求归一复用ReadNativeExecutionRequest；图内kind5保持进程创建，AACR1独立映射为kind6。
     // isCanceled沿用原读档令牌；取消返回空草稿，调用方不得发布为成功空关系。

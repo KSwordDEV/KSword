@@ -80,23 +80,57 @@ bool ValidId(std::string_view value)
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._") == value.npos;
 }
 
+// EntryError：拼出可定位的条目诊断码 <code>/<分组>/<第几条，从 1 开始>[/<附加>]。
+// 分组名来自源码常量，附加部分只允许已通过 ValidId 的规则 ID 或固定字段名，保证码里不出现 “/”。
+std::string EntryError(std::string_view code, std::string_view group, std::size_t position, std::string_view extra = {})
+{
+    std::string result(code); // 诊断码。
+    result += '/';
+    result += group;
+    result += '/';
+    result += std::to_string(position);
+    if (!extra.empty()) {
+        result += '/';
+        result += extra;
+    }
+    return result;
+}
+
 // 校验数组及表达式，任一错误均由调用方丢弃整份数据库。
+// 入参 group：分组名（grouped / by-category / behaviorRules / sandboxRules），只用于拼诊断码，
+// 让界面与 CLI 能直接指出是哪个分组的第几条、缺哪个字段或哪个规则 ID 重复。
 std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
-    std::set<std::string>& ids, std::vector<ApiPresetDefinition>& definitions, std::string_view profile)
+    std::set<std::string>& ids, std::vector<ApiPresetDefinition>& definitions, std::string_view profile,
+    std::string_view group)
 {
     const auto* rows = value ? value->asArray() : nullptr; // 文件顺序用于选择行为释义。
     if (!rows || (!behavior && rows->empty())) {
-        return "rules-profile-invalid-list";
+        return "rules-profile-invalid-list/" + std::string(group);
     }
+    std::size_t position = 0; // 当前条目在分组里的序号（从 1 开始，与 JSON 编辑器里数出来的一致）。
     for (const auto& row : *rows) {
+        ++position;
         ApiPresetDefinition rule; // 完整解析和类型校验后才进入数据库。
         auto& text = rule.description;
-        if (!ReadText(row, "ruleId", text.ruleId) || !ValidId(text.ruleId) || !ids.insert(text.ruleId).second ||
-            !ReadText(row, "predicate", rule.predicate) || !ReadText(row, "summary", text.summary)) {
-            return "rules-profile-invalid-entry";
+        // 1) 规则 ID：缺失、含非法字符、与已读规则重复分别报告。
+        if (!ReadText(row, "ruleId", text.ruleId)) {
+            return EntryError("rules-profile-invalid-entry", group, position, "ruleId");
+        }
+        if (!ValidId(text.ruleId)) {
+            return EntryError("rules-profile-invalid-rule-id", group, position);
+        }
+        if (!ids.insert(text.ruleId).second) {
+            return EntryError("rules-profile-duplicate-rule-id", group, position, text.ruleId);
+        }
+        // 2) 条件与说明：缺哪个字段就报哪个。
+        if (!ReadText(row, "predicate", rule.predicate)) {
+            return EntryError("rules-profile-invalid-entry", group, position, "predicate");
+        }
+        if (!ReadText(row, "summary", text.summary)) {
+            return EntryError("rules-profile-invalid-entry", group, position, "summary");
         }
         if (row.find("summaryZh") && !ReadText(row, "summaryZh", text.summaryZh)) {
-            return "rules-profile-invalid-entry";
+            return EntryError("rules-profile-invalid-entry", group, position, "summaryZh");
         }
         if (const auto* source = row.find("source"))
         {
@@ -107,7 +141,7 @@ std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
                 text.sourceFileSha256.find_first_not_of("0123456789abcdef") != std::string::npos ||
                 !ReadText(*source, "scope", text.sourceScope) || text.sourceScope != "api.call/ksword-api-call-v1")
             {
-                return "rules-profile-invalid-source";
+                return "rules-profile-invalid-source/" + text.ruleId;
             }
             text.sourceMetadata = *source; // 原摘要、事件选择和未支持分支随目录及每条命中一同保留。
         }
@@ -117,7 +151,7 @@ std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
             if (!behavior || !ReadText(row, "evidence", text.evidence) ||
                 (text.evidence != "reported-api-return" && text.evidence != "reported-executable-memory-candidate" &&
                  text.evidence != "reported-cross-process-request")) {
-                return "rules-profile-invalid-evidence";
+                return "rules-profile-invalid-evidence/" + text.ruleId;
             }
         }
         auto result = PreparePredicateExpression(rule.predicate, Phase::Observation, behavior ?
@@ -172,14 +206,20 @@ std::string ReadOriginalRules(const Evidence::JsonValue& group, ApiPresetDatabas
     database.sandboxOriginalSource = Evidence::JsonValue::makeObject(std::move(source));
     auto prepared = std::make_shared<std::vector<SandboxBehaviorRulePtr>>();
     prepared->reserve(rows->size());
+    std::size_t position = 0; // 当前原规则在 document.rules 里的序号（从 1 开始）。
     for (const auto& row : *rows)
     {
+        ++position;
         std::string id;
-        if (!ReadText(row, "id", id) || !ValidId(id) ||
-            !database.sandboxOriginalRuleIds.insert(id).second ||
+        // 缺失或含非法字符时只能报序号；重复时报出重复的编号，便于在 JSON 里直接搜到。
+        if (!ReadText(row, "id", id) || !ValidId(id))
+        {
+            return EntryError("rules-profile-invalid-sandbox-original-id", "sandboxOriginalRules", position);
+        }
+        if (!database.sandboxOriginalRuleIds.insert(id).second ||
             !ids.insert("ksword.sandbox.original." + id).second)
         {
-            return "rules-profile-invalid-sandbox-original-id";
+            return EntryError("rules-profile-invalid-sandbox-original-id", "sandboxOriginalRules", position, id);
         }
         auto rule = PrepareSandboxBehaviorRule(row); // 不支持的条件留在单条准备诊断，不令整库静默缺规则。
         if (!rule)
@@ -957,18 +997,19 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
         }
         for (const auto& [profile, target] : {std::pair{"grouped", &database.profiles[0]},
                  std::pair{"by-category", &database.profiles[1]}}) {
-            if (auto error = ReadPresets(profiles->find(profile), false, ids, *target, database.expressionProfile); !error.empty()) {
+            if (auto error = ReadPresets(profiles->find(profile), false, ids, *target, database.expressionProfile, profile);
+                !error.empty()) {
                 return ProfileError(std::move(error));
             }
         }
         if (auto error = ReadPresets(json.value.find("behaviorRules"), true, ids, database.behaviorRules,
-            database.expressionProfile); !error.empty()) {
+            database.expressionProfile, "behaviorRules"); !error.empty()) {
             return ProfileError(std::move(error));
         }
         if (const auto* sandbox = json.value.find("sandboxRules"))
         {
-            if (auto error = ReadPresets(sandbox, true, ids, database.sandboxRules, database.expressionProfile);
-                !error.empty())
+            if (auto error = ReadPresets(sandbox, true, ids, database.sandboxRules, database.expressionProfile,
+                "sandboxRules"); !error.empty())
             {
                 return ProfileError(std::move(error));
             }

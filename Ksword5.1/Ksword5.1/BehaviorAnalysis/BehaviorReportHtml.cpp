@@ -2,14 +2,16 @@
 
 #include <QChar>
 
+#include <algorithm>
 #include <utility>
 
 // ============================================================
 // BehaviorReportHtml.cpp
-// 作用：HTML 报告的转义出口、书写器、内嵌样式、页头、“概要与结论”和“技术信息”两节，以及整份文档的组装。
+// 作用：HTML 报告的转义出口、书写器、共用单元格、内嵌样式、页头、“技术信息”一节与整份文档的组装。
 // 约定：
-// - 源码里的标记字面量一律以 '<' 开头，样本内容只经 ReportHtmlText / Writer::value 进入元素文本；
-// - 不输出 <script>，CSP 禁止一切外部资源；固定浅色、打印友好；级别用文字 + 颜色双编码。
+// - 源码里的标记字面量一律以 '<' 开头，样本内容只经 ReportHtmlText / Writer::value 进入元素文本或属性；
+// - 不输出 <script>，CSP 禁止一切外部资源；图表是内嵌 SVG，悬停说明用 <title>，不依赖脚本；
+// - 固定浅色、打印友好；级别与类别都用文字 + 颜色双编码，颜色只画在圆点、色块上，文字用正文颜色。
 // ============================================================
 
 namespace ks::behavior_analysis::report
@@ -17,32 +19,38 @@ namespace ks::behavior_analysis::report
 namespace
 {
     // kStyleSheet：内嵌样式（系统字体、浅色、打印时去背景、表头重复、行不跨页）。
+    // 类别颜色按固定顺序取自已校验的分类色板（文件、注册表、网络、进程、服务、内存、线程），“其他”用中性灰。
     const char kStyleSheet[] = R"KSCSS(
-:root{color-scheme:light}
+:root{color-scheme:light;--surface:#fff;--page:#f4f5f7;--ink:#191919;--ink2:#5b6475;--grid:#e7e7e7;--axis:#c2c2c2;
+--accent:#257de0;--context:#b8bec9;--crit:#dc3c3d;--soft:#f6f7fa;--link:#2452b8}
 *{box-sizing:border-box}
-body{margin:0;background:#f4f5f7;color:#1d2330;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
-main{max-width:1180px;margin:0 auto;padding:24px}
-header,section{background:#fff;border-radius:8px;padding:20px 24px;margin:0 0 16px}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px}
+header,section{background:var(--surface);border-radius:8px;padding:20px 24px;margin:0 0 16px}
 h1{font-size:22px;margin:0 0 6px}
 h2{font-size:18px;margin:0 0 12px;padding-bottom:6px;border-bottom:1px solid #d9dde5}
-h3{font-size:15px;margin:18px 0 8px}
+h3{font-size:15px;margin:20px 0 8px}
 h4{font-size:14px;margin:0 0 6px}
 p{margin:4px 0}
-.meta{color:#5b6475;font-size:13px}
+a{color:var(--link)}
+.meta{color:var(--ink2);font-size:13px}
 nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:13px}
-nav a{color:#2452b8;text-decoration:none}
+nav a{text-decoration:none}
 table{border-collapse:collapse;width:100%;margin:6px 0 10px;font-size:13px}
-th,td{border:1px solid #dfe3ea;padding:5px 8px;text-align:left;vertical-align:top}
-thead th{background:#eef1f6}
-table.kv>tbody>tr>th{width:190px;background:#f6f7fa;font-weight:600}
+th,td{border-bottom:1px solid var(--grid);padding:6px 8px;text-align:left;vertical-align:top}
+thead th{background:var(--soft);color:var(--ink2);font-weight:600;border-bottom:1px solid var(--axis)}
+tbody tr:hover{background:#fafbfc}
+table.kv>tbody>tr>th{width:170px;color:var(--ink2);font-weight:600}
 table.inner{margin:0;width:auto}
 table.inner td{border:none;padding:0 16px 0 0}
 .v{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;font-family:Consolas,"Courier New",monospace;font-size:12.5px}
-.num{text-align:right;white-space:nowrap}
-.small{color:#5b6475;font-size:12px}
-.note,.note-warn{color:#4a5263;background:#f6f7fa;border-left:3px solid #9aa3b5;padding:6px 10px;margin:8px 0;font-size:13px}
+.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.small,.muted{color:var(--ink2);font-size:12px}
+.alias{display:block;color:var(--ink2);font-size:11.5px}
+.note,.note-warn{color:#4a5263;background:var(--soft);border-left:3px solid #9aa3b5;padding:6px 10px;margin:8px 0;font-size:13px}
 .note-warn{border-left-color:#c27b00;background:#fff8e8;color:#5a3d00}
-.verdict-sev3,.verdict-sev2,.verdict-sev1,.verdict-sev0,.verdict-clear{padding:14px 16px;border-radius:8px;border:2px solid;margin-bottom:12px;font-size:18px;font-weight:700}
+.verdict-sev3,.verdict-sev2,.verdict-sev1,.verdict-sev0,.verdict-clear{padding:12px 16px;border-radius:8px;border:2px solid;margin-bottom:12px;font-size:18px;font-weight:700}
+.verdict-sub{display:block;font-size:13px;font-weight:400;margin-top:2px}
 .badge-sev3,.badge-sev2,.badge-sev1,.badge-sev0{display:inline-block;padding:0 8px;border-radius:10px;font-size:12px;font-weight:600;border:1px solid;white-space:nowrap}
 .verdict-sev3,.badge-sev3{color:#a11616;border-color:#d64545;background:#fdecec}
 .verdict-sev2,.badge-sev2{color:#8a4b00;border-color:#d98a1c;background:#fff3e0}
@@ -50,14 +58,44 @@ table.inner td{border:none;padding:0 16px 0 0}
 .verdict-sev0,.badge-sev0{color:#3f4a5c;border-color:#9aa3b5;background:#f1f3f7}
 .verdict-clear{color:#1f5f3a;border-color:#5aa77a;background:#eaf6ef}
 .trunc{color:#8a4b00;font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-size:12px;white-space:normal}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:4px 0 16px}
+.tile{background:var(--soft);border-radius:8px;padding:10px 14px}
+.tile .k{display:block;color:var(--ink2);font-size:12.5px}
+.tile .n{display:block;font-size:24px;font-weight:600;line-height:1.3}
+.tile .s{display:block;color:var(--ink2);font-size:12px}
+.cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:24px}
+@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+ul.hl{list-style:none;padding:0;margin:0}
+ul.hl li{padding:8px 0 8px 14px;border-bottom:1px solid var(--grid);position:relative}
+ul.hl li::before{content:"";position:absolute;left:0;top:15px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+ul.hl li.sev3::before{background:var(--crit)}
+ul.hl li.quiet::before{background:var(--context)}
+ul.hl .ex{display:block;font-family:Consolas,"Courier New",monospace;font-size:12.5px;color:var(--ink2);overflow-wrap:anywhere}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:0}
+.chip{display:inline-block;padding:0 7px;margin:1px 2px 1px 0;border-radius:9px;font-size:12px;background:#eef1f6;color:#3f4a5c;white-space:nowrap}
+.chip-warn{background:#fff3e0;color:#8a4b00}
+.ibar{display:inline-block;width:64px;height:6px;background:#eef1f6;border-radius:3px;vertical-align:middle;margin-left:8px}
+.ibar>span{display:block;height:6px;border-radius:0 3px 3px 0;background:var(--accent)}
+.chart svg{display:block;width:100%;height:auto}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--ink2);margin:6px 0 2px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.cbar{display:grid;grid-template-columns:130px minmax(0,1fr) 96px;align-items:center;gap:10px;margin:5px 0;font-size:13px}
+.track{display:flex;gap:2px;height:12px}
+.seg{height:12px;min-width:0}
+.seg:last-child{border-radius:0 4px 4px 0}
+.seg.n{background:var(--accent)}
+.seg.r{background:var(--context)}
+details{margin:8px 0}
+summary{cursor:pointer;color:var(--link);font-size:13.5px}
+tr.hit td:first-child{box-shadow:inset 3px 0 0 var(--crit)}
 ul.tree{list-style:none;padding-left:20px;margin:2px 0;border-left:1px dotted #c3c9d4}
 ul.treeroot{list-style:none;padding-left:0;margin:4px 0}
-ul.tree li,ul.treeroot li{margin:3px 0}
+ul.tree li,ul.treeroot li{margin:4px 0}
 .pname{font-weight:600}
-.targetmark{color:#2452b8;font-weight:700}
-.hit{border:1px solid #dfe3ea;border-radius:8px;padding:10px 12px;margin:8px 0;break-inside:avoid}
+.targetmark{color:var(--link);font-weight:700}
+.hit{border:1px solid var(--grid);border-radius:8px;padding:10px 12px;margin:8px 0;break-inside:avoid}
 ol.basis{margin:4px 0;padding-left:22px}
-footer{color:#5b6475;font-size:12px;text-align:center;padding:8px 0 16px}
+footer{color:var(--ink2);font-size:12px;text-align:center;padding:8px 0 16px}
 @page{size:A4;margin:14mm}
 @media print{
 body{background:#fff;font-size:11pt}
@@ -65,11 +103,11 @@ main{max-width:none;padding:0}
 header,section{padding:0;margin:0 0 14px;border-radius:0}
 nav{display:none}
 thead{display:table-header-group}
-tr,.hit,li{break-inside:avoid}
+tr,.hit,li,.tile{break-inside:avoid}
 h2,h3,h4{break-after:avoid}
 section{break-before:page}
 section#summary{break-before:auto}
-.note,.note-warn,thead th,table.kv>tbody>tr>th{background:none}
+.note,.note-warn,thead th{background:none}
 }
 )KSCSS";
 
@@ -108,76 +146,6 @@ section#summary{break-before:auto}
         return languageId;
     }
 
-    // VerdictSource：判定的中文源文与样式类。
-    std::pair<QString, QString> VerdictSource(ReportVerdict verdict)
-    {
-        switch (verdict)
-        {
-        case ReportVerdict::High: return {QStringLiteral("发现高危行为"), QStringLiteral("verdict-sev3")};
-        case ReportVerdict::Medium: return {QStringLiteral("发现可疑行为"), QStringLiteral("verdict-sev2")};
-        case ReportVerdict::Low: return {QStringLiteral("发现低危行为"), QStringLiteral("verdict-sev1")};
-        case ReportVerdict::Hint: return {QStringLiteral("有规则提示"), QStringLiteral("verdict-sev0")};
-        case ReportVerdict::NoHits: return {QStringLiteral("未命中规则"), QStringLiteral("verdict-clear")};
-        case ReportVerdict::RulesNotRun: break;
-        }
-        return {QStringLiteral("规则没有运行"), QStringLiteral("verdict-sev0")};
-    }
-
-    // TargetSourceLabel：目标来源键转中文源文。
-    QString TargetSourceLabel(const QString& key)
-    {
-        const auto text = html::LookupSource(html::kTargetSourceTexts, key); // 登记的源文。
-        return text.isEmpty() ? QStringLiteral("未记录") : text;
-    }
-
-    // SkipReasonText：没有计算哈希的原因（已翻译，未转义）。
-    QString SkipReasonText(const html::Writer& writer, const ReportFileFacts& file)
-    {
-        const auto source = html::LookupSource(html::kSkipReasonTexts, file.skipReason); // 登记的源文。
-        QString text = writer.tr(source.isEmpty() ? QStringLiteral("未知") : source); // 原因文字。
-        if (file.error != 0)
-        {
-            text = writer.tr(QStringLiteral("%1（错误 %2）")).arg(text).arg(file.error);
-        }
-        return text;
-    }
-
-    // SignatureText：签名结论（已翻译，未转义）。
-    QString SignatureText(const html::Writer& writer, const ReportFileFacts& file)
-    {
-        if (!file.signatureEvaluated)
-        {
-            return writer.tr(QStringLiteral("签名没有校验"));
-        }
-        if (!file.hasSignature)
-        {
-            return writer.tr(QStringLiteral("没有签名"));
-        }
-        const auto publisher = file.publisher.isEmpty() ? writer.tr(QStringLiteral("发布者未知")) : file.publisher; // 发布者。
-        return file.trusted ? writer.tr(QStringLiteral("有签名，系统信任（%1）")).arg(publisher)
-            : writer.tr(QStringLiteral("有签名，系统不信任（%1）")).arg(publisher);
-    }
-
-    // MethodText：监控方式（已翻译，未转义）。
-    QString MethodText(const html::Writer& writer, const ReportCapture& capture)
-    {
-        const auto source = html::LookupSource(html::kMethodTexts, capture.methodKey); // 登记的源文。
-        QString text = writer.tr(source.isEmpty() ? QStringLiteral("未知") : source); // 方式名。
-        if (capture.mixedEtw)
-        {
-            text += QStringLiteral(" · ") + writer.tr(QStringLiteral("另采集 ETW"));
-        }
-        if (capture.network)
-        {
-            text += QStringLiteral(" · ") + writer.tr(QStringLiteral("另采集网络流量"));
-        }
-        if (capture.multiProcess)
-        {
-            text += QStringLiteral(" · ") + writer.tr(QStringLiteral("多进程"));
-        }
-        return text;
-    }
-
     // LaneLabel：通道名（已翻译，未转义）。
     QString LaneLabel(const html::Writer& writer, Ksword::BehaviorAnalysis::ProjectEvidenceLane lane, const QString& primaryKind)
     {
@@ -196,198 +164,46 @@ section#summary{break-before:auto}
         return writer.tr(QStringLiteral("其他记录（%1）")).arg(ReportLaneKey(lane));
     }
 
-    // EndText：读取终态说明（已翻译，未转义）。
-    QString EndText(const html::Writer& writer, SegmentEnd end)
-    {
-        switch (end)
-        {
-        case SegmentEnd::Complete: return writer.tr(QStringLiteral("采样已完整读取并核验。"));
-        case SegmentEnd::IncompleteSample: return writer.tr(QStringLiteral("采样还没有结束，报告只包含已保存并核验的部分。"));
-        case SegmentEnd::Truncated: return writer.tr(QStringLiteral("采样文件末尾不完整，报告只包含之前已核验的部分。"));
-        case SegmentEnd::Invalid: return writer.tr(QStringLiteral("采样数据有损坏，报告只包含损坏位置之前的部分。"));
-        case SegmentEnd::InvalidCheckpoint: return writer.tr(QStringLiteral("采样检查点无法核验，报告只包含之前已核验的部分。"));
-        case SegmentEnd::PreviewLimit: return writer.tr(QStringLiteral("读取达到上限，报告只包含前一部分。"));
-        default: break;
-        }
-        return writer.tr(QStringLiteral("采样没有完整读取（%1）。")).arg(ReportEndKey(end));
-    }
-
     // AppendHeader：标题、采样与项目、生成时间、目录。
     void AppendHeader(html::Writer& writer, const ReportData& data)
     {
         const auto& identity = data.identity; // 身份。
         writer.raw(QStringLiteral("<header><h1>") + writer.label(QStringLiteral("KSword 行为分析报告")) + QStringLiteral("</h1>\n"));
         writer.raw(QStringLiteral("<p class=\"meta\">") + writer.text(writer.tr(QStringLiteral("采样：%1")).arg(identity.sampleTitle))
-            + QStringLiteral("</p>\n"));
-        writer.raw(QStringLiteral("<p class=\"meta\">") + writer.text(writer.tr(QStringLiteral("项目：%1")).arg(identity.projectTitle))
-            + QStringLiteral("</p>\n"));
-        writer.raw(QStringLiteral("<p class=\"meta\">") + writer.text(writer.tr(QStringLiteral("生成时间：%1"))
-            .arg(ReportFiletimeText(identity.generatedUtc))) + QStringLiteral("</p>\n"));
+            + QStringLiteral(" · ") + writer.text(writer.tr(QStringLiteral("项目：%1")).arg(identity.projectTitle)) + QStringLiteral("</p>\n"));
+        QString generated = writer.tr(QStringLiteral("生成时间：%1")).arg(ReportFiletimeText(identity.generatedUtc)); // 生成时间行。
         if (!identity.productVersion.isEmpty())
         {
-            writer.raw(QStringLiteral("<p class=\"meta\">") + writer.text(writer.tr(QStringLiteral("KSword 版本：%1"))
-                .arg(identity.productVersion)) + QStringLiteral("</p>\n"));
+            generated += QStringLiteral(" · ") + writer.tr(QStringLiteral("KSword 版本：%1")).arg(identity.productVersion);
         }
+        writer.raw(QStringLiteral("<p class=\"meta\">") + writer.text(generated) + QStringLiteral("</p>\n"));
         // 目录：锚点是固定标识，不含样本内容。
-        writer.raw(QStringLiteral("<nav><a href=\"#summary\">") + writer.label(QStringLiteral("概要与结论"))
-            + QStringLiteral("</a><a href=\"#process\">") + writer.label(QStringLiteral("进程树与时间线"))
-            + QStringLiteral("</a><a href=\"#rules\">") + writer.label(QStringLiteral("规则命中与证据"))
-            + QStringLiteral("</a><a href=\"#iocs\">") + writer.label(QStringLiteral("行为汇总与 IOC"))
-            + QStringLiteral("</a><a href=\"#technical\">") + writer.label(QStringLiteral("技术信息"))
-            + QStringLiteral("</a></nav></header>\n"));
+        const std::pair<const char*, QString> links[] = {
+            {"summary", QStringLiteral("概要")},
+            {"activity", QStringLiteral("活动概览")},
+            {"timeline", QStringLiteral("时间线")},
+            {"network", QStringLiteral("网络")},
+            {"process", QStringLiteral("进程")},
+            {"rules", QStringLiteral("规则命中")},
+            {"objects", QStringLiteral("文件与系统活动")},
+            {"iocs", QStringLiteral("IOC 清单")},
+            {"technical", QStringLiteral("技术信息")}}; // 锚点与标题。
+        QString nav = QStringLiteral("<nav>"); // 目录。
+        for (const auto& [anchor, title] : links)
+        {
+            nav += QStringLiteral("<a href=\"#") + QLatin1String(anchor) + QStringLiteral("\">") + writer.label(title) + QStringLiteral("</a>");
+        }
+        writer.raw(nav + QStringLiteral("</nav></header>\n"));
     }
 
-    // AppendTargetRows：监控目标、命令行、哈希与签名。
-    void AppendTargetRows(html::Writer& writer, const ReportData& data)
-    {
-        const auto& target = data.target; // 目标。
-        const auto unknown = writer.label(QStringLiteral("未知")); // “未知”。
-        const auto notRecorded = writer.label(QStringLiteral("未记录")); // “未记录”。
-        writer.row(writer.label(QStringLiteral("监控目标")),
-            !target.imagePath.isEmpty() ? writer.value(target.imagePath) : !target.name.isEmpty() ? writer.value(target.name) : notRecorded,
-            true);
-        writer.row(writer.label(QStringLiteral("目标来源")), writer.label(TargetSourceLabel(target.source)));
-        writer.row(writer.label(QStringLiteral("目标 PID")), target.pid != 0 ? QString::number(target.pid) : unknown);
-        if (target.creation != 0)
-        {
-            writer.row(writer.label(QStringLiteral("目标启动时间")), writer.time(target.creation));
-        }
-        writer.row(writer.label(QStringLiteral("命令行")), target.commandLine.isEmpty() ? notRecorded : writer.value(target.commandLine),
-            !target.commandLine.isEmpty());
-        // 哈希与签名：导出时现算，没有计算时写明原因。
-        const auto& file = target.file; // 文件事实。
-        writer.row(writer.text(QStringLiteral("SHA-256")),
-            file.computed ? writer.value(file.sha256) : writer.text(SkipReasonText(writer, file)), file.computed);
-        if (file.computed)
-        {
-            writer.row(writer.label(QStringLiteral("签名")), writer.text(SignatureText(writer, file)));
-        }
-        if (file.size >= 0)
-        {
-            writer.row(writer.label(QStringLiteral("文件大小")), writer.text(writer.tr(QStringLiteral("%1 字节")).arg(file.size)));
-        }
-    }
-
-    // AppendCaptureRows：开始时间、时长、监控方式、目标退出、事件数与命中数。
-    void AppendCaptureRows(html::Writer& writer, const ReportData& data)
-    {
-        const auto& capture = data.capture; // 监控方式与时间。
-        const auto unknown = writer.label(QStringLiteral("未知")); // “未知”。
-        // 1) 开始时间与来源。
-        QString start = capture.startUtc != 0 ? writer.time(capture.startUtc) : unknown; // 开始时间。
-        if (capture.startSource == QLatin1String("startup"))
-        {
-            start += writer.label(QStringLiteral("（取自启动回执）"));
-        }
-        else if (capture.startSource == QLatin1String("first-event"))
-        {
-            start += writer.label(QStringLiteral("（取自第一条事件）"));
-        }
-        else if (capture.startSource == QLatin1String("sample-created"))
-        {
-            start += writer.label(QStringLiteral("（取自采样创建时间）"));
-        }
-        writer.row(writer.label(QStringLiteral("开始时间")), start);
-        // 2) 时长：最后一条事件减开始时间。
-        const bool hasDuration = capture.startUtc != 0 && capture.lastEventUtc >= capture.startUtc; // 能否计算时长。
-        writer.row(writer.label(QStringLiteral("时长")), hasDuration
-            ? writer.text(ReportDurationText((capture.lastEventUtc - capture.startUtc) / 10000ULL))
-                + writer.label(QStringLiteral("（最后一条事件时间减去开始时间）"))
-            : unknown);
-        // 3) 方式、计划时长、目标退出。
-        writer.row(writer.label(QStringLiteral("监控方式")), writer.text(MethodText(writer, capture)));
-        if (capture.requestedDurationMs)
-        {
-            writer.row(writer.label(QStringLiteral("计划时长")), *capture.requestedDurationMs == 0
-                ? writer.label(QStringLiteral("直到手动停止或目标退出"))
-                : writer.text(ReportDurationText(*capture.requestedDurationMs)));
-        }
-        if (capture.targetExited)
-        {
-            const QString exitText = !*capture.targetExited ? writer.tr(QStringLiteral("仍在运行或没有记录"))
-                : capture.exitCode ? writer.tr(QStringLiteral("已退出，退出码 %1")).arg(*capture.exitCode)
-                : writer.tr(QStringLiteral("已退出")); // 退出情况。
-            writer.row(writer.label(QStringLiteral("目标退出")), writer.text(exitText));
-        }
-        // 4) 事件数：各通道行数（含最近窗口以外的记录）。
-        QString lanes = QStringLiteral("<table class=\"inner\"><tbody>"); // 内嵌表。
-        quint64 total = 0; // 合计。
-        for (const auto& lane : data.coverage.lanes)
-        {
-            total += lane.rows;
-            lanes += QStringLiteral("<tr><td>") + writer.text(LaneLabel(writer, lane.lane, data.coverage.primaryLaneKind))
-                + QStringLiteral("</td><td class=\"num\">") + QString::number(lane.rows) + QStringLiteral("</td></tr>");
-        }
-        lanes += QStringLiteral("<tr><td>") + writer.label(QStringLiteral("合计")) + QStringLiteral("</td><td class=\"num\">")
-            + QString::number(total) + QStringLiteral("</td></tr></tbody></table>");
-        writer.row(writer.label(QStringLiteral("事件数")), lanes);
-        writer.row(writer.label(QStringLiteral("规则命中")), writer.text(writer.tr(QStringLiteral("命中规则 %1 条，命中记录 %2 条"))
-            .arg(data.ruleStats.size()).arg(data.hitRowsListed)));
-    }
-
-    // AppendSummarySection：判定、目标、时间、方式、计数，以及数据来源与覆盖范围。
-    void AppendSummarySection(html::Writer& writer, const ReportData& data)
-    {
-        writer.raw(QStringLiteral("<section id=\"summary\"><h2>") + writer.label(QStringLiteral("概要与结论")) + QStringLiteral("</h2>\n"));
-        // 1) 总体判定：只按命中规则的最高级别；数据不完整时加注。
-        const auto [verdictSource, verdictClass] = VerdictSource(data.verdict); // 判定源文与样式。
-        QString verdict = writer.tr(verdictSource); // 判定文字。
-        if (data.incomplete)
-        {
-            verdict += writer.tr(QStringLiteral("（数据不完整）"));
-        }
-        writer.raw(QStringLiteral("<div class=\"%1\">").arg(verdictClass) + writer.text(verdict) + QStringLiteral("</div>\n"));
-        writer.note(writer.label(QStringLiteral("判定只依据命中规则的最高级别。")));
-        if (data.verdict == ReportVerdict::RulesNotRun)
-        {
-            writer.note(data.coverage.behaviorState == SegmentBehaviorState::Failed
-                ? writer.text(writer.tr(QStringLiteral("规则文件没有读取成功（%1）。")).arg(data.coverage.behaviorError))
-                : writer.label(QStringLiteral("这次读取没有运行规则。")), true);
-        }
-        // 2) 概要表。
-        writer.raw(QStringLiteral("<table class=\"kv\"><tbody>\n"));
-        AppendTargetRows(writer, data);
-        AppendCaptureRows(writer, data);
-        writer.raw(QStringLiteral("</tbody></table>\n"));
-        if (data.target.file.computed)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("导出时按当前磁盘文件计算（%1），文件在采样之后可能已被修改。"))
-                .arg(ReportFiletimeText(data.target.file.computedUtc))));
-        }
-        // 3) 数据来源与覆盖范围。
-        const auto& coverage = data.coverage; // 覆盖范围。
-        writer.raw(QStringLiteral("<h3>") + writer.label(QStringLiteral("数据来源与覆盖范围")) + QStringLiteral("</h3>\n"));
-        writer.note(writer.text(EndText(writer, coverage.end)), coverage.end != SegmentEnd::Complete);
-        if (coverage.mixed && coverage.mixed->etwEnd != SegmentEnd::Complete)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("ETW 通道没有完整读取（%1）。")).arg(ReportEndKey(coverage.mixed->etwEnd))), true);
-        }
-        if (coverage.network && coverage.network->end != SegmentEnd::Complete)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("网络通道没有完整读取（%1）。")).arg(ReportEndKey(coverage.network->end))), true);
-        }
-        if (coverage.projectReadFailed)
-        {
-            writer.note(writer.label(QStringLiteral("无法读取项目清单，项目标题与机器标识可能缺失。")), true);
-        }
-        if (coverage.qtArchiveDropped && *coverage.qtArchiveDropped != 0)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("采集时有 %1 条记录没能写入。")).arg(*coverage.qtArchiveDropped)), true);
-        }
-        if (data.capture.apiPlanJson.isEmpty() && data.capture.etwPlanJson.isEmpty())
-        {
-            writer.note(writer.label(QStringLiteral("采样没有保存采集计划，监控方式与计划时长未记录。")));
-        }
-        writer.raw(QStringLiteral("</section>\n"));
-    }
-
-    // AppendTechnicalSection：身份、读取结果、规则身份与原始回执。
+    // AppendTechnicalSection：身份、读取结果、规则身份与原始回执，默认折叠。
     void AppendTechnicalSection(html::Writer& writer, const ReportData& data)
     {
         const auto& identity = data.identity; // 身份。
         const auto& coverage = data.coverage; // 覆盖范围。
         writer.raw(QStringLiteral("<section id=\"technical\"><h2>") + writer.label(QStringLiteral("技术信息")) + QStringLiteral("</h2>\n"));
-        writer.raw(QStringLiteral("<table class=\"kv\"><tbody>\n"));
+        writer.raw(QStringLiteral("<details><summary>") + writer.label(QStringLiteral("展开身份、读取结果与规则版本"))
+            + QStringLiteral("</summary>\n<table class=\"kv\"><tbody>\n"));
         // 1) 身份。
         writer.row(writer.label(QStringLiteral("项目标题")), writer.value(identity.projectTitle));
         writer.row(writer.label(QStringLiteral("项目 UUID")), writer.value(identity.projectId), true);
@@ -424,7 +240,16 @@ section#summary{break-before:auto}
         {
             writer.row(writer.label(QStringLiteral("规则诊断")), writer.value(coverage.behaviorError), true);
         }
-        // 4) 落地文件与采集完整性原文。
+        // 4) 路径换算、落地文件与采集完整性原文。
+        if (!data.volumeMap.empty())
+        {
+            QStringList pairs; // 设备卷 → 盘符。
+            for (const auto& [volume, drive] : data.volumeMap)
+            {
+                pairs.append(volume + QStringLiteral(" → ") + drive);
+            }
+            writer.row(writer.label(QStringLiteral("路径换算")), writer.value(pairs.join(QLatin1Char('\n'))), true);
+        }
         writer.row(writer.label(QStringLiteral("落地文件")), QString::number(coverage.fileArtifacts));
         if (!coverage.fileArtifactError.isEmpty())
         {
@@ -435,17 +260,15 @@ section#summary{break-before:auto}
             writer.row(writer.label(QStringLiteral("采集完整性")), writer.value(coverage.captureIntegrityJson), true);
         }
         writer.raw(QStringLiteral("</tbody></table>\n"));
-        // 5) 各通道行数与 IOC 统计遍历的行数。
-        writer.raw(QStringLiteral("<table><thead><tr><th>") + writer.label(QStringLiteral("通道")) + QStringLiteral("</th><th>")
-            + writer.label(QStringLiteral("记录数")) + QStringLiteral("</th><th>") + writer.label(QStringLiteral("IOC 统计遍历"))
-            + QStringLiteral("</th></tr></thead><tbody>\n"));
+        // 5) 各通道行数与逐行统计遍历的行数。
+        html::TableHead(writer, {writer.label(QStringLiteral("通道")), writer.label(QStringLiteral("记录数")),
+            writer.label(QStringLiteral("逐行统计"))});
         for (const auto& lane : coverage.lanes)
         {
-            writer.raw(QStringLiteral("<tr><td>") + writer.text(LaneLabel(writer, lane.lane, coverage.primaryLaneKind))
-                + QStringLiteral("</td><td class=\"num\">") + QString::number(lane.rows) + QStringLiteral("</td><td class=\"num\">")
-                + QString::number(lane.visited) + QStringLiteral("</td></tr>\n"));
+            writer.raw(QStringLiteral("<tr>") + html::Cell(writer.text(LaneLabel(writer, lane.lane, coverage.primaryLaneKind)))
+                + html::NumCell(lane.rows) + html::NumCell(lane.visited) + QStringLiteral("</tr>\n"));
         }
-        writer.raw(QStringLiteral("</tbody></table>\n</section>\n"));
+        writer.raw(QStringLiteral("</tbody></table>\n</details>\n</section>\n"));
     }
 }
 
@@ -503,6 +326,16 @@ namespace html
     Writer::Writer(const ks::i18n::SourceTextSnapshot& texts)
         : m_texts(texts)
     {
+    }
+
+    const ks::i18n::SourceTextSnapshot& Writer::texts() const
+    {
+        return m_texts;
+    }
+
+    void Writer::setTimeOrigin(quint64 filetime)
+    {
+        m_origin = filetime;
     }
 
     // 翻译固定源文（词条快照在中文界面原样返回）。
@@ -568,6 +401,46 @@ namespace html
         return label(QStringLiteral("未知"));
     }
 
+    // 相对时间：不足一小时写 +M:SS.mmm，否则写 +H:MM:SS；早于原点时写负号。
+    QString Writer::relative(const ReportClock& point) const
+    {
+        if (point.key != QLatin1String("filetime") || point.value == 0 || m_origin == 0)
+        {
+            return clock(point);
+        }
+        const bool before = point.value < m_origin; // 早于原点。
+        const quint64 milliseconds = (before ? m_origin - point.value : point.value - m_origin) / 10000ULL; // 偏移毫秒。
+        const quint64 seconds = milliseconds / 1000ULL; // 整秒。
+        QString offset; // 偏移文本。
+        if (seconds < 3600ULL)
+        {
+            offset = QStringLiteral("%1:%2.%3").arg(seconds / 60ULL).arg(seconds % 60ULL, 2, 10, QLatin1Char('0'))
+                .arg(milliseconds % 1000ULL, 3, 10, QLatin1Char('0'));
+        }
+        else
+        {
+            offset = ReportDurationText(milliseconds);
+        }
+        return QStringLiteral("<span class=\"num\" title=\"") + ReportHtmlText(ReportFiletimeText(point.value))
+            + QStringLiteral("\">") + (before ? QStringLiteral("−") : QStringLiteral("+")) + offset + QStringLiteral("</span>");
+    }
+
+    // 千位分隔：每三位插一个逗号。
+    QString Writer::number(quint64 value)
+    {
+        const auto digits = QString::number(value); // 原数字。
+        QString out; // 结果。
+        for (qsizetype index = 0; index < digits.size(); ++index)
+        {
+            if (index > 0 && (digits.size() - index) % 3 == 0)
+            {
+                out += QLatin1Char(',');
+            }
+            out += digits.at(index);
+        }
+        return out;
+    }
+
     QString Writer::severityBadge(int severity) const
     {
         const int level = severity < 0 ? 0 : severity > 3 ? 3 : severity; // 规范化级别。
@@ -583,11 +456,60 @@ namespace html
         return label(source.isEmpty() ? QStringLiteral("其他事件") : source);
     }
 
+    QString Writer::categoryTag(const QString& key) const
+    {
+        return QStringLiteral("<span class=\"dot\" style=\"background:") + ActivityCategoryColor(ReportActivityCategoryIndex(key))
+            + QStringLiteral("\"></span>") + categoryLabel(key);
+    }
+
     // 操作类键查表翻译，未登记的归入“其他”。
     QString Writer::operationLabel(const QString& key) const
     {
         const auto source = LookupSource(kOperationTexts, key); // 登记的源文。
         return label(source.isEmpty() ? QStringLiteral("其他") : source);
+    }
+
+    QString Writer::operationList(const QStringList& keys) const
+    {
+        QStringList labels; // 去重后的名称。
+        for (const auto& key : keys)
+        {
+            const auto name = operationLabel(key); // 名称。
+            if (!labels.contains(name))
+            {
+                labels.append(name);
+            }
+        }
+        return labels.isEmpty() ? QStringLiteral("—") : labels.join(label(QStringLiteral("、")));
+    }
+
+    QString Writer::sourceList(const QStringList& keys) const
+    {
+        QStringList labels; // 名称。
+        for (const auto& key : keys)
+        {
+            const auto source = LookupSource(kSourceTexts, key); // 登记的源文。
+            labels.append(source.isEmpty() ? text(key) : label(source));
+        }
+        return labels.isEmpty() ? QStringLiteral("—") : labels.join(QStringLiteral(" · "));
+    }
+
+    QString Writer::reasonLabel(const QString& key) const
+    {
+        const auto source = LookupSource(kReasonTexts, key); // 登记的源文。
+        return source.isEmpty() ? text(key) : label(source);
+    }
+
+    QString Writer::scopeChip(const QString& key) const
+    {
+        const auto source = LookupSource(kScopeTexts, key); // 登记的源文。
+        if (source.isEmpty())
+        {
+            return QString();
+        }
+        const bool remote = key == QLatin1String("public") || key == QLatin1String("host"); // 公网或主机名。
+        return QStringLiteral("<span class=\"chip") + (remote ? QStringLiteral(" chip-warn") : QString()) + QStringLiteral("\">")
+            + label(source) + QStringLiteral("</span>");
     }
 
     // 稳定事件键翻译；API 导出名、ETW 事件名、TCP/UDP 原样显示。
@@ -606,6 +528,17 @@ namespace html
         }
         return value(name, 512) + (pidText.isEmpty() ? QString()
             : QStringLiteral("<br><span class=\"small\">") + ReportHtmlText(pidText) + QStringLiteral("</span>"));
+    }
+
+    // 比例细条：宽度按百分比取整，最少 2%，让非零值总能看见。
+    QString Writer::inlineBar(quint64 value, quint64 maximum)
+    {
+        if (maximum == 0 || value == 0)
+        {
+            return QString();
+        }
+        const auto percent = (std::max)(quint64(2), (value * 100ULL + maximum / 2) / maximum); // 百分比。
+        return QStringLiteral("<span class=\"ibar\"><span style=\"width:%1%\"></span></span>").arg((std::min)(percent, quint64(100)));
     }
 
     void Writer::note(const QString& escapedText, bool warning)
@@ -631,7 +564,41 @@ namespace html
         return m_out;
     }
 
-    // 数据没有覆盖全部记录时的统一说明（时间线、汇总、IOC 共用）。
+    void TableHead(Writer& writer, const QStringList& labels, const QString& cls)
+    {
+        QString head = cls.isEmpty() ? QStringLiteral("<table><thead><tr>")
+            : QStringLiteral("<table class=\"") + cls + QStringLiteral("\">") + QStringLiteral("<thead><tr>"); // 表头。
+        for (const auto& label : labels)
+        {
+            head += QStringLiteral("<th>") + label + QStringLiteral("</th>");
+        }
+        writer.raw(head + QStringLiteral("</tr></thead><tbody>\n"));
+    }
+
+    QString Cell(const QString& escaped)
+    {
+        return QStringLiteral("<td>") + escaped + QStringLiteral("</td>");
+    }
+
+    QString MonoCell(const QString& escaped)
+    {
+        return QStringLiteral("<td class=\"v\">") + escaped + QStringLiteral("</td>");
+    }
+
+    QString NumCell(quint64 value)
+    {
+        return QStringLiteral("<td class=\"num\">") + Writer::number(value) + QStringLiteral("</td>");
+    }
+
+    // 类别颜色：文件、注册表、网络、进程、服务、内存、线程取分类色板前七个槽位，“其他”用中性灰。
+    QString ActivityCategoryColor(std::size_t index)
+    {
+        static const char* const kColors[kReportActivityCategories] = {"#257de0", "#f47230", "#00b894", "#f2a600",
+            "#ee7fac", "#008a17", "#6a4ce2", "#9aa3b5"}; // 固定顺序。
+        return QString::fromLatin1(kColors[index < kReportActivityCategories ? index : kReportActivityCategories - 1]);
+    }
+
+    // 数据没有覆盖全部记录时的统一说明（活动图、时间线、清单共用）。
     void AppendWindowOnlyNote(Writer& writer, const ReportData& data)
     {
         if (data.coverage.iocFromWindowOnly)
@@ -646,10 +613,11 @@ namespace html
     }
 }
 
-// 组装整份文档：文档头（CSP、样式）→ 页头 → 四块正文 → 技术信息 → 页脚。
+// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 活动 → 时间线 → 网络 → 进程 → 规则 → 文件与系统活动 → IOC → 技术信息 → 页脚。
 QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::SourceTextSnapshot& texts)
 {
     html::Writer writer(texts); // 书写器。
+    writer.setTimeOrigin(data.capture.startUtc != 0 ? data.capture.startUtc : data.capture.firstEventUtc);
     // 1) 文档头：CSP 禁止脚本与一切外部资源，只允许内嵌样式。
     writer.raw(QStringLiteral("<!DOCTYPE html>\n<html lang=\"%1\">\n").arg(SafeLanguage(texts.languageId())));
     writer.raw(QStringLiteral("<head>\n<meta charset=\"utf-8\">\n"));
@@ -661,9 +629,13 @@ QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::Sourc
     writer.raw(QStringLiteral("<style>") + QString::fromUtf8(kStyleSheet) + QStringLiteral("</style>\n</head>\n<body>\n<main>\n"));
     // 2) 正文。
     AppendHeader(writer, data);
-    AppendSummarySection(writer, data);
+    html::AppendOverviewSection(writer, data);
+    html::AppendActivitySection(writer, data);
+    html::AppendTimelineSection(writer, data);
+    html::AppendNetworkSection(writer, data);
     html::AppendProcessSection(writer, data);
     html::AppendRulesSection(writer, data);
+    html::AppendObjectsSection(writer, data);
     html::AppendIocSection(writer, data);
     AppendTechnicalSection(writer, data);
     // 3) 页脚。

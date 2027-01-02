@@ -1,21 +1,22 @@
 #include "../Framework.h"
 #include "BehaviorReportRowFacts.h"
-#include "SegmentEtwFilterProjection.h"
+#include "BehaviorReportRowParts.h"
+#include "BehaviorAnalysisPropagationProjection.h"
 #include "SegmentEventPresentation.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/SandboxEventProjection.h"
 
 #include <array>
 #include <initializer_list>
-#include <memory>
 #include <optional>
-#include <string_view>
-#include <variant>
 
 // ============================================================
 // BehaviorReportRowFacts.cpp
-// 作用：把一条采样记录转成报告用的语言无关事实（事件摘要、汇总键、时间线候选、IOC）。
-// 规则：只读记录里已解码的字段，不读文件、不查询进程、不调用翻译；
-//      ETW 记录没解码时按读侧同样的方式自行解码，仍失败则只保留报头。
+// 作用：把一条采样记录转成报告用的语言无关事实（事件摘要、操作类、关注程度、汇总键、时间线候选、IOC、网络事实）。
+// 规则：
+// - 只读记录里已解码的字段，不读文件、不查询进程、不调用翻译；
+// - ETW 记录没解码时按读侧同样的方式自行解码，仍失败则只保留报头；
+// - 线程、内存、上下文类 API 先按原请求的目标实例判断：进程对自己做的操作记为常见活动，不进时间线；
+// - 常见系统活动（系统 DLL、注册表只读、设备等）与 KSword 监控自身的记录都不进时间线。
 // ============================================================
 
 namespace ks::behavior_analysis::report
@@ -25,306 +26,10 @@ namespace
     namespace archive = ks::cli::behavior_analysis::archive;
     namespace rules = Ksword::BehaviorAnalysis::Rules;
     using Lane = Ksword::BehaviorAnalysis::ProjectEvidenceLane;
+    using namespace rowparts;
 
-    // kDetailTextLimit：API 详情文本作为对象兜底显示时的最大字符数。
+    // kDetailTextLimit：API 详情文本作为对象显示时的最大字符数。
     constexpr qsizetype kDetailTextLimit = 300;
-
-    // ApiParams：一条 API 记录里报告关心的参数（已按精确布局解码）。
-    struct ApiParams
-    {
-        QString filePath;        // file.path。
-        QString fileSourcePath;  // file.sourcePath（复制、移动的源）。
-        QString registryPath;    // registry.path。
-        QString registryKey;     // registry.key。
-        QString registrySubkey;  // registry.subkey。
-        QString registryValue;   // registry.valueName。
-        QString networkHost;     // network.host。
-        QString networkObject;   // network.object（请求路径）。
-        QString networkDomain;   // network.domainLower。
-        std::optional<quint64> networkPort; // network.port。
-        QString application;     // process.application（新进程映像）。
-        QString commandLine;     // process.commandLine（新进程命令行）。
-        QString serviceName;     // service.name。
-        QString serviceBinary;   // service.binaryPath。
-        QString moduleName;      // module.name。
-    };
-
-    // ReadApiParams：从行为观察的参数表读取报告关心的字段；没有观察时全部为空。
-    ApiParams ReadApiParams(const SegmentApiClue& api)
-    {
-        ApiParams params; // 结果。
-        if (!api.behaviorObservation)
-        {
-            return params;
-        }
-        for (const auto& parameter : api.behaviorObservation->parameters)
-        {
-            const auto* text = std::get_if<std::string>(&parameter.value); // 文本参数。
-            const auto* number = std::get_if<std::uint64_t>(&parameter.value); // 数值参数。
-            if (number && parameter.id == "network.port")
-            {
-                params.networkPort = *number;
-                continue;
-            }
-            if (!text)
-            {
-                continue;
-            }
-            const auto value = QString::fromStdString(*text).trimmed(); // 参数原文。
-            const std::string_view id = parameter.id; // 参数稳定 ID。
-            if (id == "file.path")
-            {
-                params.filePath = value;
-            }
-            else if (id == "file.sourcePath")
-            {
-                params.fileSourcePath = value;
-            }
-            else if (id == "registry.path")
-            {
-                params.registryPath = value;
-            }
-            else if (id == "registry.key")
-            {
-                params.registryKey = value;
-            }
-            else if (id == "registry.subkey")
-            {
-                params.registrySubkey = value;
-            }
-            else if (id == "registry.valueName")
-            {
-                params.registryValue = value;
-            }
-            else if (id == "network.host")
-            {
-                params.networkHost = value;
-            }
-            else if (id == "network.object")
-            {
-                params.networkObject = value;
-            }
-            else if (id == "network.domainLower")
-            {
-                params.networkDomain = value;
-            }
-            else if (id == "process.application")
-            {
-                params.application = value;
-            }
-            else if (id == "process.commandLine")
-            {
-                params.commandLine = value;
-            }
-            else if (id == "service.name")
-            {
-                params.serviceName = value;
-            }
-            else if (id == "service.binaryPath")
-            {
-                params.serviceBinary = value;
-            }
-            else if (id == "module.name")
-            {
-                params.moduleName = value;
-            }
-        }
-        return params;
-    }
-
-    // RegistryValueText：注册表键与值名拼成与 ETW targetObject 相同的写法（键\值名）。
-    QString RegistryValueText(const QString& key, const QString& valueName)
-    {
-        if (key.isEmpty())
-        {
-            return {};
-        }
-        return valueName.isEmpty() ? key : key + QLatin1Char('\\') + valueName;
-    }
-
-    // ApiRegistryText：API 记录的注册表对象，优先 registry.path，其次 key\subkey。
-    QString ApiRegistryText(const ApiParams& params)
-    {
-        if (!params.registryPath.isEmpty())
-        {
-            return RegistryValueText(params.registryPath, params.registryValue);
-        }
-        if (params.registryKey.isEmpty())
-        {
-            return {};
-        }
-        const auto key = params.registrySubkey.isEmpty()
-            ? params.registryKey : params.registryKey + QLatin1Char('\\') + params.registrySubkey; // 键路径。
-        return RegistryValueText(key, params.registryValue);
-    }
-
-    // ApiUrlText：主机 + 可选端口 + 请求路径；没有请求路径时返回空（只有主机时记作域名或 IP）。
-    QString ApiUrlText(const ApiParams& params)
-    {
-        if (params.networkHost.isEmpty() || params.networkObject.isEmpty())
-        {
-            return {};
-        }
-        auto text = params.networkHost; // 主机。
-        if (params.networkPort)
-        {
-            text += QLatin1Char(':') + QString::number(*params.networkPort);
-        }
-        if (!params.networkObject.startsWith(QLatin1Char('/')))
-        {
-            text += QLatin1Char('/');
-        }
-        return text + params.networkObject;
-    }
-
-    // HasDirectory：路径里是否有目录分隔符（只有带目录的模块名才当作文件路径）。
-    bool HasDirectory(const QString& path)
-    {
-        return path.contains(QLatin1Char('\\')) || path.contains(QLatin1Char('/'));
-    }
-
-    // FormatAddress：网络字节序地址转标准文本（IPv6 按 RFC 5952 压缩最长的零段）。
-    QString FormatAddress(const std::array<std::uint8_t, 16>& address, archive::NetworkFamily family)
-    {
-        if (family == archive::NetworkFamily::IPv4)
-        {
-            return QStringLiteral("%1.%2.%3.%4").arg(QString::number(address[0]), QString::number(address[1]),
-                QString::number(address[2]), QString::number(address[3]));
-        }
-        std::array<quint16, 8> groups{}; // 8 个 16 位分组。
-        for (std::size_t index = 0; index < groups.size(); ++index)
-        {
-            groups[index] = static_cast<quint16>((address[index * 2] << 8) | address[index * 2 + 1]);
-        }
-        // 找最长的连续零分组（至少两个）。
-        int bestStart = -1; // 最长零段起点。
-        int bestLength = 0; // 最长零段长度。
-        int scan = 0; // 扫描位置。
-        while (scan < 8)
-        {
-            if (groups[static_cast<std::size_t>(scan)] != 0)
-            {
-                ++scan;
-                continue;
-            }
-            int end = scan; // 零段终点（不含）。
-            while (end < 8 && groups[static_cast<std::size_t>(end)] == 0)
-            {
-                ++end;
-            }
-            if (end - scan >= 2 && end - scan > bestLength)
-            {
-                bestStart = scan;
-                bestLength = end - scan;
-            }
-            scan = end;
-        }
-        // 按分组拼接，最长零段写成 "::"。
-        QString text; // 结果。
-        int group = 0; // 当前分组。
-        while (group < 8)
-        {
-            if (group == bestStart)
-            {
-                text += QStringLiteral("::");
-                group += bestLength;
-                continue;
-            }
-            if (!text.isEmpty() && !text.endsWith(QLatin1Char(':')))
-            {
-                text += QLatin1Char(':');
-            }
-            text += QString::number(groups[static_cast<std::size_t>(group)], 16);
-            ++group;
-        }
-        return text;
-    }
-
-    // IsWildcard：地址是否全零（通配地址不作为 IOC）。
-    bool IsWildcard(const std::array<std::uint8_t, 16>& address, archive::NetworkFamily family)
-    {
-        const std::size_t length = family == archive::NetworkFamily::IPv4 ? 4 : 16; // 有效字节数。
-        for (std::size_t index = 0; index < length; ++index)
-        {
-            if (address[index] != 0)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // IsLoopback：地址是否为回环（127.0.0.0/8 或 ::1）。
-    bool IsLoopback(const std::array<std::uint8_t, 16>& address, archive::NetworkFamily family)
-    {
-        if (family == archive::NetworkFamily::IPv4)
-        {
-            return address[0] == 127;
-        }
-        for (std::size_t index = 0; index < 15; ++index)
-        {
-            if (address[index] != 0)
-            {
-                return false;
-            }
-        }
-        return address[15] == 1;
-    }
-
-    // DecodedEtw：取 ETW 记录的解码结果；读侧没解码时按同样方式自行解码，失败返回空。
-    std::shared_ptr<const SegmentEtwFilterProjection> DecodedEtw(const SegmentRow& row)
-    {
-        if (!row.archivedEtw)
-        {
-            return {};
-        }
-        if (row.archivedEtw->filterProjection)
-        {
-            return row.archivedEtw->filterProjection;
-        }
-        const auto& metadata = row.archivedEtw->pendingMetadata; // 同条原始 JSON。
-        if (metadata.isEmpty())
-        {
-            return {};
-        }
-        const auto parsed = Ksword::Evidence::ParseJson(
-            std::string_view(metadata.constData(), static_cast<std::size_t>(metadata.size()))); // 元字段解析结果。
-        if (!parsed.ok())
-        {
-            return {};
-        }
-        return SegmentEtwFilterProjection::FromArchived(parsed.value, row.archivedEtw->pendingPayload);
-    }
-
-    // EtwCategory：ETW 规范事件类型转显示类别编号（与事件表同一映射）。
-    quint16 EtwCategory(const std::string& type)
-    {
-        if (type.starts_with("file."))
-        {
-            return 65000;
-        }
-        if (type.starts_with("registry."))
-        {
-            return 65001;
-        }
-        if (type.starts_with("memory."))
-        {
-            return 65002;
-        }
-        if (type.starts_with("thread."))
-        {
-            return 65003;
-        }
-        if (type.starts_with("process.") || type.starts_with("image."))
-        {
-            return 65004;
-        }
-        if (type.starts_with("network."))
-        {
-            return 65005;
-        }
-        return type.starts_with("service.") ? 65006 : 65008;
-    }
 
     // ContainsAny：文本（不区分大小写）是否包含任一关键词。
     bool ContainsAny(const QString& text, std::initializer_list<const char*> needles)
@@ -339,13 +44,14 @@ namespace
         return false;
     }
 
-    // IsKeyApiFamily：进入时间线的 API 分类（写、改、连、起进程、跨进程类操作）。
+    // IsKeyApiFamily：可能进入时间线的 API 分类（写、改、连、起进程、跨进程类操作）。
+    // 模块加载不进时间线：LoadLibrary 大多只给文件名，非系统目录的模块在模块清单与行为要点里列出。
     bool IsKeyApiFamily(const QString& family)
     {
-        static const std::array<const char*, 16> keys{"file-write", "file-copy", "registry-write",
+        static const std::array<const char*, 16> keys{"file-write", "file-copy", "file-open", "registry-write",
             "network-request", "network-name-query", "network-session", "process-start", "service-control",
             "memory-write", "section-map", "thread-create", "thread-context", "context-restore-request",
-            "apc-queue", "window-hook", "callback-entry"}; // 关键分类。
+            "apc-queue", "window-hook"}; // 关键分类。
         for (const auto* key : keys)
         {
             if (family == QLatin1String(key))
@@ -356,9 +62,25 @@ namespace
         return false;
     }
 
-    // AddIoc：向结果追加一项 IOC；原文为空时忽略。
+    // IsTargetedFamily：以另一个进程或线程为目标的 API 分类（需要判断是不是对自己做的）。
+    bool IsTargetedFamily(const QString& family)
+    {
+        return family.startsWith(QLatin1String("memory-")) || family.startsWith(QLatin1String("thread-"))
+            || family == QLatin1String("section-map") || family == QLatin1String("context-read")
+            || family == QLatin1String("context-restore-request") || family == QLatin1String("apc-queue");
+    }
+
+    // IsInjectionFamily：目标未知时仍值得关注的分类（写内存、建线程、排 APC、改上下文、映射区段）。
+    bool IsInjectionFamily(const QString& family)
+    {
+        return family == QLatin1String("memory-write") || family == QLatin1String("thread-create")
+            || family == QLatin1String("apc-queue") || family == QLatin1String("thread-context")
+            || family == QLatin1String("section-map");
+    }
+
+    // AddIoc：向结果追加一项 IOC 并立即分类；原文为空时忽略。
     void AddIoc(ReportRowFacts& facts, ReportIocKind kind, const QString& value, const QString& operation,
-        quint32 pid, const QString& detail = {}, bool weakPid = false)
+        const QString& operationClass, quint32 pid, const QString& detail = {}, bool weakPid = false)
     {
         const auto trimmed = value.trimmed(); // 去掉首尾空白的原文。
         if (trimmed.isEmpty())
@@ -369,64 +91,161 @@ namespace
         observation.kind = kind;
         observation.value = trimmed;
         observation.operation = operation;
+        observation.operationClass = operationClass;
+        observation.source = facts.event.sourceKind;
         observation.detail = detail;
         observation.pid = pid;
         observation.weakPid = weakPid;
+        ClassifyObservation(observation);
         facts.iocs.push_back(std::move(observation));
     }
 
     // AddHostIoc：主机名按字面量分为 IP 或域名。
-    void AddHostIoc(ReportRowFacts& facts, const QString& host, const QString& operation, quint32 pid,
-        const QString& detail)
+    void AddHostIoc(ReportRowFacts& facts, const QString& host, const QString& operation, const QString& operationClass,
+        quint32 pid, const QString& detail)
     {
         auto value = host.trimmed(); // 主机原文。
         if (value.startsWith(QLatin1Char('[')) && value.endsWith(QLatin1Char(']')))
         {
             value = value.mid(1, value.size() - 2); // [IPv6] 写法去掉方括号。
         }
-        AddIoc(facts, ReportLooksLikeIp(value) ? ReportIocKind::Ip : ReportIocKind::Domain, value, operation, pid, detail);
+        AddIoc(facts, ReportLooksLikeIp(value) ? ReportIocKind::Ip : ReportIocKind::Domain, value, operation,
+            operationClass, pid, detail);
     }
 
-    // FillApiFacts：API 记录的事件名、对象、IOC 与汇总键。
+    // PrimaryRelevance：记录的关注程度取“主对象”那项 IOC 的结果；没有对应种类的 IOC 时返回 fallback。
+    void TakeRelevanceFrom(ReportRowFacts& facts, ReportIocKind kind, ReportRelevanceLevel fallback, const QString& fallbackReason)
+    {
+        for (const auto& observation : facts.iocs)
+        {
+            if (observation.kind == kind)
+            {
+                facts.relevance = observation.relevance;
+                facts.reason = observation.reason;
+                return;
+            }
+        }
+        facts.relevance = fallback;
+        facts.reason = fallbackReason;
+    }
+
+    // MarkRoutine：把记录标为常见活动。
+    void MarkRoutine(ReportRowFacts& facts, const QString& reason)
+    {
+        facts.relevance = ReportRelevanceLevel::Routine;
+        facts.reason = reason;
+    }
+
+    // ApplyRelation：线程、内存、上下文类请求的目标实例；进程对自己做的操作记为常见活动。
+    void ApplyRelation(const SegmentRow& row, const QString& family, ReportRowFacts& facts)
+    {
+        const auto relation = ProjectPropagationRequest(row); // 与传播图同一判据的请求关系。
+        if (!relation || !relation->actor || !relation->target || relation->kind == 5)
+        {
+            // 目标未知：注入相关的分类仍值得关注，其余（保护、分配、释放…）折叠。
+            if (!IsInjectionFamily(family))
+            {
+                MarkRoutine(facts, QStringLiteral("target-unknown"));
+            }
+            return;
+        }
+        facts.relationKind = relation->kind;
+        facts.event.processRelation = ProcessRelationOf(relation->actor->pid, relation->actor->processCreation,
+            relation->target->pid, relation->target->processCreation);
+        facts.event.targetPid = relation->target->pid <= 0xFFFFFFFFULL ? static_cast<quint32>(relation->target->pid) : 0;
+        facts.event.targetTid = relation->target->tid <= 0xFFFFFFFFULL ? static_cast<quint32>(relation->target->tid) : 0;
+        facts.event.targetCreation = relation->target->processCreation;
+        facts.event.targetName = relation->target->name;
+        if (facts.event.processRelation == 1)
+        {
+            MarkRoutine(facts, QStringLiteral("self-process"));
+        }
+    }
+
+    // FillApiNetwork：API 网络调用的网络事实（连接、打开请求、发送、域名解析）与时间线对象。
+    void FillApiNetwork(const SegmentApiClue& api, const ApiParams& params, ReportRowFacts& facts)
+    {
+        auto& network = facts.network; // 网络事实。
+        network.api = api.api;
+        network.source = QStringLiteral("api");
+        const auto& family = api.family; // 分类键。
+        const bool sendRequest = api.api.contains(QLatin1String("sendrequest"), Qt::CaseInsensitive); // 发送请求。
+        const bool openRequest = api.api.contains(QLatin1String("openrequest"), Qt::CaseInsensitive); // 打开请求。
+        if (family == QLatin1String("network-name-query"))
+        {
+            network.kind = ReportNetworkFactKind::Dns;
+            network.host = params.networkHost;
+            facts.event.target = params.networkHost;
+        }
+        else if (family == QLatin1String("network-session") && !params.networkHost.isEmpty())
+        {
+            network.kind = ReportNetworkFactKind::Connect;
+            network.host = params.networkHost;
+            network.port = params.networkPort ? static_cast<quint32>(*params.networkPort) : 0;
+            network.handle = DetailHexField(api.detailText, QLatin1String("handle="));
+        }
+        else if (openRequest)
+        {
+            network.kind = ReportNetworkFactKind::OpenRequest;
+            network.method = params.networkMethod;
+            network.path = params.networkObject;
+            network.parent = DetailHexField(api.detailText, QLatin1String("connect="));
+            network.handle = DetailHexField(api.detailText, QLatin1String("handle="));
+            facts.event.method = params.networkMethod;
+            facts.event.target = params.networkObject;
+        }
+        else if (sendRequest)
+        {
+            network.kind = ReportNetworkFactKind::Send;
+            network.parent = DetailHexField(api.detailText, QLatin1String("request="));
+            network.bodyBytes = DetailDecimalField(api.detailText, QLatin1String("optionallen=")).value_or(0);
+            facts.event.bodyBytes = network.bodyBytes;
+            facts.event.target.clear();
+        }
+    }
+
+    // FillApiFacts：API 记录的事件名、操作类、对象、IOC、关注程度与汇总键。
     void FillApiFacts(const SegmentRow& row, ReportRowFacts& facts)
     {
         const auto& api = *row.archivedApi; // API 线索。
         const auto params = ReadApiParams(api); // 已解码参数。
         const quint32 pid = row.pid.value_or(0); // 调用方 PID。
         const auto& family = api.family; // 稳定分类键。
+        const auto operationClass = ReportOperationClass(family, api.api); // 操作类。
         facts.event.sourceKind = QStringLiteral("api");
         facts.event.event = api.apiCallbackEntry ? QStringLiteral("callback-entry") : api.api;
         facts.event.category = SegmentEventCategory(row);
+        facts.event.operationClass = operationClass;
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = family.isEmpty() ? QStringLiteral("unclassified") : family;
 
-        // 1) IOC：文件、进程、命令行、模块。
-        AddIoc(facts, ReportIocKind::File, params.filePath, family, pid);
-        AddIoc(facts, ReportIocKind::File, params.fileSourcePath, family + QStringLiteral("-source"), pid);
-        AddIoc(facts, ReportIocKind::File, params.application, QStringLiteral("process-start-image"), pid);
-        AddIoc(facts, ReportIocKind::Process, params.application, family, pid);
-        AddIoc(facts, ReportIocKind::CommandLine, params.commandLine, family, pid);
-        AddIoc(facts, ReportIocKind::Module, params.moduleName, family, pid);
+        // 1) IOC：文件、进程、命令行、模块（启动进程时映像按“启动”记）。
+        const auto startClass = QStringLiteral("start"); // 启动进程的操作类。
+        AddIoc(facts, ReportIocKind::File, params.filePath, family, operationClass, pid);
+        AddIoc(facts, ReportIocKind::File, params.fileSourcePath, family + QStringLiteral("-source"), QStringLiteral("read"), pid);
+        AddIoc(facts, ReportIocKind::File, params.application, QStringLiteral("process-start-image"), startClass, pid);
+        AddIoc(facts, ReportIocKind::Process, params.application, family, startClass, pid);
+        AddIoc(facts, ReportIocKind::CommandLine, params.commandLine, family, startClass, pid);
+        AddIoc(facts, ReportIocKind::Module, params.moduleName, family, operationClass, pid);
         if (HasDirectory(params.moduleName))
         {
-            AddIoc(facts, ReportIocKind::File, params.moduleName, family, pid);
+            AddIoc(facts, ReportIocKind::File, params.moduleName, family, operationClass, pid);
         }
         // 2) IOC：注册表、网络、服务。
         const auto registry = ApiRegistryText(params); // 注册表对象。
-        AddIoc(facts, ReportIocKind::Registry, registry, family, pid);
+        AddIoc(facts, ReportIocKind::Registry, registry, family, operationClass, pid);
         const auto port = params.networkPort ? QString::number(*params.networkPort) : QString(); // 端口文本。
-        AddHostIoc(facts, params.networkHost, family, pid, port);
-        AddIoc(facts, ReportIocKind::Domain, params.networkDomain, family, pid, port);
+        AddHostIoc(facts, params.networkHost, family, operationClass, pid, port);
+        AddIoc(facts, ReportIocKind::Domain, params.networkDomain, family, operationClass, pid, port);
         const auto url = ApiUrlText(params); // 请求地址。
-        AddIoc(facts, ReportIocKind::Url, url, family, pid);
-        AddIoc(facts, ReportIocKind::Service, params.serviceName, family, pid, params.serviceBinary);
-        AddIoc(facts, ReportIocKind::File, params.serviceBinary, QStringLiteral("service-binary"), pid);
+        AddIoc(facts, ReportIocKind::Url, url, family, operationClass, pid);
+        AddIoc(facts, ReportIocKind::Service, params.serviceName, family, operationClass, pid, params.serviceBinary);
+        AddIoc(facts, ReportIocKind::File, params.serviceBinary, QStringLiteral("service-binary"), operationClass, pid);
         // 3) 创建子进程：子进程映像与命令行归到子进程。
         if (api.targetProcessImage)
         {
             const auto& image = *api.targetProcessImage; // 已核验的子进程映像。
-            const auto path = QString::fromStdString(image.imagePath); // 子进程路径。
-            AddIoc(facts, ReportIocKind::Process, path, QStringLiteral("created"), image.pid);
+            AddIoc(facts, ReportIocKind::Process, QString::fromStdString(image.imagePath), QStringLiteral("created"), startClass, image.pid);
             if (!params.commandLine.isEmpty())
             {
                 facts.commandPid = image.pid;
@@ -435,7 +254,7 @@ namespace
             }
         }
 
-        // 4) 对象：按文件、注册表、服务、网络、模块、子进程顺序取第一个非空值，最后用原包详情。
+        // 4) 对象：按文件、进程映像、注册表、服务、URL、主机、模块、子进程顺序取第一个非空值；协议记录不作为对象。
         const auto hostText = port.isEmpty() || params.networkHost.isEmpty()
             ? params.networkHost : params.networkHost + QLatin1Char(':') + port; // 主机与端口。
         QString target = !params.filePath.isEmpty() ? params.filePath
@@ -446,20 +265,55 @@ namespace
             : !hostText.isEmpty() ? hostText
             : !params.moduleName.isEmpty() ? params.moduleName
             : api.targetProcessImage ? QString::fromStdString(api.targetProcessImage->imagePath) : QString();
-        if (target.isEmpty())
+        if (target.isEmpty() && !IsEncodedProtocol(api.detailText))
         {
             target = api.detailText.trimmed().left(kDetailTextLimit);
         }
         facts.event.target = target;
 
-        // 5) 时间线：关键分类才进入；内存、线程类操作的对象不稳定，只按进程与 API 去重。
-        facts.timelineCandidate = IsKeyApiFamily(family);
+        // 5) 关注程度：按分类取主对象的结果；线程、内存类看目标实例；其它分类按固定规则。
+        if (family.startsWith(QLatin1String("file-")))
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::File, ReportRelevanceLevel::Routine, QStringLiteral("empty"));
+        }
+        else if (family.startsWith(QLatin1String("registry-")))
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::Registry, ReportRelevanceLevel::Routine, QStringLiteral("unresolved-key"));
+        }
+        else if (family.startsWith(QLatin1String("module-")))
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::Module, ReportRelevanceLevel::Routine, QStringLiteral("module-query"));
+        }
+        else if (family == QLatin1String("service-control"))
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::Service, ReportRelevanceLevel::Routine, QStringLiteral("service-query"));
+        }
+        else if (family == QLatin1String("process-query") || family == QLatin1String("process-enumeration")
+            || family == QLatin1String("system-query"))
+        {
+            MarkRoutine(facts, QStringLiteral("system-query"));
+        }
+        else if (family == QLatin1String("callback-entry") || family.isEmpty())
+        {
+            MarkRoutine(facts, QStringLiteral("other-event"));
+        }
+        else if (IsTargetedFamily(family))
+        {
+            ApplyRelation(row, family, facts);
+        }
+        if (family.startsWith(QLatin1String("network-")))
+        {
+            FillApiNetwork(api, params, facts);
+        }
+
+        // 6) 时间线：关键分类且值得关注才进入；内存、线程类操作的对象不稳定，只按进程、API 与目标去重。
+        facts.timelineCandidate = IsKeyApiFamily(family) && facts.relevance == ReportRelevanceLevel::Notable;
         const bool objectStable = facts.event.category != 65002 && facts.event.category != 65003; // 对象可作为去重键。
         facts.timelineKey = QStringLiteral("api|") + QString::number(pid) + QLatin1Char('|') + api.api + QLatin1Char('|')
-            + (objectStable ? target.toLower() : QString());
+            + (objectStable ? facts.event.target.toLower() : QString::number(facts.event.targetPid));
     }
 
-    // FillEtwFacts：ETW 记录的事件名、对象、IOC 与汇总键；没解码时只留报头。
+    // FillEtwFacts：ETW 记录的事件名、操作类、对象、IOC、关注程度与汇总键；没解码时只留报头。
     void FillEtwFacts(const SegmentRow& row, ReportRowFacts& facts)
     {
         facts.event.sourceKind = QStringLiteral("etw");
@@ -469,8 +323,10 @@ namespace
         {
             facts.etwUndecoded = row.archivedEtw.has_value();
             facts.event.category = 65008;
+            facts.event.operationClass = QStringLiteral("other");
             facts.summaryCategory = QStringLiteral("other");
             facts.summaryOperation = QStringLiteral("etw-undecoded");
+            MarkRoutine(facts, QStringLiteral("other-event"));
             if (row.liveEtw)
             {
                 facts.event.event = row.liveEtw->provider + QLatin1Char('#') + QString::number(row.liveEtw->eventId);
@@ -488,6 +344,10 @@ namespace
         facts.event.event = !decoded.eventName.isEmpty() ? decoded.eventName
             : decoded.providerName + QLatin1Char('#') + QString::number(decoded.eventId);
         const auto operation = QString::fromStdString(type) + QLatin1Char('/') + facts.event.event; // 原操作键。
+        // 操作类：ETW 的文件 Create 是打开或新建，只有确认新建（fileCreated）时才记为新建。
+        const auto operationClass = type == "file.etw" && normalized.fileCreated
+            ? QStringLiteral("create") : ReportOperationClass(operation);
+        facts.event.operationClass = operationClass;
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = operation;
 
@@ -497,18 +357,18 @@ namespace
         {
             filePath = !decoded.filePathText.isEmpty() ? decoded.filePathText : text(normalized.path);
         }
-        AddIoc(facts, ReportIocKind::File, filePath, operation, pid);
+        AddIoc(facts, ReportIocKind::File, filePath, operation, operationClass, pid);
         if (type == "file.etw")
         {
-            AddIoc(facts, ReportIocKind::File, decoded.fileNewPathText, operation, pid);
+            AddIoc(facts, ReportIocKind::File, decoded.fileNewPathText, operation, operationClass, pid);
         }
         // 2) 模块加载、进程启动、命令行。
         QString module = text(normalized.imageLoaded); // 加载的模块。
-        if (module.isEmpty() && type == "image.load")
+        if (module.isEmpty() && (type == "image.load" || type == "image.unload"))
         {
             module = decoded.imagePathText;
         }
-        AddIoc(facts, ReportIocKind::Module, module, operation, pid);
+        AddIoc(facts, ReportIocKind::Module, module, operation, operationClass, pid);
         QString image; // 新进程映像。
         QString command; // 新进程命令行。
         if (type == "process.start")
@@ -516,8 +376,8 @@ namespace
             image = !decoded.imagePathText.isEmpty() ? decoded.imagePathText : text(normalized.path);
             command = !decoded.commandLineText.isEmpty() ? decoded.commandLineText : text(normalized.commandLine);
             const quint32 child = decoded.targetPidValid ? decoded.targetPid : 0; // 新进程 PID。
-            AddIoc(facts, ReportIocKind::Process, image, operation, child);
-            AddIoc(facts, ReportIocKind::CommandLine, command, operation, child);
+            AddIoc(facts, ReportIocKind::Process, image, operation, operationClass, child);
+            AddIoc(facts, ReportIocKind::CommandLine, command, operation, operationClass, child);
             if (child != 0 && !command.trimmed().isEmpty())
             {
                 facts.commandPid = child;
@@ -530,15 +390,25 @@ namespace
         {
             registry = RegistryValueText(decoded.registryKeyPathText, decoded.registryValueNameText);
         }
-        AddIoc(facts, ReportIocKind::Registry, registry, operation, pid);
+        AddIoc(facts, ReportIocKind::Registry, registry, operation, operationClass, pid);
         // 4) 网络：目的地址与端口、域名或主机名。
         const auto port = decoded.destinationPortValid ? QString::number(decoded.destinationPort) : QString(); // 端口。
         const auto destination = decoded.destinationIpText.trimmed(); // 目的地址。
-        AddIoc(facts, ReportIocKind::Ip, destination, operation, pid, port);
-        AddHostIoc(facts, decoded.domainText, operation, pid, QString());
+        AddIoc(facts, ReportIocKind::Ip, destination, operation, operationClass, pid, port);
+        AddHostIoc(facts, decoded.domainText, operation, operationClass, pid, QString());
         if (decoded.hostText.trimmed().compare(decoded.domainText.trimmed(), Qt::CaseInsensitive) != 0)
         {
-            AddHostIoc(facts, decoded.hostText, operation, pid, QString());
+            AddHostIoc(facts, decoded.hostText, operation, operationClass, pid, QString());
+        }
+        if (type == "network.etw" && !destination.isEmpty())
+        {
+            facts.network.kind = ReportNetworkFactKind::Endpoint;
+            facts.network.host = destination;
+            facts.network.port = decoded.destinationPortValid ? decoded.destinationPort : 0;
+            facts.network.source = QStringLiteral("etw");
+            facts.network.protocol = ContainsAny(operation, {"udp"}) ? QStringLiteral("udp")
+                : ContainsAny(operation, {"tcp"}) ? QStringLiteral("tcp") : QString();
+            facts.network.direction = QStringLiteral("outbound");
         }
 
         // 5) 对象：按文件、注册表、模块、映像、命令行、网络顺序取第一个非空值。
@@ -552,27 +422,52 @@ namespace
             : !decoded.domainText.isEmpty() ? decoded.domainText
             : decoded.targetText;
 
-        // 6) 时间线：进程启动、文件新建/写/删/改名、注册表写/删/建键、网络事件。
+        // 6) 关注程度：文件、注册表、模块看主对象；进程启动与网络关注；线程生命周期与其它 ETW 事件折叠。
+        if (type == "file.etw")
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::File, ReportRelevanceLevel::Routine, QStringLiteral("empty"));
+        }
+        else if (type == "registry.etw")
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::Registry, ReportRelevanceLevel::Routine, QStringLiteral("unresolved-key"));
+        }
+        else if (type == "image.load" || type == "image.unload")
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::Module, ReportRelevanceLevel::Routine, QStringLiteral("system-module"));
+        }
+        else if (type == "thread.start" || type == "thread.exit")
+        {
+            MarkRoutine(facts, QStringLiteral("thread-lifecycle"));
+        }
+        else if (type != "process.start" && type != "network.etw")
+        {
+            MarkRoutine(facts, QStringLiteral("other-event"));
+        }
+
+        // 7) 时间线：值得关注的进程启动、文件新建/写/删/改名、注册表写/删/建键、网络事件。
         const auto& name = facts.event.event; // 事件名。
         const bool keyFile = type == "file.etw"
             && (normalized.fileCreated || ContainsAny(name, {"createnewfile", "write", "delete", "rename"})); // 文件关键事件。
         const bool keyRegistry = type == "registry.etw" && ContainsAny(name, {"setvalue", "delete", "createkey"}); // 注册表关键事件。
-        facts.timelineCandidate = type == "process.start" || keyFile || keyRegistry || type == "network.etw";
+        facts.timelineCandidate = facts.relevance == ReportRelevanceLevel::Notable
+            && (type == "process.start" || keyFile || keyRegistry || type == "network.etw");
         facts.timelineKey = QStringLiteral("etw|") + QString::number(pid) + QLatin1Char('|') + name
             + QLatin1Char('|') + facts.event.target.toLower();
     }
 
-    // FillNetworkFacts：网络流记录的对端、IOC 与汇总键。
+    // FillNetworkFacts：网络流记录的对端、IOC、网络事实与汇总键。
     void FillNetworkFacts(const SegmentRow& row, ReportRowFacts& facts)
     {
         const auto& flow = row.network->flow.observation; // 已核验的流元数据。
         const bool tcp = flow.transport == archive::NetworkTransport::Tcp; // 传输协议。
         const bool outbound = flow.direction == archive::NetworkDirection::Outbound; // 方向。
         const bool weak = flow.processAttribution != archive::NetworkFlowMetadata::ProcessAttribution::VerifiedInstance; // 推测归属。
+        const bool ipv4 = flow.family == archive::NetworkFamily::IPv4; // 地址族。
         facts.networkFlow = true;
         facts.event.sourceKind = QStringLiteral("network");
         facts.event.category = 65005;
         facts.event.event = tcp ? QStringLiteral("TCP") : QStringLiteral("UDP");
+        facts.event.operationClass = QStringLiteral("connect");
         facts.event.pid = flow.processId;
         facts.event.creation = weak ? 0 : flow.processCreatedUtc100ns;
         if (row.network->processImage)
@@ -584,33 +479,38 @@ namespace
         facts.summaryCategory = QStringLiteral("network");
         facts.summaryOperation = operation;
 
-        // 对端：按方向取；通配地址不作为 IOC，回环地址单独标注。
+        // 对端：按方向取；通配地址不作为 IOC。
         const auto* peer = flow.PeerEndpoint(); // 对端。
         if (!peer)
         {
+            MarkRoutine(facts, QStringLiteral("other-event"));
             return;
         }
-        const auto address = FormatAddress(peer->address, flow.family); // 对端地址文本。
+        const auto address = FormatAddress(peer->address, ipv4); // 对端地址文本。
         const auto port = peer->port ? QString::number(*peer->port) : QString(); // 对端端口。
         QString endpoint = address; // 端点写法。
         if (!port.isEmpty())
         {
-            endpoint = flow.family == archive::NetworkFamily::IPv6
-                ? QLatin1Char('[') + address + QStringLiteral("]:") + port
-                : address + QLatin1Char(':') + port;
+            endpoint = ipv4 ? address + QLatin1Char(':') + port : QLatin1Char('[') + address + QStringLiteral("]:") + port;
         }
         facts.event.target = (outbound ? QStringLiteral("→ ") : QStringLiteral("← ")) + endpoint;
-        if (!IsWildcard(peer->address, flow.family))
+        if (!IsWildcardAddress(peer->address, ipv4))
         {
-            const auto tag = IsLoopback(peer->address, flow.family) ? operation + QStringLiteral("-loopback") : operation; // 操作键。
-            AddIoc(facts, ReportIocKind::Ip, address, tag, flow.processId, port, weak);
+            AddIoc(facts, ReportIocKind::Ip, address, operation, facts.event.operationClass, flow.processId, port, weak);
+            facts.network.kind = ReportNetworkFactKind::Endpoint;
+            facts.network.host = address;
+            facts.network.port = peer->port ? *peer->port : 0;
+            facts.network.protocol = tcp ? QStringLiteral("tcp") : QStringLiteral("udp");
+            facts.network.direction = outbound ? QStringLiteral("outbound") : QStringLiteral("inbound");
+            facts.network.source = QStringLiteral("network");
+            facts.network.weakPid = weak;
         }
         facts.timelineCandidate = true;
         facts.timelineKey = QStringLiteral("net|") + QString::number(flow.processId) + QLatin1Char('|') + operation
             + QLatin1Char('|') + endpoint;
     }
 
-    // FillCallbackFacts：内核回调记录（进程创建、线程通知）。
+    // FillCallbackFacts：内核回调记录（进程创建关注；线程通知与句柄操作折叠）。
     void FillCallbackFacts(const SegmentRow& row, ReportRowFacts& facts)
     {
         facts.event.sourceKind = QStringLiteral("callback");
@@ -619,9 +519,14 @@ namespace
         facts.event.category = process ? 65004 : thread ? 65003 : 65008;
         facts.event.event = process ? QStringLiteral("callback-process-create")
             : thread ? QStringLiteral("callback-thread-notify") : QStringLiteral("callback-object-handle");
+        facts.event.operationClass = ReportOperationClass(facts.event.event);
         facts.event.target = !row.processImagePath.isEmpty() ? row.processImagePath : row.processName;
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = facts.event.event;
+        if (!process)
+        {
+            MarkRoutine(facts, thread ? QStringLiteral("thread-lifecycle") : QStringLiteral("other-event"));
+        }
         facts.timelineCandidate = process;
         facts.timelineKey = QStringLiteral("cb|") + QString::number(static_cast<int>(row.evidenceLane)) + QLatin1Char('|')
             + QString::number(row.segmentOrdinal) + QLatin1Char('|') + QString::number(row.sequence);
@@ -672,10 +577,23 @@ ReportRowFacts ExtractReportRowFacts(const SegmentRow& row)
     {
         facts.event.sourceKind = QStringLiteral("other");
         facts.event.category = SegmentEventCategory(row);
+        facts.event.operationClass = QStringLiteral("other");
         facts.event.event = row.liveProcess ? QStringLiteral("process-activity")
             : QStringLiteral("record-") + QString::number(row.type) + QStringLiteral("-v") + QString::number(row.version);
         facts.summaryCategory = ReportCategoryKey(facts.event.category);
         facts.summaryOperation = row.liveProcess ? QStringLiteral("process-activity") : QStringLiteral("record");
+        MarkRoutine(facts, QStringLiteral("other-event"));
+    }
+    // 3) 主对象是 KSword 监控自身的记录整条排除（不进时间线）。
+    for (const auto& observation : facts.iocs)
+    {
+        if (observation.relevance == ReportRelevanceLevel::Instrumentation)
+        {
+            facts.relevance = ReportRelevanceLevel::Instrumentation;
+            facts.reason = observation.reason;
+            facts.timelineCandidate = false;
+            break;
+        }
     }
     return facts;
 }
@@ -721,5 +639,16 @@ bool ReportLooksLikeIp(const QString& text)
         }
     }
     return true;
+}
+
+QString ReportRelevanceKey(ReportRelevanceLevel level)
+{
+    switch (level)
+    {
+    case ReportRelevanceLevel::Routine: return QStringLiteral("routine");
+    case ReportRelevanceLevel::Instrumentation: return QStringLiteral("instrumentation");
+    case ReportRelevanceLevel::Notable: break;
+    }
+    return QStringLiteral("notable");
 }
 }

@@ -76,7 +76,15 @@ namespace ks::behavior_analysis::report
         quint64 creation = 0;            // 与 pid 成对的进程创建时间，0 表示未知。
         QString processName;             // 记录自带的进程名，可能为空。
         QString event;                   // 事件名（API 导出名、ETW 事件名、TCP/UDP 等），语言无关。
-        QString target;                  // 对象（路径、注册表键、端点等），来自采样原文。
+        QString target;                  // 对象（路径、注册表键、端点等），来自采样原文；协议记录不放在这里。
+        QString operationClass;          // 操作类键（create / write / open / request …），见 BehaviorReportClassify。
+        quint32 targetPid = 0;           // 线程、内存、上下文类操作的目标进程 PID，0 表示没有或未知。
+        quint64 targetCreation = 0;      // 目标进程创建时间，0 表示未知。
+        quint32 targetTid = 0;           // 目标线程 TID，0 表示目标是进程。
+        QString targetName;              // 目标进程名，可能为空。
+        int processRelation = 0;         // 目标与发起方的关系：0 未知或不适用，1 同一进程，2 另一个进程。
+        QString method;                  // 网络请求方法（GET、POST …），其它事件为空。
+        quint64 bodyBytes = 0;           // 网络请求正文字节数（WinHttpSendRequest 的 optionalLen），0 表示没有或未知。
     };
 
     // ReportIdentity：报告身份（项目、采样、生成时间）。
@@ -140,6 +148,9 @@ namespace ks::behavior_analysis::report
         quint64 fileArtifacts = 0;                       // 已核验的落地文件数。
         bool hasCallbackBatch = false;                   // 是否有已核验的内核回调批次。
         bool projectReadFailed = false;                  // 读取项目清单（标题、环境）失败。
+        quint64 instrumentationRows = 0;                 // 主对象是 KSword 监控自身（配置文件、监控 DLL、管道）的记录数，已从活动与 IOC 里排除。
+        quint64 routineRows = 0;                         // 主对象属于常见系统活动的记录数（报告里折叠）。
+        quint64 untimedRows = 0;                         // 没有墙上时间、无法放进活动图的记录数。
     };
 
     // ReportFileFacts：导出时对目标映像现算的事实；只对本地盘符路径计算。
@@ -184,6 +195,7 @@ namespace ks::behavior_analysis::report
         quint64 lastEventUtc = 0;                  // 最后一条事件时间。
         std::optional<bool> targetExited;          // 目标是否已退出（终段回执）。
         std::optional<quint64> exitCode;           // 目标退出码。
+        QString targetState;                       // 目标状态键：exited（回执确认已退出）/ running（回执确认仍在运行）/ unknown（没有回执）。HTML 与 JSON 共用。
         QString apiPlanJson;                       // API 采集计划原文。
         QString etwPlanJson;                       // ETW 采集计划原文。
         QString startupJson;                       // 启动回执原文。
@@ -207,16 +219,30 @@ namespace ks::behavior_analysis::report
         quint64 hits = 0;           // 该进程的规则命中数（已列出的命中）。
     };
 
-    // ReportCrossProcess：一条跨进程请求（注入类操作）。
+    // ReportCrossProcess：一组跨进程请求（注入类操作），按发起进程、目标进程、API、种类合并。
     struct ReportCrossProcess
     {
-        quint32 actorPid = 0;  // 发起进程 PID。
-        QString actorName;     // 发起进程名。
-        quint32 targetPid = 0; // 目标进程 PID。
-        quint32 targetTid = 0; // 目标线程 TID，0 表示目标是进程。
-        QString targetName;    // 目标进程名。
-        QString api;           // 原导出名。
-        int kind = -1;         // 关系种类编号（见 PropagationRelation::kind）。
+        quint32 actorPid = 0;      // 发起进程 PID。
+        quint64 actorCreation = 0; // 发起进程创建时间，0 表示未知。
+        QString actorName;         // 发起进程名。
+        quint32 targetPid = 0;     // 目标进程 PID。
+        quint64 targetCreation = 0;// 目标进程创建时间，0 表示未知。
+        quint32 targetTid = 0;     // 目标线程 TID（合并后保留第一次的），0 表示目标是进程。
+        QString targetName;        // 目标进程名。
+        QString api;               // 原导出名。
+        int kind = -1;             // 关系种类编号（见 PropagationRelation::kind）。
+        quint64 count = 1;         // 合并的请求次数。
+    };
+
+    // ReportSelfOperation：进程对自己做的线程、内存、上下文类操作（按进程与 API 合并计数）。
+    // 这类操作（VirtualProtect、NtContinue、CreateThread 内部的 CreateRemoteThreadEx 等）极其常见，单独汇总，不当作跨进程操作。
+    struct ReportSelfOperation
+    {
+        quint32 pid = 0;   // 进程 PID。
+        QString name;      // 进程名。
+        QString api;       // 原导出名。
+        int kind = -1;     // 关系种类编号。
+        quint64 count = 0; // 次数。
     };
 
     // ReportTimelineItem：时间线上的一条关键行为。
@@ -258,25 +284,35 @@ namespace ks::behavior_analysis::report
         QString url;             // 来源规则链接（只接受 http/https）。
     };
 
-    // ReportIocEntry：一项去重后的 IOC。
+    // ReportIocEntry：一项去重后的 IOC（也是文件、注册表、模块等活动清单的一行）。
     struct ReportIocEntry
     {
-        QString value;                  // 首次出现的原文（超过 kReportIocValueLimit 个字符时截断）。
+        QString value;                  // 显示值：能换算时用盘符路径，否则为首次出现的原文（超过 kReportIocValueLimit 个字符时截断）。
         bool valueTruncated = false;    // 原文超长被截断。
         quint64 count = 0;              // 出现次数。
         quint64 firstUtc = 0;           // 首次出现时间（只取 FILETIME 时钟），0 表示未知。
         std::set<quint32> pids;         // 涉及的进程（强归属）。
         std::set<quint32> weakPids;     // 推测归属的进程（端口表或原生 PID 线索）。
         bool pidsTruncated = false;     // PID 太多，只保留了一部分。
-        QStringList operations;         // 操作键（如 file-write、tcp-outbound）。
+        QStringList operations;         // 原操作键（如 file-write、file.etw/Create、tcp-outbound）。
+        QStringList operationClasses;   // 操作类键（如 read、write），HTML 与 JSON 都按它描述“做了什么”。
+        QStringList sources;            // 来源键：api / etw / network / file-artifact / process-image / export。
         QStringList details;            // 附加信息（端口、服务映像路径、文件路径等）。
+        QStringList aliases;            // 合并进来的其它写法（设备路径、只有文件名的写法）。
+        QString relevance = QStringLiteral("notable"); // 关注程度键：notable / routine（监控自身的记录不进入清单）。
+        QString reason;                 // 折叠原因键（relevance 为 routine 时），如 system-module、registry-read。
+        QString scope;                  // 地址范围键（只用于 IP）：loopback / private / public …。
+        bool persistence = false;       // 注册表：写入了自启动、服务或劫持类位置。
     };
 
     // ReportIocList：一类 IOC。
     struct ReportIocList
     {
-        std::vector<ReportIocEntry> entries; // 按首次时间排序的条目。
-        quint64 dropped = 0;                 // 达到上限后没有收录的出现次数（新值不再登记）。
+        std::vector<ReportIocEntry> entries;        // 条目：值得关注的在前（按首次时间），常见活动在后。
+        quint64 dropped = 0;                        // 值得关注的条目达到上限后没有收录的出现次数。
+        quint64 routineDropped = 0;                 // 常见活动条目达到上限后没有收录的出现次数。
+        std::map<QString, quint64> routineByReason; // 常见活动：原因键 → 条目数。
+        quint64 instrumentation = 0;                // 属于 KSword 监控自身、已排除的出现次数。
     };
 
     // ReportSummaryRow：行为汇总的一行（类别 × 操作类）。
@@ -285,7 +321,85 @@ namespace ks::behavior_analysis::report
         QString category;                        // 类别键：file / registry / network / process / service / memory / thread / module / other。
         QString operationClass;                  // 操作类键：create / write / delete …。
         quint64 count = 0;                       // 次数。
+        quint64 notable = 0;                     // 其中值得关注的次数（其余为常见系统活动或监控自身）。
         std::map<QString, quint64> operations;   // 原操作键及次数。
+    };
+
+    // kReportActivityCategories：活动图的类别数（file registry network process service memory thread other）。
+    inline constexpr std::size_t kReportActivityCategories = 8;
+
+    // ReportActivity：按时间分桶的事件数（活动图）；只统计有墙上时间的记录。
+    struct ReportActivity
+    {
+        quint64 startUtc = 0;   // 第一个桶的起点（FILETIME），0 表示没有数据。
+        quint64 bucket100ns = 0;// 桶宽（100 纳秒单位）。
+        std::vector<std::array<quint64, kReportActivityCategories>> counts; // 每桶各类别的事件数。
+        std::vector<quint64> notable; // 每桶值得关注的事件数。
+        std::vector<quint64> hits;    // 每桶规则命中数。
+    };
+
+    // ReportNetworkRequest：一组网络请求（同一进程、方法、主机、端口、路径合并）。
+    struct ReportNetworkRequest
+    {
+        quint32 pid = 0;        // 发起进程 PID。
+        QString processName;    // 发起进程名。
+        QString api;            // 打开请求的 API（WinHttpOpenRequest、HttpOpenRequestW …）。
+        QString method;         // 请求方法，可能为空。
+        QString host;           // 主机，未能关联到连接时为空。
+        quint32 port = 0;       // 端口，0 表示未知。
+        QString path;           // 请求路径（含查询串）。
+        QString hostSource;     // 主机来源键：same-call（同一次调用）/ connect-handle（经连接句柄关联）/ none。
+        quint64 count = 0;      // 打开请求的次数。
+        quint64 sends = 0;      // 发送次数（WinHttpSendRequest / HttpSendRequest）。
+        quint64 bodyBytes = 0;  // 发送的正文字节合计。
+        quint64 firstUtc = 0;   // 第一次时间（FILETIME），0 表示未知。
+        quint64 lastUtc = 0;    // 最后一次时间。
+    };
+
+    // ReportNetworkEndpoint：一个网络对端（地址或主机 + 端口），汇总 API 连接、ETW 网络事件与网络流记录。
+    struct ReportNetworkEndpoint
+    {
+        QString address;        // IP 或主机名。
+        quint32 port = 0;       // 端口，0 表示未知。
+        QString scope;          // 范围键：loopback / private / link-local / multicast / public / unspecified / host（主机名）。
+        QStringList protocols;  // 协议键：tcp / udp / http。
+        QStringList directions; // 方向键：outbound / inbound。
+        QStringList sources;    // 来源键：api / etw / network。
+        std::set<quint32> pids; // 涉及的进程。
+        bool weakPid = false;   // 进程归属只是推测（端口表）。
+        quint64 count = 0;      // 记录数。
+        quint64 firstUtc = 0;   // 第一次时间。
+    };
+
+    // ReportDnsQuery：一个域名解析请求。
+    struct ReportDnsQuery
+    {
+        QString name;           // 请求解析的名字（原文）。
+        bool validName = false; // 是否像合法的主机名（纯数字等不是）。
+        quint64 count = 0;      // 次数。
+        quint64 firstUtc = 0;   // 第一次时间。
+        std::set<quint32> pids; // 发起进程。
+    };
+
+    // ReportNetwork：网络活动汇总。
+    struct ReportNetwork
+    {
+        std::vector<ReportNetworkRequest> requests;   // 网络请求。
+        std::vector<ReportNetworkEndpoint> endpoints; // 网络对端。
+        std::vector<ReportDnsQuery> dns;              // 域名解析。
+        bool truncated = false;                       // 任一清单超过上限，只保留了一部分。
+    };
+
+    // ReportHighlight：概要里的一条行为要点（语言无关；HTML 按 key 选句式）。
+    struct ReportHighlight
+    {
+        QString key;             // 要点键：rule-hit / network-request / connect-public / connect-private / connect-loopback / dns /
+                                 // process-start / cross-process / file-modified / file-read / registry-persistence / registry-write /
+                                 // service-change / module-user / self-memory。
+        int severity = -1;       // 只用于 rule-hit：命中规则的最高级别 0..3；其它要点为 -1（事实，不是判定）。
+        quint64 count = 0;       // 不同对象的个数。
+        quint64 occurrences = 0; // 出现次数合计。
+        QStringList samples;     // 最多 5 个示例（显示值）。
     };
 
     // ReportData：一份报告的全部内容。
@@ -299,8 +413,10 @@ namespace ks::behavior_analysis::report
         ReportCapture capture;                         // 监控方式与时间。
         std::vector<ReportProcessNode> processes;      // 进程树节点（按创建时间排序）。
         bool processesTruncated = false;               // 进程过多，只列出一部分。
-        std::vector<ReportCrossProcess> crossProcess;  // 跨进程请求（最多 kReportCrossProcessLimit 条）。
-        quint64 crossProcessTotal = 0;                 // 跨进程请求总数。
+        std::vector<ReportCrossProcess> crossProcess;  // 跨进程请求（合并后最多 kReportCrossProcessLimit 组）。
+        quint64 crossProcessTotal = 0;                 // 跨进程请求总次数（不含同一进程内的操作）。
+        std::vector<ReportSelfOperation> selfOperations; // 进程对自己做的线程、内存、上下文类操作。
+        quint64 selfOperationTotal = 0;                // 同一进程内操作的总次数。
         std::vector<ReportTimelineItem> timeline;      // 时间线。
         quint64 timelineCandidates = 0;                // 关键行为去重后的总数。
         quint32 timelineLimit = 0;                     // 时间线上限。
@@ -313,6 +429,10 @@ namespace ks::behavior_analysis::report
         quint32 iocLimit = 0;                          // 每类 IOC 上限。
         std::vector<ReportSummaryRow> summary;         // 行为汇总。
         quint64 networkFlows = 0;                      // 网络流记录数。
+        ReportNetwork network;                         // 网络请求、对端与域名解析。
+        ReportActivity activity;                       // 活动图数据。
+        std::vector<ReportHighlight> highlights;       // 行为要点。
+        std::map<QString, QString> volumeMap;          // 从采样本身推出的卷设备名 → 盘符（如 \Device\HarddiskVolume5 → C:）。
         ReportVerdict verdict = ReportVerdict::RulesNotRun; // 总体判定。
         bool incomplete = false;                       // 数据不完整。
     };
@@ -323,6 +443,12 @@ namespace ks::behavior_analysis::report
     inline constexpr std::size_t kReportProcessLimit = 5000;
     // kReportIocValueLimit：单个 IOC 原文保留的最大字符数（JSON 与 HTML 共用同一份数据）。
     inline constexpr qsizetype kReportIocValueLimit = 32768;
+    // kReportRoutinePerKind：每类 IOC 里常见系统活动条目的上限（与值得关注的条目分开计数，不挤占后者）。
+    inline constexpr std::size_t kReportRoutinePerKind = 2000;
+    // kReportNetworkLimit：网络请求、对端、域名解析各自保留的条目上限。
+    inline constexpr std::size_t kReportNetworkLimit = 2000;
+    // kReportSelfOperationLimit：同一进程内操作汇总的条目上限（按进程与 API 合并后）。
+    inline constexpr std::size_t kReportSelfOperationLimit = 500;
 
     // ReportFiletimeText：FILETIME 转为 "yyyy-MM-dd HH:mm:ss.zzz UTC"；0 或越界返回空串。
     QString ReportFiletimeText(quint64 filetime);
@@ -347,8 +473,16 @@ namespace ks::behavior_analysis::report
 
     // ReportCategoryKey：SegmentEventCategory 编号转类别键（file/registry/…/other）。
     QString ReportCategoryKey(quint16 category);
-    // ReportOperationClass：原操作键（API 分类、ETW 事件名等）归入操作类键。
-    QString ReportOperationClass(const QString& operation);
+    // ReportOperationClass：原操作键（API 分类、ETW “类型/事件名”、网络流键等）归入操作类键。
+    // 入参 api：API 导出名，可空，用于细分同一分类里的增删改（如 registry-write 里的 RegDeleteValueW）。
+    // 只按完整词匹配（规则见 shared/evidence/BehaviorReportClassify），不认识的键返回 "other"。
+    QString ReportOperationClass(const QString& operation, const QString& api = {});
+    // ReportActivityCategoryIndex：类别键转活动图下标 0..7（file registry network process service memory thread other）。
+    std::size_t ReportActivityCategoryIndex(const QString& category);
+    // ReportActivityCategoryKey：活动图下标转类别键；越界返回 "other"。
+    QString ReportActivityCategoryKey(std::size_t index);
+    // ReportDisplayPath：按 data.volumeMap 把 \Device\HarddiskVolumeN\… 换成盘符写法；不能换算时原样返回。
+    QString ReportDisplayPath(const ReportData& data, const QString& path);
     // ReportLaneKey：通道转稳定键（raw / raw-etw / raw-network / …）。
     QString ReportLaneKey(Ksword::BehaviorAnalysis::ProjectEvidenceLane lane);
     // ReportEndKey：读取终态转稳定键（complete / incomplete-sample / …）。

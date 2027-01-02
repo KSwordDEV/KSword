@@ -1,5 +1,6 @@
 #include "BehaviorReportModel.h"
 #include "BehaviorRuleSeverity.h"
+#include "../../../shared/evidence/BehaviorReportClassify.h"
 
 #include <QDateTime>
 #include <QTimeZone>
@@ -234,104 +235,53 @@ QString ReportCategoryKey(quint16 category)
     }
 }
 
-// 原操作键归入操作类；顺序决定优先级（删除先于写入，域名解析先于查询）。
-QString ReportOperationClass(const QString& operation)
+// 原操作键归入操作类：委托给 shared/evidence 的纯值分类（完整词匹配，离线测试覆盖相似名称）。
+QString ReportOperationClass(const QString& operation, const QString& api)
 {
-    const auto op = operation.toLower(); // 小写的原操作键。
-    const auto has = [&op](const char* needle) { return op.contains(QLatin1String(needle)); };
-    if (has("name-query") || has("dns"))
+    namespace classify = ksword::evidence::report;
+    const auto operationUtf8 = operation.toStdString(); // 原操作键。
+    const auto apiUtf8 = api.toStdString(); // 导出名。
+    const auto value = classify::ClassifyOperation(operationUtf8, apiUtf8); // 操作类。
+    const auto key = classify::OperationClassKey(value); // 稳定键。
+    return QString::fromLatin1(key.data(), static_cast<qsizetype>(key.size()));
+}
+
+// 活动图类别顺序与图例一致。
+std::size_t ReportActivityCategoryIndex(const QString& category)
+{
+    static const std::array<const char*, kReportActivityCategories> order{"file", "registry", "network", "process",
+        "service", "memory", "thread", "other"}; // 类别顺序。
+    for (std::size_t index = 0; index < order.size(); ++index)
     {
-        return QStringLiteral("dns");
+        if (category == QLatin1String(order[index]))
+        {
+            return index;
+        }
     }
-    if (has("callback-process") || has("process-start") || has("process.start"))
+    return kReportActivityCategories - 1;
+}
+
+QString ReportActivityCategoryKey(std::size_t index)
+{
+    static const std::array<const char*, kReportActivityCategories> order{"file", "registry", "network", "process",
+        "service", "memory", "thread", "other"}; // 类别顺序。
+    return QString::fromLatin1(index < order.size() ? order[index] : "other");
+}
+
+// 卷设备名 → 盘符：只替换已经从采样里推出的映射，前缀按不区分大小写比较。
+QString ReportDisplayPath(const ReportData& data, const QString& path)
+{
+    if (data.volumeMap.empty() || !path.startsWith(QLatin1String("\\Device\\"), Qt::CaseInsensitive))
     {
-        return QStringLiteral("start");
+        return path;
     }
-    if (has("callback-thread"))
+    const auto separator = path.indexOf(QLatin1Char('\\'), 8); // 卷名之后的分隔符。
+    if (separator < 0)
     {
-        return QStringLiteral("create");
+        return path;
     }
-    if (has("exit"))
-    {
-        return QStringLiteral("exit");
-    }
-    if (has("delete"))
-    {
-        return QStringLiteral("delete");
-    }
-    if (has("rename") || has("move"))
-    {
-        return QStringLiteral("rename");
-    }
-    if (has("copy"))
-    {
-        return QStringLiteral("copy");
-    }
-    if (has("allocation"))
-    {
-        return QStringLiteral("allocate");
-    }
-    if (has("protection"))
-    {
-        return QStringLiteral("protect");
-    }
-    if (has("apc"))
-    {
-        return QStringLiteral("apc");
-    }
-    if (has("section-map") || has("unmap"))
-    {
-        return QStringLiteral("map");
-    }
-    if (has("context"))
-    {
-        return QStringLiteral("context");
-    }
-    if (has("resume") || has("suspend"))
-    {
-        return QStringLiteral("suspend-resume");
-    }
-    if (has("write") || has("setvalue"))
-    {
-        return QStringLiteral("write");
-    }
-    if (has("create"))
-    {
-        return QStringLiteral("create");
-    }
-    if (has("load"))
-    {
-        return QStringLiteral("load");
-    }
-    if (has("tcp") || has("udp") || has("session") || has("connect"))
-    {
-        return QStringLiteral("connect");
-    }
-    if (has("request"))
-    {
-        return QStringLiteral("request");
-    }
-    if (has("query") || has("enumerat"))
-    {
-        return QStringLiteral("query");
-    }
-    if (has("open"))
-    {
-        return QStringLiteral("open");
-    }
-    if (has("read"))
-    {
-        return QStringLiteral("read");
-    }
-    if (has("control"))
-    {
-        return QStringLiteral("control");
-    }
-    if (has("hook"))
-    {
-        return QStringLiteral("hook");
-    }
-    return QStringLiteral("other");
+    const auto found = data.volumeMap.find(path.left(separator).toLower()); // 已推出的盘符。
+    return found == data.volumeMap.end() ? path : found->second + path.mid(separator);
 }
 
 // 通道转稳定键，与读侧目录名保持一致。
