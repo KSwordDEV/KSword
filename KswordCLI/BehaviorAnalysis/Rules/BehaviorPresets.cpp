@@ -165,6 +165,48 @@ std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
     return {};
 }
 
+// CheckAmbiguousFamilies：
+// - 作用：分类配置里每条线索只能归入一个分类（求值时匹配两条会整页判为规则无效）；
+//   这里在加载时就把“同一个分类被多条规则同时匹配”找出来，报可定位的诊断；
+// - 做法：从本组谓词里收集出现过的 api.family 字面量，逐个代入全部规则求值，命中超过一条即报错；
+// - 传入 definitions：已解析并准备好谓词的本组规则；group：分组名，只用于拼诊断码；
+// - 传出：空串表示通过；否则为 rules-profile-ambiguous-family/<分组>/<分类名>。
+std::string CheckAmbiguousFamilies(const std::vector<ApiPresetDefinition>& definitions, std::string_view group)
+{
+    constexpr std::string_view marker = "api.family == \""; // 谓词里分类字面量的前缀。
+    std::set<std::string> families; // 本组出现过的分类名（去重、有序，诊断稳定）。
+    for (const auto& definition : definitions) {
+        std::size_t cursor = 0; // 在谓词文本中的查找位置。
+        while ((cursor = definition.predicate.find(marker, cursor)) != std::string::npos) {
+            cursor += marker.size();
+            const auto end = definition.predicate.find('"', cursor); // 字面量结束引号。
+            if (end == std::string::npos) {
+                break;
+            }
+            const auto family = definition.predicate.substr(cursor, end - cursor); // 分类名。
+            if (!family.empty() && ValidId(family)) {
+                families.insert(family);
+            }
+            cursor = end + 1;
+        }
+    }
+    for (const auto& family : families) {
+        const FieldSample field{"api.family", Quality::Known, std::string_view(family)}; // 单字段输入。
+        const PredicateInput input{std::span(&field, 1)};
+        std::size_t matched = 0; // 命中的规则数。
+        for (const auto& definition : definitions) {
+            const auto evaluation = EvaluatePredicate(definition.prepared, Phase::Observation, input);
+            if (evaluation.fault == EvaluationFault::None && evaluation.truth == Truth::True) {
+                ++matched;
+            }
+        }
+        if (matched > 1) {
+            return "rules-profile-ambiguous-family/" + std::string(group) + "/" + family;
+        }
+    }
+    return {};
+}
+
 // 丢弃任何部分解析的规则，同时返回可定位失败原因的诊断。
 ApiPresetDatabase ProfileError(std::string detail)
 {
@@ -999,6 +1041,10 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
                  std::pair{"by-category", &database.profiles[1]}}) {
             if (auto error = ReadPresets(profiles->find(profile), false, ids, *target, database.expressionProfile, profile);
                 !error.empty()) {
+                return ProfileError(std::move(error));
+            }
+            // 同一分类被多条分类规则同时匹配时，求值会把整页判为规则无效；加载时就报出是哪个分类。
+            if (auto error = CheckAmbiguousFamilies(*target, profile); !error.empty()) {
                 return ProfileError(std::move(error));
             }
         }

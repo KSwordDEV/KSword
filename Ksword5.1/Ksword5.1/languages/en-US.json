@@ -55853,6 +55853,7 @@
     "逐行统计": "Rows counted",
     "采样里没有带时间的记录，无法画活动图。": "The sample has no timed records; the activity chart cannot be drawn.",
     "释放内存": "Free memory",
-    "，退出码 %1": ", exit code %1"
+    "，退出码 %1": ", exit code %1",
+    "规则分组“%1”里有多条分类规则同时匹配 %2，每个分类只能对应一条规则（%3）": "Several classification rules in group \"%1\" match %2. Each family must match exactly one rule (%3)"
   }
 }

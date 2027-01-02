@@ -169,7 +169,10 @@ void RetainSegmentBehavior(SegmentBehaviorHistory& history, const SegmentRow& ro
         const auto report = rule::AnalyzeVerifiedApiPresetPage(database, input, 1, rule::ApiPresetProfile::ByCategory);
         if (report.error != rule::ApiPresetError::None || report.matches.size() != 1)
         {
-            history.error = QStringLiteral("archive-projection-invalid");
+            // 规则配置本身的问题（例如同一分类被两条分类规则同时匹配）报“规则无效”，
+            // 让用户去改规则文件；只有引擎返回的条数与输入对不上时才报“结果与记录对不上”。
+            history.error = report.error == rule::ApiPresetError::InvalidPreset
+                ? QStringLiteral("archive-preset-invalid") : QStringLiteral("archive-projection-invalid");
             return;
         }
         const auto& hit = report.matches.front();
@@ -321,7 +324,9 @@ void ProjectOfflineSegmentBehavior(SegmentSnapshot& snapshot, const CancelCheck&
         observations.size(), rule::ApiPresetProfile::ByCategory); // 保留原包及来源流水核验，不改旧档计数。
     if (report.error != rule::ApiPresetError::None || report.matches.size() != observations.size())
     {
-        projection.error = QStringLiteral("archive-projection-invalid");
+        // 与逐行保留相同：规则配置问题报“规则无效”，其余报“结果与记录对不上”。
+        projection.error = report.error == rule::ApiPresetError::InvalidPreset
+            ? QStringLiteral("archive-preset-invalid") : QStringLiteral("archive-projection-invalid");
         snapshot.behavior = std::move(projection);
         return;
     }
