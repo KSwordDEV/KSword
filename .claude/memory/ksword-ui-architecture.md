@@ -78,6 +78,8 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
 - CE 日志页消费 `PluginHost` 的主题角色颜色与语言快照，使用 Consolas 等宽字体，HVM 开关通过独立会话控制/状态文件等待 CE 确认。CE Lua 只给主窗口 Caption 增加 `[KSword R0]` 或 `[KSword HVM]`，不改颜色、字体、控件、窗口父级或尺寸。
 - 跨 Dock 打开独立详情窗口时，只用 `ensureDockContentInitialized` 创建内部控制器和窗口管理状态；不要对其所属 Dock 调用 `raise()`、`setVisible(true)` 或 `setAsCurrentTab()`，否则会无条件改变用户当前标签。进程详情入口遵循此规则，`ProcessDock` 仍负责 identity 校验、窗口复用和详情页导航。
 - 主功能 Dock 一律 `DockWidgetClosable=false`（Tab 无关闭按钮）。曾实现过"Tab 关闭按钮=卸载内容"（CustomCloseHandling + unloadDockContent），最终整体撤销（23251d80）；若再有此需求注意：welcome 无懒加载工厂，kernel↔driver 有共享自驱动页 `attachKswordSelfDriverPage`，卸载会悬空。
+- 恢复 KernelDock 时分开检查 ADS 当前标签、正文挂载和内部页初始化。先保留固定 ADS 标识与占位，恢复布局并应用外观，再按实际当前标签在主窗口显示前挂载正文；不能用恢复前的焦点推断当前页。Qt 6.9.3 / ADS 5.1.1 的最小实验中，`ForceNoScrollArea` 挂上曾显式 `hide()` 的正文后，外层 Dock 已可见，正文仍隐藏，需调用正文的 `show()`。该实验只验证挂载条件，历史 KSword 黑屏未复现。
+- 驱动 → Ksword自身驱动的页面可先于内核工作区创建：由 KernelDock 保存业务状态，DriverDock 挂载同一页并负责析构时交还。验证两种打开顺序时，分别核对内核根控件、内层页签、首次枚举时机和自身驱动页的对象身份；不要用外层标签或截图单独代替这些检查。
 - 跨 Dock 的进程详情入口仍可调用 `ensureDockContentInitialized(m_dockProcess)` 来复用 `ProcessDock` 的详情窗口管理与 identity 校验，但不得随后 `raise()` 或 `setVisible(true)` 激活进程 Dock；`ProcessDetailWindow` 是独立顶层窗口，打开它时应保留用户当前页签。
 
 ## 启动单实例与权限切换

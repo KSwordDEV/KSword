@@ -111,8 +111,7 @@ namespace
             return;
         }
         const bool finishing =
-            textKey == QStringLiteral("main.startup.progress.queue_kernel_dock_check")
-            || textKey == QStringLiteral("main.startup.progress.main_window_ready")
+            textKey == QStringLiteral("main.startup.progress.main_window_ready")
             || textKey == QStringLiteral("main.startup.progress.show_main_window")
             || textKey == QStringLiteral("main.startup.progress.wait_first_frame");
         kSplash.setProgressMode(finishing

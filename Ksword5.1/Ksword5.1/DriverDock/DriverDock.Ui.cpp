@@ -333,8 +333,7 @@ ks::ui::PageNavigationCatalog DriverDock::navigationCatalog(const DriverDock* ex
         ks::ui::PageNavigationDescriptor page;
         page.id=QString::fromLatin1(entry.id);page.parentId=QString::fromLatin1(entry.parent);
         page.title=navigationTitle(entry.id);page.searchTexts={page.title,QString::fromUtf8(entry.source),page.id};
-        // MainWindow already owns KernelDock and attaches its page immediately
-        // after accepted DriverDock creation; standalone warm docks use real flags.
+        // MainWindow attaches the separately prepared self-driver page when creating DriverDock.
         if (existing)
         {
             auto* tabs=*entry.parent?existing->m_objectDetailTabWidget:existing->m_tabWidget;

@@ -4228,7 +4228,6 @@
     "main.startup.progress.activate_startup_tab": "正在恢复界面布局...",
     "main.startup.progress.reuse_dock_layout": "正在恢复界面布局...",
     "main.startup.progress.refresh_theme_widgets": "正在应用界面设置...",
-    "main.startup.progress.queue_kernel_dock_check": "即将完成...",
     "main.startup.progress.main_window_ready": "即将完成...",
     "main.startup.progress.show_main_window": "即将完成...",
     "main.startup.progress.wait_first_frame": "即将完成...",

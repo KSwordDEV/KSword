@@ -4228,7 +4228,6 @@
     "main.startup.progress.activate_startup_tab": "Restoring the interface layout...",
     "main.startup.progress.reuse_dock_layout": "Restoring the interface layout...",
     "main.startup.progress.refresh_theme_widgets": "Applying interface settings...",
-    "main.startup.progress.queue_kernel_dock_check": "Almost ready...",
     "main.startup.progress.main_window_ready": "Almost ready...",
     "main.startup.progress.show_main_window": "Almost ready...",
     "main.startup.progress.wait_first_frame": "Almost ready...",
