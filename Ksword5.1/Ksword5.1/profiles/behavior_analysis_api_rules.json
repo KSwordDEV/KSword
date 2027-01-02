@@ -1452,12 +1452,14 @@
       "pcap-flow-count-metadata-observed": "info",
       "pcap-http-request-observed": "info",
       "pcap-tls-clienthello-observed": "info",
+      "pcap-tls-no-sni-rare-ja3": "low",
       "quic-http3-network-activity": "info",
       "registry-change": "info",
       "screenshot-api-observed": "low",
       "script-file-drop": "low",
       "script-interpreter": "low",
       "tls-or-https-network-activity": "info",
+      "tls-ja3-without-sni": "low",
       "tls-sni-ja3-metadata-observed": "info"
     },
     "displayText": {

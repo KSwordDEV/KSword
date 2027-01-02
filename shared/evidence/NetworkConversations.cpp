@@ -57,8 +57,10 @@ void ConversationBuilder::Add(const PacketInput& input)
     const bool opening = packet->protocol == 6 && (packet->flags & (kTcpSyn | kTcpAck)) == kTcpSyn; // 连接请求。
     if (found != m_index.end() && opening)
     {
-        const auto& previous = m_entries[found->second].conversation; // 旧会话。
-        if (previous.bytesOut + previous.bytesIn != 0)
+        const auto& entry = m_entries[found->second];  // 旧会话。
+        const auto& previous = entry.conversation;     // 旧会话的内容。
+        const bool repeated = (input.outbound ? entry.out : entry.in).syn == packet->sequence; // 同一个连接请求的重传。
+        if (!repeated && previous.bytesOut + previous.bytesIn != 0)
         {
             m_index.erase(found);
             found = m_index.end();
@@ -135,11 +137,13 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
         {
             conversation.state = ConnectState::NoAnswer;
         }
-        stream.started = true;
-        stream.next = packet.sequence + 1;
-        stream.partial.clear();
-        stream.body = {};
-        return;
+        if (stream.syn != packet.sequence)
+        {
+            stream = {};
+            stream.started = true;
+            stream.syn = packet.sequence;
+            stream.next = packet.sequence + 1;
+        }
     }
     if ((packet.flags & kTcpReset) != 0 && conversation.state == ConnectState::NoAnswer)
     {
@@ -149,14 +153,18 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
     {
         return;
     }
-    conversation.state = ConnectState::Established; // 有数据往来说明连接已经建立。
+    if (!syn)
+    {
+        conversation.state = ConnectState::Established; // 有数据往来说明连接已经建立；随连接请求带的数据还不能说明。
+    }
+    const auto sequence = packet.sequence + (syn ? 1 : 0); // 正文第一个字节的序号，连接请求自己占一个。
     // 2) 按序号接续：完全重复的报文只计一次，部分重复的去掉前面已有的部分。
     if (!stream.started)
     {
         stream.started = true;
-        stream.next = packet.sequence;
+        stream.next = sequence;
     }
-    const auto ahead = static_cast<std::int32_t>(packet.sequence - stream.next); // 与期望序号的差。
+    const auto ahead = static_cast<std::int32_t>(sequence - stream.next); // 与期望序号的差。
     auto payload = packet.payload;                  // 本次新增的正文。
     std::uint32_t declared = packet.payloadLength;  // 本次新增的声明长度。
     if (ahead < 0)

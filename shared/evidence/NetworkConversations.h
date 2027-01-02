@@ -143,6 +143,7 @@ namespace Ksword::Evidence::Net
         struct Stream
         {
             bool started = false;              // 是否已经知道下一个序号。
+            std::optional<std::uint32_t> syn;  // 连接请求的序号，用来认出重传的连接请求。
             std::uint32_t next = 0;            // 下一个期望的 TCP 序号。
             std::vector<std::uint8_t> partial; // 还没有收完整的 HTTP 头或 ClientHello。
             HttpBody body;                     // 正在经过的 HTTP 正文。
