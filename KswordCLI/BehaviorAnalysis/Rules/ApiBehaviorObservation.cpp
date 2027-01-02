@@ -578,6 +578,10 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
     } else if (family == "registry-delete") {
         decoded = Layout(result, detail, ansi, {{L"key=", E::Text, "registry.key"}, {L" view=", E::Hex}});
     } else if (family == "file-delete") {
+        // 采集端在参数前追加调用前读到的路径（最多 72 字），与前面的 path 是同一个参数，只用前面的完整值。
+        if (const auto before = detail.rfind(L" input_before.path="); before != detail.npos) {
+            detail = detail.substr(0, before);
+        }
         decoded = Layout(result, detail, ansi, {{L"path=", E::Text, "file.path"}, {L" flags=", E::Hex}});
     } else if (family == "file-rename") {
         decoded = Layout(result, detail, ansi, {{L"src=", E::Text, "file.sourcePath"}, {L" dst=", E::Text, "file.path"}, {L" flags=", E::Hex, "file.moveFlags"}});

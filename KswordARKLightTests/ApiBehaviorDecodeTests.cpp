@@ -152,6 +152,8 @@ void TestSystem(KswordTests::Suite& suite)
     suite.expect(Succeeded(shellFailed) == false && Field(shellFailed, "process.shellFile") == "a.exe", L"ShellExecute 返回值不大于 32 是失败");
     const auto removed = Packet(L"KernelBase", L"DeleteFileW", EventCategory::File, L"path=C:\\t\\a=b.txt flags=0x0 arg1=0x7FF", 1); // 删除文件。
     suite.expect(Field(removed, "file.path") == "C:\\t\\a=b.txt", L"删除的文件");
+    const auto actual = Packet(L"KernelBase", L"DeleteFileW", EventCategory::File, L"path=C:\\t\\a.txt flags=0x0 input_before.path=C:\\t\\a.txt arg1=0x7FF", 1); // 采集端实际写出的格式。
+    suite.expect(Field(actual, "file.path") == "C:\\t\\a.txt", L"带调用前路径快照的删除记录");
     const auto renamed = Packet(L"KernelBase", L"MoveFileExW", EventCategory::File, L"src=C:\\a.tmp dst=C:\\a.exe flags=0x1", 1); // 改名。
     suite.expect(Field(renamed, "file.sourcePath") == "C:\\a.tmp" && Field(renamed, "file.path") == "C:\\a.exe", L"改名前后的路径");
     suite.expect(Field(renamed, "file.moveFlags") == "1", L"改名标志");
