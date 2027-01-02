@@ -69,6 +69,47 @@ void TestHashes(KswordTests::Suite& suite)
         Ksword::Evidence::ImportOrdinalName("kernel32.dll", 1).empty(), L"按序号导入的名字");
 }
 
+// TestOrdinalImports：把第一个导入模块改成按序号导入 WSAStartup，能力里要出现联网。
+void TestOrdinalImports(KswordTests::Suite& suite)
+{
+    auto image = OwnImage(); // 修改后的副本。
+    for (const std::string_view used : {"DnsQuery_", "WS2_32.dll"}) // 测试程序自己也联网，先把用到的名字改掉。
+    {
+        for (auto found = std::search(image.begin(), image.end(), used.begin(), used.end()); found != image.end();
+            found = std::search(found, image.end(), used.begin(), used.end()))
+        {
+            *found = 'x';
+        }
+    }
+    const auto before = AnalyzeStaticFile(image); // 修改前的结果。
+    const auto header = reinterpret_cast<IMAGE_NT_HEADERS64*>(image.data() + reinterpret_cast<IMAGE_DOS_HEADER*>(image.data())->e_lfanew); // PE 头。
+    const auto at = [&image, header](DWORD rva) // RVA 换成文件内容的位置。
+    {
+        const auto* section = IMAGE_FIRST_SECTION(header); // 当前节。
+        for (WORD index = 0; index < header->FileHeader.NumberOfSections; ++index, ++section)
+        {
+            if (rva >= section->VirtualAddress && rva - section->VirtualAddress < section->SizeOfRawData)
+            {
+                return image.data() + section->PointerToRawData + (rva - section->VirtualAddress);
+            }
+        }
+        return static_cast<std::uint8_t*>(nullptr);
+    };
+    auto* module = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(at(header->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress)); // 第一个导入模块。
+    auto* name = module ? reinterpret_cast<char*>(at(module->Name)) : nullptr; // 模块名。
+    auto* thunk = module ? reinterpret_cast<IMAGE_THUNK_DATA64*>(at(module->OriginalFirstThunk)) : nullptr; // 第一个导入函数。
+    constexpr std::string_view target = "WS2_32.dll"; // 新的模块名。
+    const bool ready = name && thunk && std::string_view(name).size() >= target.size(); // 原名够长才能原地改写。
+    if (ready)
+    {
+        std::copy(target.begin(), target.end(), name);
+        name[target.size()] = '\0';
+        thunk->u1.Ordinal = IMAGE_ORDINAL_FLAG64 | 115;
+    }
+    const auto after = AnalyzeStaticFile(image); // 修改后的结果。
+    suite.expect(ready && before.pe && after.pe && !Has(before.pe->capabilities, "network") && Has(after.pe->capabilities, "network"), L"按序号导入的网络函数算作联网能力");
+}
+
 // TestImage：正常 PE 与人为改出的异常。
 void TestImage(KswordTests::Suite& suite)
 {
@@ -119,6 +160,7 @@ int RunStaticFileFactsTests()
     TestTypes(suite);
     TestHashes(suite);
     TestImage(suite);
+    TestOrdinalImports(suite);
     suite.report();
     return suite.failures();
 }

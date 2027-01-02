@@ -130,16 +130,22 @@ constexpr Capability kCapabilities[] = {
 // Capabilities：导入函数体现的能力，去重并保持上表顺序。
 std::vector<std::string> Capabilities(const std::vector<ks::file::PeImportModuleSummary>& modules)
 {
+    // 1) 全部函数名；网络函数常按序号导入，先换成名字。
+    std::vector<std::string_view> names;
+    for (const auto& module : modules)
+    {
+        const auto dll = Lower(module.dllName); // 小写 DLL 名。
+        for (const auto& item : module.imports)
+        {
+            names.push_back(item.importByOrdinal ? Evidence::ImportOrdinalName(dll, item.ordinal) : std::string_view(item.functionName));
+        }
+    }
+    // 2) 逐项核对能力表。
     std::vector<std::string> keys; // 输出。
     for (const auto& capability : kCapabilities)
     {
-        const bool used = std::any_of(modules.begin(), modules.end(), [&capability](const auto& module)
-        {
-            return std::any_of(module.imports.begin(), module.imports.end(), [&capability](const auto& item)
-            {
-                return std::string_view(item.functionName).starts_with(capability.prefix);
-            });
-        }); // 是否导入了这一类函数。
+        const bool used = std::any_of(names.begin(), names.end(),
+            [&capability](std::string_view name) { return name.starts_with(capability.prefix); }); // 是否导入了这一类函数。
         if (used && std::find(keys.begin(), keys.end(), capability.key) == keys.end())
         {
             keys.emplace_back(capability.key);
