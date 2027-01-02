@@ -806,6 +806,10 @@ private:
 
     // viewModeDisplayName 作用：返回内置预设在下拉框中的显示名称。
     static QString viewModeDisplayName(ViewMode viewMode);
+    // registerViewModeTourDemo 作用：在视图预设下拉框上登记页面引导的切换演示（实现见 ProcessDock.ViewTour.cpp）。
+    // 引导讲到每个预设时把下拉框和表格列切过去给用户看，只改显示，不清空也不保存用户的列选择；
+    // 引导结束后恢复引导前的下拉框选项与每一列的显隐。调用方式：下拉框与进程表都创建后调用一次。
+    void registerViewModeTourDemo();
 
     // currentCustomViewIndex 作用：
     // - 返回当前选中的自定义视图下标；
@@ -1244,6 +1248,17 @@ private:
     static QString processVerdictDisplayText(ProcessVerdictKind kind);
     // processVerdictExportText 作用：按导出时冻结的翻译快照给出判定文字，供后台导出线程调用。
     static QString processVerdictExportText(ProcessVerdictKind kind, const ks::i18n::SourceTextSnapshot& translator);
+    // isProcessListDetailOnlyColumn 作用：判断某列在“进程列表”里是否只在右侧详情显示、不进表格。
+    // 判定改为进程名前的小图标；检测结果、发现方式只对少数进程有内容，放在详情里。
+    // 入参 column：列；返回 true 表示进程列表表格里不显示、也不出现在“选择列”与表头菜单中。
+    // 深度隐藏进程检测页有自己的列集合，不受影响。
+    static bool isProcessListDetailOnlyColumn(TableColumn column);
+    // hideProcessListDetailOnlyColumns 作用：在进程列表表格上隐藏上述列。
+    // 调用方式：视图预设、自定义视图、用户列选择叠加之后调用，保证旧配置里保存过的这些列也不再出现。
+    void hideProcessListDetailOnlyColumns();
+    // processVerdictTooltipSource 作用：判定种类的悬停说明中文源串（可信、待检查、无法检查不需要说明）。
+    // 入参 kind：判定种类；返回源串，没有说明时为空。进程名提示与判定列共用。
+    static QString processVerdictTooltipSource(ProcessVerdictKind kind);
 
     // ======== 进程列表页内详情（实现见 ProcessDock.ListDetail.cpp）========
     // initializeProcessListDetail 作用：创建“表格 | 字段详情”分隔器并登记共享详情布局（默认跟随全局方案）。

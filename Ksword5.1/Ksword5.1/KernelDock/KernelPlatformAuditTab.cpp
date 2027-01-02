@@ -9,6 +9,7 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/KernelAddressMenuActions.h"
+#include "../UI/PageTourDemo.h" // 逐页引导里逐个演示 A/B/C 列组。
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在查询头第二行按阶段显示。
@@ -446,6 +447,18 @@ void KernelPlatformAuditTab::initializeUi()
     connect(m_columnGroupCButton, &QPushButton::clicked, this, [this]() { setColumnGroup(2); });
     connect(m_filterEdit, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
     updateColumnGroupButtons();
+
+    // 逐页引导讲到 A/B/C 时直接按下对应按钮给用户看，引导结束后回到原来的列组。
+    // 列组同时作用于各分页表格，光圈只圈住当前可见的那张表的表头。
+    QList<QTableView*> demoTables; // 受列组影响的全部分页表格。
+    for (const Page& page : m_pages)
+    {
+        demoTables.push_back(page.table);
+    }
+    ks::ui::RegisterColumnPresetTourDemo(
+        m_innerTabs,
+        {m_columnGroupAButton, m_columnGroupBButton, m_columnGroupCButton},
+        demoTables);
 }
 
 void KernelPlatformAuditTab::retranslateUi()

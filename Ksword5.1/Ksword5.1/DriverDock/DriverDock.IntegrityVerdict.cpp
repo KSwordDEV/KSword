@@ -821,10 +821,12 @@ void DriverIntegrityVerdictPages::installPageSkeleton(
     DriverIntegrityVerdictState& pageState = state(dock);
     const bool integrityPage = page == DriverIntegrityVerdictPage::Integrity;
 
-    // 判定列：逻辑列在最后，显示时移到第一列右侧；着色文字由统一委托绘制，主题切换后自动重设整行底色。
-    table->setItemDelegateForColumn(verdictColumn, new ks::ui::VerdictBadgeDelegate(table));
+    // 判定列：逻辑列在最后，显示时移到第一列右侧；主题切换后自动重设整行底色。
+    // 两页的证据绝大多数判定为“正常”，判定列改成窄的小图标列：正常与待检查的行留空，
+    // 只有需要留意的证据出现图标，判定文字与风险位说明放进悬停提示；排序、筛选仍按判定等级。
     QHeaderView* header = table->horizontalHeader();
     header->moveSection(header->visualIndex(verdictColumn), 1);
+    ks::ui::UseVerdictMarkerColumn(table, verdictColumn);
     ks::ui::InstallVerdictRowTintRefresh(table, verdictColumn);
     installEvidenceMenu(dock, table);
     // 工具栏提示标签只放草稿与输入提示，初始为空并隐藏。

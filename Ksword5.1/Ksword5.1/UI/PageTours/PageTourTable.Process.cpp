@@ -18,9 +18,19 @@ namespace ks::ui::page_tours
         // rows：本分组全部步骤；每行依次为 宿主键 / 页 id / 版本 / 目标 objectName / 标题 / 正文。
         static const QVector<PageTourRow> rows{
             // 进程 Dock › 进程列表
-            {"process", "list", 1, "", "进程列表", "查看运行中的程序，可结束、挂起或看详情"},
-            {"process", "list", 1, "processListDetectionRefresh", "刷新", "刷新进程列表，并运行所选隐藏进程检测方法。"},
-            {"process", "list", 1, "ks_process_list_search", "搜索进程", "按 PID、名称、路径、命令行或用户筛选当前列表。"},
+            // 视图预设七步用切换演示（目标名 “ProcessDockViewModeCombo#预设键”）：讲到哪个预设就把下拉框和表格列切过去，
+            // 引导结束后恢复原来的视图与列（实现见 ProcessDock.ViewTour.cpp）。
+            {"process", "list", 2, "", "进程列表", "查看运行中的程序，可结束、挂起或看详情"},
+            {"process", "list", 2, "processListDetectionRefresh", "刷新", "刷新进程列表，并运行所选隐藏进程检测方法。"},
+            {"process", "list", 2, "ks_process_list_search", "搜索进程", "按 PID、名称、路径、命令行或用户筛选当前列表。"},
+            {"process", "list", 2, "ks_process_list_table#marker", "判定图标", "名字前红色菱形是隐藏，实心点是签名不可信，空心圈是无签名。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#monitor", "监视视图", "看 CPU、内存、磁盘、网络的实时占用，找出占资源的进程。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#detail", "详细信息", "看路径、命令行、用户和签名，确认进程是谁、从哪启动。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#memory", "内存视图", "看工作集、提交量和页面错误，排查内存占用。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#disk", "磁盘视图", "看读写次数和字节数，找出频繁读写磁盘的进程。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#gpu", "GPU 视图", "看 GPU 占用、所用引擎和显存。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#security", "安全策略", "看签名、是否提升权限，以及 DEP、CFG 等缓解策略。"},
+            {"process", "list", 2, "ProcessDockViewModeCombo#kernel", "内核视图", "看驱动读到的保护级别、句柄表等内核字段，需要驱动。"},
 
             // 进程 Dock › 线程列表
             {"process", "threads", 1, "", "线程列表", "查看全部线程及其所属进程和起始位置"},

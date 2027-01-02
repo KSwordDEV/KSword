@@ -16,6 +16,7 @@
 #include "../OtherDock/OtherDock.h"
 #include "../MiscDock/SoundSource/SoundSourcePage.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/HeaderColumnMenu.h" // ks::ui::InstallHeaderColumnMenu：线程/模块表头右键逐列显隐。
 #include <QSignalBlocker>
 #include <QSaveFile>
 #include "../UI/TableInteractionSupport.h"
@@ -4640,6 +4641,11 @@ void ProcessDetailWindow::initializeThreadTab()
     m_threadInspectTable->setColumnWidth(toThreadColumnIndex(ThreadRowColumn::StackBoundary), 260);
     m_threadInspectTable->setColumnWidth(toThreadColumnIndex(ThreadRowColumn::RuntimeDetail), 360);
     m_threadInspectTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    // “R0详情”每行都是一长串“线程详情=…；已采集=…”诊断文本，默认不占表格列宽；
+    // 选中行后下方 runtime detail 字段视图的“说明”字段显示同一段文本。
+    // 本表不持久化列显隐；表头右键菜单可把该列勾回（列宽仍沿用上面的 360）。
+    m_threadInspectTable->setColumnHidden(toThreadColumnIndex(ThreadRowColumn::RuntimeDetail), true);
+    ks::ui::InstallHeaderColumnMenu(m_threadInspectTable);
     threadGroupLayout->addWidget(m_threadInspectTable, 1);
 
     // 当前线程 deep PDB 采样详情：
@@ -5811,6 +5817,11 @@ void ProcessDetailWindow::initializeModuleTab()
     m_moduleTable->setColumnWidth(toModuleColumnIndex(ModuleColumn::EntryOffset), 120);
     m_moduleTable->setColumnWidth(toModuleColumnIndex(ModuleColumn::State), 90);
     m_moduleTable->setColumnWidth(toModuleColumnIndex(ModuleColumn::ThreadId), 180);
+
+    // “运行状态”后端只会写 Loaded，每行都相同，默认不占列宽；
+    // 模块详情弹窗仍保留“运行状态”字段，表头右键菜单可把该列勾回。本表不持久化列显隐。
+    m_moduleTable->setColumnHidden(toModuleColumnIndex(ModuleColumn::State), true);
+    ks::ui::InstallHeaderColumnMenu(m_moduleTable);
 
     // 表头蓝色主题。
 

@@ -9,6 +9,8 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
+// 表头右键逐列显隐：服务表默认隐藏“风险”列后，用户从表头菜单勾回。
+#include "../UI/HeaderColumnMenu.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/EnumValueCombo.h"
 #include "../theme.h"
@@ -56,9 +58,15 @@ namespace
         tableWidget->setWordWrap(false);
         tableWidget->verticalHeader()->setVisible(false);
         tableWidget->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        // “风险”列对绝大多数服务都显示“低”，结论又与判定列重复，默认隐藏；
+        // 风险摘要与各风险标签在右侧属性页“审计”的“风险”分区里显示，用户也可从表头右键菜单勾回。
+        // 剩余宽度改给“显示名”列（各行最长、最不相同的文字）。本页不保存列布局，首次打开即按此默认。
         tableWidget->horizontalHeader()->setSectionResizeMode(
-            ServiceDock::toServiceColumn(ServiceDock::ServiceColumn::Risk),
+            ServiceDock::toServiceColumn(ServiceDock::ServiceColumn::DisplayName),
             QHeaderView::Stretch);
+        tableWidget->setColumnHidden(ServiceDock::toServiceColumn(ServiceDock::ServiceColumn::Risk), true);
+        // 表头右键逐列显隐：页面没有自己的表头菜单（表格正文的右键菜单不受影响）。
+        ks::ui::InstallHeaderColumnMenu(tableWidget);
         tableWidget->setColumnWidth(ServiceDock::toServiceColumn(ServiceDock::ServiceColumn::Name), 180);
         tableWidget->setColumnWidth(ServiceDock::toServiceColumn(ServiceDock::ServiceColumn::DisplayName), 220);
         tableWidget->setColumnWidth(ServiceDock::toServiceColumn(ServiceDock::ServiceColumn::State), 100);

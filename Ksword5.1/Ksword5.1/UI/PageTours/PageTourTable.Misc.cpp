@@ -18,10 +18,14 @@ namespace ks::ui::page_tours
             {"misc", "misc.boot", 2, "ks_boot_apply_entry", "应用当前条目", "把参数写入选中的引导项，会修改系统设置，需要重启才生效。"},
             {"misc", "misc.boot", 2, "ks_boot_toolbar", "引导项操作", "可导出、导入、删除或设为默认，删除不可撤销。"},
             // ---- 杂项 › 声音来源 ----
-            {"misc", "misc.sound", 1, "", "声音来源", "列出正在发出声音的程序，以及它们的音量和输出设备。"},
-            {"misc", "misc.sound", 1, "ks_sound_source_table", "发声列表", "每行是一个音频会话，显示峰值、音量和所属程序。"},
-            {"misc", "misc.sound", 1, "ks_sound_source_auto_refresh", "自动刷新", "勾选后页面打开期间每 1.5 秒自动采样一次。"},
-            {"misc", "misc.sound", 1, "ks_sound_source_overview_preset", "切换列组", "用 A、B、C 切换要看的列，分别侧重概览、设备和来源。"},
+            // 版本 2：A/B/C 列组改为逐个切换演示，看过旧版引导的用户再看一次。
+            {"misc", "misc.sound", 2, "", "声音来源", "列出正在发出声音的程序，以及它们的音量和输出设备。"},
+            {"misc", "misc.sound", 2, "ks_sound_source_table", "发声列表", "每行是一个音频会话，显示峰值、音量和所属程序。"},
+            {"misc", "misc.sound", 2, "ks_sound_source_auto_refresh", "自动刷新", "勾选后页面打开期间每 1.5 秒自动采样一次。"},
+            // “目标名#a/b/c”：引导进入这一步时按下对应的列组按钮，引导结束后恢复原来的列。
+            {"misc", "misc.sound", 2, "ks_sound_source_overview_preset#a", "A：概览", "看哪个程序在出声、峰值多大、从哪个设备输出。"},
+            {"misc", "misc.sound", 2, "ks_sound_source_overview_preset#b", "B：会话与设备", "看会话状态、设备角色、音量和是否静音。"},
+            {"misc", "misc.sound", 2, "ks_sound_source_overview_preset#c", "C：驱动核验", "看驱动从多个来源核对出声进程身份的结果和异常。"},
             // ---- 杂项 › 系统变速 ----
             // 版本 2：“应用变速”一步去掉风险字样，看过旧版引导的用户再看一次。
             {"misc", "misc.time", 2, "", "系统变速", "调快或调慢系统时间的流速"},

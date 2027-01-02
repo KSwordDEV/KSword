@@ -202,12 +202,32 @@ void HandleDock::showHandleHeaderContextMenu(const QPoint& localPosition)
         QAction* columnAction = menu.addAction(columnTitle);
         columnAction->setCheckable(true);
         columnAction->setChecked(!header->isSectionHidden(columnIndex));
-        connect(columnAction, &QAction::toggled, this, [header, columnIndex](const bool checked)
+        connect(columnAction, &QAction::toggled, this, [this, header, columnIndex](const bool checked)
             {
                 header->setSectionHidden(columnIndex, !checked);
+                // 用户手动切换过“差异”列后，本次会话不再按枚举来源自动显隐它。
+                if (columnIndex == static_cast<int>(HandleTableColumn::DiffStatus))
+                {
+                    m_diffColumnUserToggled = true;
+                }
             });
     }
     menu.exec(header->viewport()->mapToGlobal(localPosition));
+}
+
+void HandleDock::applyDiffColumnVisibilityForEnumMode()
+{
+    // 表格尚未创建，或用户本次会话已手动决定过“差异”列，都不做自动调整。
+    if (m_tableWidget == nullptr || m_diffColumnUserToggled)
+    {
+        return;
+    }
+
+    // compareModeActive：当前枚举来源是否会产生用户态/内核双源差异结果。
+    // 只有 Kernel HandleTable 会同时比对用户态快照，其它来源每行都是“未对比”。
+    const bool compareModeActive =
+        m_filterDocument.globalSettings.enumMode == ks::handle::FilterEnumMode::KernelHandleTable;
+    m_tableWidget->setColumnHidden(static_cast<int>(HandleTableColumn::DiffStatus), !compareModeActive);
 }
 
 void HandleDock::showHandleDetailPlaceholder(const QString& messageText)

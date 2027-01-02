@@ -124,17 +124,23 @@ namespace ks::ui::page_tours
             {"misc", "misc.minidump:minidump.tab.layout", 1, "", "数据布局", "系统转储文件内部各数据块的位置和大小。"},
             {"misc", "misc.minidump:minidump.tab.layout", 1, "ks_minidump_stream_table", "说明", "说明列解释每一项记录的内容。"},
             // ---- 杂项 › 转储分析 › 模块（应用转储） ----
-            {"misc", "misc.minidump:minidump.tab.modules", 1, "", "模块", "转储中记录的程序模块及其版本、符号信息。"},
-            {"misc", "misc.minidump:minidump.tab.modules", 1, "ks_minidump_module_table", "列组", "用表格上方的字母按钮切换不同的列组。"},
+            // 版本 2：列组一步改为逐个按下 A、B（、C）演示（“目标名#a/b/c”），看过旧版引导的用户再看一次。
+            {"misc", "misc.minidump:minidump.tab.modules", 2, "", "模块", "转储中记录的程序模块及其版本、符号信息。"},
+            {"misc", "misc.minidump:minidump.tab.modules", 2, "ks_minidump_module_table#a", "A：位置与版本", "看基址、大小、时间戳和版本。"},
+            {"misc", "misc.minidump:minidump.tab.modules", 2, "ks_minidump_module_table#b", "B：符号信息", "看 PDB 文件名、GUID/Age 和校验和，用来匹配符号。"},
             // ---- 杂项 › 转储分析 › 驱动（系统转储） ----
-            {"misc", "misc.minidump:minidump.tab.drivers", 1, "", "驱动", "系统转储中记录的驱动及其版本、符号信息。"},
-            {"misc", "misc.minidump:minidump.tab.drivers", 1, "ks_minidump_module_table", "列组", "用表格上方的字母按钮切换不同的列组。"},
+            {"misc", "misc.minidump:minidump.tab.drivers", 2, "", "驱动", "系统转储中记录的驱动及其版本、符号信息。"},
+            {"misc", "misc.minidump:minidump.tab.drivers", 2, "ks_minidump_module_table#a", "A：位置与版本", "看基址、大小、时间戳和版本。"},
+            {"misc", "misc.minidump:minidump.tab.drivers", 2, "ks_minidump_module_table#b", "B：符号信息", "看 PDB 文件名、GUID/Age 和校验和，用来匹配符号。"},
             // ---- 杂项 › 转储分析 › 线程 ----
-            {"misc", "misc.minidump:minidump.tab.threads", 1, "", "线程", "转储中记录的线程及其状态和起始地址。"},
-            {"misc", "misc.minidump:minidump.tab.threads", 1, "ks_minidump_thread_table", "列组", "用表格上方的字母按钮切换不同的列组。"},
+            {"misc", "misc.minidump:minidump.tab.threads", 2, "", "线程", "转储中记录的线程及其状态和起始地址。"},
+            {"misc", "misc.minidump:minidump.tab.threads", 2, "ks_minidump_thread_table#a", "A：执行位置", "看线程状态、名称和指令指针停在哪个模块。"},
+            {"misc", "misc.minidump:minidump.tab.threads", 2, "ks_minidump_thread_table#b", "B：起点与耗时", "看起始地址和所属模块、CPU 时间和 TEB。"},
+            {"misc", "misc.minidump:minidump.tab.threads", 2, "ks_minidump_thread_table#c", "C：栈与调度", "看栈基址、栈大小、挂起计数和优先级。"},
             // ---- 杂项 › 转储分析 › 内存区域 ----
-            {"misc", "misc.minidump:minidump.tab.memory", 1, "", "内存区域", "转储捕获的内存区域及其状态和保护属性。"},
-            {"misc", "misc.minidump:minidump.tab.memory", 1, "ks_minidump_memory_table", "列组", "用表格上方的字母按钮切换不同的列组。"},
+            {"misc", "misc.minidump:minidump.tab.memory", 2, "", "内存区域", "转储捕获的内存区域及其状态和保护属性。"},
+            {"misc", "misc.minidump:minidump.tab.memory", 2, "ks_minidump_memory_table#a", "A：状态与保护", "看每个区域的大小、状态和保护属性。"},
+            {"misc", "misc.minidump:minidump.tab.memory", 2, "ks_minidump_memory_table#b", "B：类型与来源", "看区域类型和数据来源。"},
             // ---- 杂项 › 转储分析 › 内存查看器 › 十六进制（打开内存查看器时默认显示的页） ----
             {"misc", "misc.minidump:minidump.tab.memory_view/snapshot:hex", 1, "", "内存查看器", "读取转储中捕获的内存，按十六进制或反汇编查看。"},
             {"misc", "misc.minidump:minidump.tab.memory_view/snapshot:hex", 1, "ks_minidump_memory_address", "输入地址", "输入虚拟地址或“模块名+偏移”，十六进制请加 0x 前缀。"},
@@ -152,8 +158,9 @@ namespace ks::ui::page_tours
             {"misc", "misc.minidump:minidump.tab.memory_view/snapshot:pseudocode", 1, "", "C 伪代码", "把当前位置的指令还原成近似的 C 代码，便于阅读。"},
             {"misc", "misc.minidump:minidump.tab.memory_view/snapshot:pseudocode", 1, "ks_minidump_memory_address", "输入地址", "输入虚拟地址或“模块名+偏移”，十六进制请加 0x 前缀。"},
             // ---- 杂项 › 转储分析 › 句柄 ----
-            {"misc", "misc.minidump:minidump.tab.handles", 1, "", "句柄", "转储中记录的句柄及其类型和对象名。"},
-            {"misc", "misc.minidump:minidump.tab.handles", 1, "ks_minidump_handle_table", "列组", "用表格上方的字母按钮切换不同的列组。"},
+            {"misc", "misc.minidump:minidump.tab.handles", 2, "", "句柄", "转储中记录的句柄及其类型和对象名。"},
+            {"misc", "misc.minidump:minidump.tab.handles", 2, "ks_minidump_handle_table#a", "A：对象", "看句柄类型、对象名和属性。"},
+            {"misc", "misc.minidump:minidump.tab.handles", 2, "ks_minidump_handle_table#b", "B：访问与计数", "看访问掩码、句柄计数和指针计数。"},
             // ---- 杂项 › 转储分析 › 已卸载模块 ----
             {"misc", "misc.minidump:minidump.tab.unloaded", 1, "", "已卸载模块", "崩溃前已卸载的模块，可帮助排查残留调用。"},
             {"misc", "misc.minidump:minidump.tab.unloaded", 1, "ks_minidump_unloaded_table", "模块列表", "用基址和大小判断崩溃地址是否落在已卸载模块里。"},

@@ -14,6 +14,8 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/DetailLayoutRegistry.h"
+// 表头右键逐列显隐：内核模块表默认隐藏六个证据列后，用户从表头菜单勾回。
+#include "../UI/HeaderColumnMenu.h"
 /* 统一入口：这一页不需要知道 GPA、EPT 叶或 ruleId。 */
 #include "../UI/HvmWatchDialog.h"
 
@@ -736,6 +738,15 @@ void DriverDock::initializeKernelModuleTab()
     m_moduleTable->verticalHeader()->setVisible(false);
     m_moduleTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_moduleTable->horizontalHeader()->setSectionResizeMode(ModuleImagePathColumn, QHeaderView::Stretch);
+    // 六个证据列（DriverObject … Callback）在绝大多数行上是同一个结论
+    // （“待扫描”，或“已解析 / 匹配 / 未见外跳 / 未见可疑 / 未见引用”），默认不占表格宽度；
+    // 选中模块后各列结论显示在详情区（showSelectedModuleEvidenceDetail），
+    // 需要逐行对比时可从表头右键菜单把列勾回来。本页不保存列布局，首次打开即按此默认。
+    for (int evidenceColumn = ModuleEvidenceFirstColumn; evidenceColumn <= ModuleEvidenceLastColumn; ++evidenceColumn)
+    {
+        m_moduleTable->setColumnHidden(evidenceColumn, true);
+    }
+    ks::ui::InstallHeaderColumnMenu(m_moduleTable);
     moduleSplitter->addWidget(m_moduleTable);
 
     m_moduleEvidenceDetailEditor = new ks::ui::StructuredFieldView(moduleSplitter);

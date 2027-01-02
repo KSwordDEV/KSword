@@ -2806,6 +2806,8 @@
     <ClInclude Include="UI\DetailQuickActionStrip.h" />
     <ClInclude Include="UI\ItemViewContextMenu.h" />
     <ClInclude Include="UI\FullEventStreamConfirm.h" />
+    <ClInclude Include="UI\PageTourDemo.h" />
+    <ClInclude Include="UI\HeaderColumnMenu.h" />
     <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h" />
   </ItemGroup>
   <ItemGroup>
@@ -2965,6 +2967,7 @@
     <ClCompile Include="ProcessDock\ProcessDock.CrossViewVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessScannerEntry.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDock.ViewTour.cpp" />
     <ClCompile Include="UI\DetailCardPane.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Adaptive.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Keyboard.cpp" />
@@ -2981,6 +2984,8 @@
     <ClCompile Include="UI\DetailQuickActionStrip.cpp" />
     <ClCompile Include="UI\ItemViewContextMenu.cpp" />
     <ClCompile Include="UI\FullEventStreamConfirm.cpp" />
+    <ClCompile Include="UI\PageTourDemo.cpp" />
+    <ClCompile Include="UI\HeaderColumnMenu.cpp" />
     <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>

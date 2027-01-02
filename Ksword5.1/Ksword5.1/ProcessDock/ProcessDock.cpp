@@ -1,5 +1,6 @@
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../UI/KeyboardItemActivation.h"
+#include "../UI/VerdictPresentation.h"
 #include "ProcessDock.h"
 #include <QRegularExpression>
 #include "../UI/ShortcutRegistry.h"
@@ -110,6 +111,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPolygonF>
 #include <QPalette>
 #include <QPlainTextEdit>
 #include "../UI/CodeTextEdit.h"
@@ -958,6 +960,15 @@ namespace
     constexpr int ProcessRowKindRole = Qt::UserRole + 204;
     constexpr int ProcessExpandableRole = Qt::UserRole + 205;
     constexpr int ProcessExpandedRole = Qt::UserRole + 206;
+    // ProcessVerdictMarkerRole：进程名单元格提供判定小图标代码（int），进程名代理据此在名字前画图形。
+    // 代理在类外，拿不到 ProcessDock 的私有枚举，模型侧先把判定种类换成下面几个代码。
+    constexpr int ProcessVerdictMarkerRole = Qt::UserRole + 207;
+    constexpr int VerdictMarkerNone = 0;        // 不画图形（可信、待检查、无法检查、非进程行）。
+    constexpr int VerdictMarkerNoSignature = 1; // 无签名：空心圆环。
+    constexpr int VerdictMarkerUntrusted = 2;   // 签名不可信：实心圆点。
+    constexpr int VerdictMarkerHidden = 3;      // 隐藏：红色菱形。
+    // kProcessRowKindGroupHeader：分类标题行的行种类值（与 ProcessTableRowKind::GroupHeader 相同），标题行不留判定槽位。
+    constexpr int kProcessRowKindGroupHeader = 1;
     constexpr int ActivityMinimumIntervalMilliseconds = 50;
     constexpr int ActivityMaximumIntervalMilliseconds = 60000;
     // CSwitch 会话可以常驻，但 PID/TID×核心矩阵最多每秒结算一次，抑制高频刷新下的后台分配。
@@ -3097,6 +3108,40 @@ namespace
                 markerPath.lineTo(p3);
                 painter->drawPath(markerPath);
                 cursorX += markerRect.width() + 2;
+            }
+
+            // 判定小图标：只在进程列表主表（视图带 ksword_process_verdict_marker 属性）画，深度检测页有自己的判定列。
+            // 固定占 10px 槽位让名字对齐；只有隐藏（红色菱形）、签名不可信（实心圆点）、无签名（空心圆环）画图形，
+            // 形状与颜色双重区分，具体原因在进程名的悬停提示里。
+            const bool verdictMarker = viewWidget != nullptr && viewWidget->property("ksword_process_verdict_marker").toBool()
+                && rowKind != kProcessRowKindGroupHeader; // 是否画判定槽位。
+            if (verdictMarker)
+            {
+                const int markerSize = 8; // 图形边长。
+                const QRectF glyphRect(cursorX + 1, centerY - markerSize / 2.0, markerSize, markerSize); // 图形区域。
+                const int marker = index.data(ProcessVerdictMarkerRole).toInt(); // 判定小图标代码。
+                if (marker == VerdictMarkerHidden)
+                {
+                    QPolygonF diamond; // 隐藏：菱形。
+                    diamond << QPointF(glyphRect.center().x(), glyphRect.top()) << QPointF(glyphRect.right(), glyphRect.center().y())
+                        << QPointF(glyphRect.center().x(), glyphRect.bottom()) << QPointF(glyphRect.left(), glyphRect.center().y());
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(KswordTheme::ErrorColor());
+                    painter->drawPolygon(diamond);
+                }
+                else if (marker == VerdictMarkerUntrusted)
+                {
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(ks::ui::VerdictColor(ks::ui::VerdictLevel::Suspicious));
+                    painter->drawEllipse(glyphRect);
+                }
+                else if (marker == VerdictMarkerNoSignature)
+                {
+                    painter->setPen(QPen(ks::ui::VerdictColor(ks::ui::VerdictLevel::Notice), 1.6));
+                    painter->setBrush(Qt::NoBrush);
+                    painter->drawEllipse(glyphRect.adjusted(0.8, 0.8, -0.8, -0.8));
+                }
+                cursorX += 10 + 3;
             }
 
             const QIcon iconValue = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
@@ -6298,6 +6343,10 @@ QTableView* ProcessDock::createProcessTable(QWidget* parent, ProcessTableModel*&
 void ProcessDock::initializeProcessTable()
 {
     m_processTable = createProcessTable(this, m_processTableModel, m_processSortProxy);
+    // 进程列表主表在进程名前画判定小图标（判定列不再显示）；深度检测页的表格不设这个属性，保留自己的判定列。
+    m_processTable->setProperty("ksword_process_verdict_marker", true);
+    // 页面引导“判定图标”一步指向进程表。
+    m_processTable->setProperty("ks_tour_target", QStringLiteral("ks_process_list_table"));
     m_processTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_processTable->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_processGpuEnabledCheck, &QCheckBox::toggled, this, [this](bool enabled) {
@@ -6753,6 +6802,9 @@ void ProcessDock::initializeConnections()
             << eol;
         rebuildTable();
     });
+
+    // 页面引导讲视图预设时直接切过去演示（只改显示，引导结束后恢复）。
+    registerViewModeTourDemo();
 
     // 视图模式切换：重置默认可见列。
     connect(m_viewModeCombo, &QComboBox::currentIndexChanged, this, [this](const int modeIndex) {
@@ -7473,11 +7525,10 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
     // 输入：内置视图预设。
     // 处理：给出该预设默认展示的列集合；每个预设都强制包含进程名与 PID。
     // 返回：列逻辑索引集合，是 applyViewMode 与“恢复默认”共用的唯一事实来源。
+    // 判定、检测结果、发现方式不进表格：判定画在进程名前，另两项只在右侧详情显示。
     std::vector<int> visibleColumns{
         toColumnIndex(TableColumn::Name),
-        toColumnIndex(TableColumn::Pid),
-        toColumnIndex(TableColumn::DetectionResult),
-        toColumnIndex(TableColumn::DetectionMethods)
+        toColumnIndex(TableColumn::Pid)
     };
 
     const auto appendColumns = [&visibleColumns](const std::initializer_list<TableColumn> columns) -> void
@@ -7491,9 +7542,8 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
     switch (viewMode)
     {
     case ViewMode::Detail:
-        // 详细信息：静态与管理信息，不带性能计数器列；判定列紧跟进程名显示。
+        // 详细信息：静态与管理信息，不带性能计数器列。
         appendColumns({
-            TableColumn::Verdict,
             TableColumn::Status,
             TableColumn::Signature,
             TableColumn::Path,
@@ -7549,9 +7599,8 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
         break;
 
     case ViewMode::Security:
-        // 安全策略：判定列与签名、提升、缓解策略同屏。
+        // 安全策略：签名、提升、缓解策略同屏（判定画在进程名前）。
         appendColumns({
-            TableColumn::Verdict,
             TableColumn::Signature,
             TableColumn::User,
             TableColumn::IsAdmin,
@@ -7581,9 +7630,7 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
     case ViewMode::Monitor:
     default:
         // 监视预设只保留常用资源指标；会话和内核字段由其它预设或手动选择列提供。
-        // 判定列可见时刷新会按轮次补做签名校验（后台按进程身份缓存）。
         appendColumns({
-            TableColumn::Verdict,
             TableColumn::Cpu,
             TableColumn::WorkingSet,
             TableColumn::CommitSize,
@@ -7654,6 +7701,8 @@ void ProcessDock::applyViewMode(const ViewMode viewMode)
     // 用户在“选择列”里添加/移除的列必须压在视图预设之上，
     // 否则每次切换视图都会把用户自己配的列冲掉。
     applyUserColumnVisibilityOverrides();
+    // 判定、检测结果、发现方式只在详情显示：旧配置里保存过这些列也不再出现在表格里。
+    hideProcessListDetailOnlyColumns();
     applyAdaptiveColumnWidths();
 }
 
@@ -7689,6 +7738,8 @@ void ProcessDock::applyCustomView(const int customIndex)
         }
         m_processTable->setColumnHidden(columnIndex, !shouldShow);
     }
+    // 旧版本保存的自定义视图可能含判定、检测结果、发现方式，这些列只在详情显示。
+    hideProcessListDetailOnlyColumns();
 
     saveProcessColumnLayoutToSettings();
     applyAdaptiveColumnWidths();
@@ -11364,6 +11415,9 @@ std::vector<ProcessDock::ProcessTableModel::ColumnChange> ProcessDock::processTa
                 add(column, Qt::DisplayRole);
                 add(column, Qt::ToolTipRole);
                 add(column, ProcessNumericSortRole);
+                // 进程名前的判定小图标与名字提示也随判定变化刷新。
+                add(TableColumn::Name, ProcessVerdictMarkerRole);
+                add(TableColumn::Name, Qt::ToolTipRole);
             }
             if (verdictChanged || colorStateChanged)
             {
@@ -11496,6 +11550,26 @@ QVariant ProcessDock::processTableData(const ProcessTableRow& tableRow, const in
         if (role == ProcessExpandedRole)
         {
             return tableRow.expanded;
+        }
+        // 判定小图标代码：只有普通进程行有判定；分类标题、应用聚合与检测行不画图形。
+        if (role == ProcessVerdictMarkerRole)
+        {
+            if (tableRow.rowKind != ProcessTableRowKind::Process)
+            {
+                return VerdictMarkerNone;
+            }
+            switch (tableRow.verdictKind)
+            {
+            case ProcessVerdictKind::Hidden:
+                return VerdictMarkerHidden;
+            case ProcessVerdictKind::Untrusted:
+                return VerdictMarkerUntrusted;
+            case ProcessVerdictKind::NoSignature:
+                return VerdictMarkerNoSignature;
+            default:
+                break;
+            }
+            return VerdictMarkerNone;
         }
     }
     if (tableColumn == TableColumn::CpuCore && role == Qt::SizeHintRole)
@@ -11686,6 +11760,13 @@ QVariant ProcessDock::processTableData(const ProcessTableRow& tableRow, const in
         else if (processRecord.efficiencyModeEnabled)
         {
             tooltip = QStringLiteral("%1\n效率模式已启用").arg(tooltip);
+        }
+        // 判定小图标的说明：签名不可信、隐藏、无签名在名字提示里写出判定与原因（判定列已不在表格里）。
+        const QString verdictReason = processVerdictTooltipSource(tableRow.verdictKind); // 判定原因源串。
+        if (!verdictReason.isEmpty())
+        {
+            tooltip += QChar::LineFeed + processVerdictDisplayText(tableRow.verdictKind) + QStringLiteral(" — ")
+                + ks::i18n::sourceText(verdictReason);
         }
         if (!tableRow.detectionSample.isEmpty()) tooltip += QChar::LineFeed + tableRow.detectionSample;
         return tooltip;
@@ -14540,7 +14621,9 @@ void ProcessDock::showHeaderContextMenu(const QPoint& localPosition)
     columnActions.reserve(static_cast<std::size_t>(TableColumn::Count));
     for (int columnIndex = 0; columnIndex < static_cast<int>(TableColumn::Count); ++columnIndex)
     {
-        if (columnIndex == toColumnIndex(TableColumn::Ram))
+        // 旧 RAM 列已拆成两列；判定、检测结果、发现方式只在详情显示，不提供表格开关。
+        if (columnIndex == toColumnIndex(TableColumn::Ram)
+            || isProcessListDetailOnlyColumn(static_cast<TableColumn>(columnIndex)))
         {
             continue;
         }

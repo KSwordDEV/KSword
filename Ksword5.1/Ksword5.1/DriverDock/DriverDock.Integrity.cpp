@@ -13,6 +13,8 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/DetailLayoutRegistry.h"
+// 表头右键逐列显隐：完整性表默认隐藏“说明”列后，用户从表头菜单勾回。
+#include "../UI/HeaderColumnMenu.h"
 
 #include <system_error>
 #include <QPointer>
@@ -131,8 +133,14 @@ namespace
         text.note(QStringLiteral("驱动完整性证据详情"));
         text.field(QStringLiteral("Class"), QStringLiteral("%1 (%2)").arg(QStringLiteral("%1").arg(classText(row.evidenceClass))).arg(QStringLiteral("%1").arg(row.evidenceClass)));
         text.field(QStringLiteral("RiskFlags"), QStringLiteral("%1 (0x%2)").arg(QStringLiteral("%1").arg(riskText(row.riskFlags))).arg(QStringLiteral("%1").arg(row.riskFlags, 8, 16, QChar('0'))));
-        text.field(QStringLiteral("SourceMask"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.sourceMask, 8, 16, QChar('0'))));
-        text.field(QStringLiteral("EntryStatus"), QStringLiteral("%1").arg(row.entryStatus));
+        // 表格“说明”列默认隐藏：来源与状态在这里同时给出可读名称和原始值，
+        // 名称与“说明”列使用同一套文字工具（integritySourceText / integrityEntryStatusText）。
+        text.field(QStringLiteral("SourceMask"), QStringLiteral("%1 (0x%2)").arg(
+            integritySourceText(row.sourceMask),
+            QStringLiteral("%1").arg(row.sourceMask, 8, 16, QChar('0'))));
+        text.field(QStringLiteral("EntryStatus"), QStringLiteral("%1 (%2)").arg(
+            integrityEntryStatusText(row.entryStatus),
+            QString::number(row.entryStatus)));
         text.field(QStringLiteral("StatusFlags"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.statusFlags, 8, 16, QChar('0'))));
         text.field(QStringLiteral("FieldMask"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.fieldMask, 8, 16, QChar('0'))));
         // RiskScore 显示与风险中心同一套共享分数（协议里驱动自算的 row.riskScore 权重不同，不再显示）。
@@ -253,7 +261,13 @@ void DriverDock::initializeIntegrityTab()
     m_integrityTable->setSortingEnabled(true);
     m_integrityTable->verticalHeader()->setVisible(false);
     m_integrityTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_integrityTable->horizontalHeader()->setSectionResizeMode(integrityColumnIndex(IntegrityColumn::Detail), QHeaderView::Stretch);
+    // “说明”列逐行重复“风险；状态=…；来源=…；驱动说明”，其中风险已有单独一列，
+    // 状态、来源与完整的驱动说明都在详情区（detailText）里，默认隐藏它；
+    // 剩余宽度改给 Owner 列（模块名 + 基址，各行最不相同的文字）。
+    // 用户可从表头右键菜单把“说明”列勾回来。本页不保存列布局，首次打开即按此默认。
+    m_integrityTable->horizontalHeader()->setSectionResizeMode(integrityColumnIndex(IntegrityColumn::Owner), QHeaderView::Stretch);
+    m_integrityTable->setColumnHidden(integrityColumnIndex(IntegrityColumn::Detail), true);
+    ks::ui::InstallHeaderColumnMenu(m_integrityTable);
     splitter->addWidget(m_integrityTable);
 
     // 完整性详情区使用项目统一 CodeEditorWidget，方便复制、查找和查看多行 R0 证据。

@@ -647,6 +647,8 @@ void KernelThreadAuditTab::updateDetail()
         detailLines.section(QStringLiteral("调度证据"));
         detailLines.field(QStringLiteral("ActiveExWorkerKnown"), QStringLiteral("%1").arg(row.workerKnown ? QStringLiteral("true") : QStringLiteral("false")));
         detailLines.field(QStringLiteral("ActiveExWorker"), QStringLiteral("%1").arg(row.activeWorker ? QStringLiteral("true") : QStringLiteral("false")));
+        // R0状态列在系统线程页默认隐藏，这里给出同样的文字与原始值，读取失败或部分成功的行仍能查到。
+        detailLines.field(QStringLiteral("R0状态"), QStringLiteral("%1 (%2)").arg(r0StatusText(row.r0Status)).arg(row.r0Status));
         detailLines.note(QStringLiteral("队列归属不适用于系统线程管理视图"));
         detailLines.note(QStringLiteral("请在只读工作队列页查看精确队列与工作项证据。"));
     }
@@ -685,18 +687,17 @@ void KernelThreadAuditTab::applyColumnPreset(const ViewPreset preset)
     }
     else
     {
+        // 系统线程页：类别恒为“系统线程”、队列类型与参数恒为“不适用”，R0状态成功时几乎每行都是 OK，
+        // 这四列默认不占表格宽度；R0状态写在右侧详情里，四列都可从表头右键菜单勾回。
+        // 工作队列页的可见列保持不变。
         visibleColumns = {
             Column::ThreadId,
-            Column::Category,
-            Column::QueueType,
             Column::State,
             Column::WaitReason,
             Column::StartRoutine,
-            Column::Parameter,
             Column::Module,
             Column::ModuleBase,
             Column::ModulePath,
-            Column::R0Status,
             Column::Protection };
     }
     for (int columnIndex = 0; columnIndex < static_cast<int>(Column::Count); ++columnIndex)

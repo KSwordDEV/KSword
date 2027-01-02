@@ -6,6 +6,7 @@
 #include "../../UI/TableInteractionSupport.h"
 #include "../../UI/MainWindowNavigation.h"
 #include "../../UI/InlineProgressStrip.h"
+#include "../../UI/PageTourDemo.h"
 #include "../../Internationalization/LanguageManager.h"
 
 #include "../../theme.h"
@@ -396,6 +397,13 @@ namespace ks::misc
         m_refreshTimer = new QTimer(this);
         m_refreshTimer->setInterval(kAutoRefreshIntervalMs);
         m_refreshTimer->setTimerType(Qt::CoarseTimer);
+
+        // 逐页引导讲到 A/B/C 时直接切给用户看；引导开始前是自定义列时，结束后改回自定义状态。
+        ks::ui::RegisterColumnPresetTourDemo(
+            m_overviewPresetButton,
+            {m_overviewPresetButton, m_audioPresetButton, m_kernelPresetButton},
+            {m_table},
+            [this]() { setCustomColumnLayout(); });
     }
 
     void SoundSourcePage::initializeConnections()

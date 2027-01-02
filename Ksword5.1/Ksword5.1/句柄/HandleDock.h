@@ -609,6 +609,15 @@ private:
     // 传出：无。
     void showHandleHeaderContextMenu(const QPoint& localPosition);
 
+    // applyDiffColumnVisibilityForEnumMode 作用：
+    // - 按当前枚举来源自动显隐“差异”列：只有 Kernel HandleTable 会做用户态/内核双源对比，
+    //   其它来源每行都是“未对比”，默认不占列宽；
+    // - 用户本次会话在表头菜单里手动切换过“差异”列后不再自动改动，尊重用户选择。
+    // 调用方法：构造时恢复配置后、枚举来源下拉变化后、导入配置同步控件后调用。
+    // 传入：无（读取 m_filterDocument.globalSettings.enumMode）。
+    // 传出：无。
+    void applyDiffColumnVisibilityForEnumMode();
+
     // showObjectTypeDetailByCurrentRow 作用：
     // - 根据对象类型表当前行刷新详情文本；
     // - 复刻原 KernelDock 对象类型详情。
@@ -802,6 +811,7 @@ private:
     QTimer* m_handleSearchDebounceTimer = nullptr; // m_handleSearchDebounceTimer：搜索输入停顿后再提交的单次定时器。
     QLabel* m_statusLabel = nullptr;             // m_statusLabel：句柄刷新状态文本。
     QTreeWidget* m_tableWidget = nullptr;        // m_tableWidget：句柄列表表格。
+    bool m_diffColumnUserToggled = false;        // m_diffColumnUserToggled：本次会话用户是否在表头菜单里手动切换过“差异”列；为 true 后不再按枚举来源自动显隐。
     QWidget* m_objectHeaderPage = nullptr;       // m_objectHeaderPage：Object Header 页容器。
     QVBoxLayout* m_objectHeaderLayout = nullptr; // m_objectHeaderLayout：Object Header 页布局。
     QLabel* m_handleDetailStatusLabel = nullptr; // m_handleDetailStatusLabel：Object Header 状态文本。

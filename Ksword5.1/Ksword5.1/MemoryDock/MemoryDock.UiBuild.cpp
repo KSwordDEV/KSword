@@ -1205,6 +1205,9 @@ void MemoryDock::initializeProcessModuleTab()
     m_moduleTable->setColumnWidth(toModuleTreeColumnIndex(ModuleTreeColumn::EntryOffset), 120);
     m_moduleTable->setColumnWidth(toModuleTreeColumnIndex(ModuleTreeColumn::State), 100);
     m_moduleTable->setColumnWidth(toModuleTreeColumnIndex(ModuleTreeColumn::ThreadId), 180);
+    // “运行状态”后端只会写 Loaded，每行都相同，默认隐藏不占列宽；
+    // 右键“复制当前行”仍按全部列复制，本表不持久化列显隐。
+    m_moduleTable->setColumnHidden(toModuleTreeColumnIndex(ModuleTreeColumn::State), true);
     moduleLayout->addWidget(m_moduleTable, 1);
     initializeCoreProjection(CoreKind::Modules);
 

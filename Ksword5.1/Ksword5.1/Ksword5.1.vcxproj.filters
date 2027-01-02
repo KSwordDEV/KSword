@@ -5724,6 +5724,8 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\FullEventStreamConfirm.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\PageTourDemo.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\HeaderColumnMenu.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -6167,6 +6169,7 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="ProcessDock\ProcessScannerEntry.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDock.ViewTour.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\DetailCardPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6209,6 +6212,8 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\FullEventStreamConfirm.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\PageTourDemo.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\HeaderColumnMenu.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
