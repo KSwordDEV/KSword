@@ -239,17 +239,28 @@ void ConversationBuilder::AcceptSegment(Entry& entry, Stream& stream, std::uint3
 void ConversationBuilder::AddPayload(Entry& entry, Stream& stream, Bytes payload, const PacketInput& input)
 {
     auto& conversation = entry.conversation; // 对外结果。
-    // 1) TCP 上的 DNS：每条报文前有两字节长度，只处理单个报文里完整的一条。
+    // 1) TCP 上的 DNS：每条消息前有两字节长度，与报文边界无关，攒够一条处理一条。
     if (conversation.remotePort == 53 || conversation.localPort == 53)
     {
-        if (payload.size() > 2 && (static_cast<std::size_t>(payload[0]) << 8 | payload[1]) == payload.size() - 2)
+        constexpr std::size_t prefix = 2;          // 长度字段的字节数。
+        auto& pending = stream.partial;            // 还没有处理的字节。
+        pending.insert(pending.end(), payload.begin(), payload.end());
+        std::size_t offset = 0;                    // 下一条消息的位置。
+        while (pending.size() - offset >= prefix)
         {
-            if (const auto message = ReadDnsMessage(payload.subspan(2)))
+            const auto length = static_cast<std::size_t>(pending[offset]) << 8 | pending[offset + 1]; // 消息长度。
+            if (pending.size() - offset - prefix < length)
+            {
+                break; // 剩余部分在后面的报文里；长度字段最大 65535，等待的字节数有上限。
+            }
+            if (const auto message = ReadDnsMessage(Bytes(pending).subspan(offset + prefix, length)))
             {
                 conversation.application = "dns";
                 AddDns(*message, conversation, "dns", input);
             }
+            offset += prefix + length;
         }
+        pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(offset));
         return;
     }
     // 2) 正在等待的头部接上本段。
