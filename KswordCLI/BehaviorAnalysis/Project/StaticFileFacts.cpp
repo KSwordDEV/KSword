@@ -68,6 +68,13 @@ std::string Lower(std::string text)
 // 与小写函数名用点连接，按导入顺序用逗号拼接后取 MD5；按序号导入的换成名字，查不到时写 ord 加序号。
 std::string ImportHash(const std::vector<ks::file::PeImportModuleSummary>& modules)
 {
+    // 导入表没有读全时不给哈希：只对一部分函数算出的值看起来正常，却与情报库里的对不上。
+    constexpr std::size_t descriptorLimit = 1024; // 解析器最多读取的模块数，达到上限说明可能还有更多。
+    if (modules.size() >= descriptorLimit ||
+        std::any_of(modules.begin(), modules.end(), [](const auto& module) { return !module.diagnosticText.empty(); }))
+    {
+        return {};
+    }
     std::string text; // 参与哈希的原文。
     for (const auto& module : modules)
     {

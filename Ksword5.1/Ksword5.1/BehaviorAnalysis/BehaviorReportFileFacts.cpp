@@ -181,7 +181,7 @@ ReportFileFacts ComputeReportFileFacts(const QString& path, const CancelCheck& i
     // 3) 逐块读取并计算摘要，每块检查一次取消。
     QCryptographicHash hash(QCryptographicHash::Sha256); // 摘要计算器。
     std::vector<std::uint8_t> content; // 供静态分析的内容；超过上限的文件只算摘要。
-    const bool analyze = facts.size >= 0 && static_cast<quint64>(facts.size) <= Ksword::BehaviorAnalysis::kStaticFileLimit; // 是否保留内容。
+    bool analyze = facts.size >= 0 && static_cast<quint64>(facts.size) <= Ksword::BehaviorAnalysis::kStaticFileLimit; // 是否保留内容。
     content.reserve(analyze ? static_cast<std::size_t>(facts.size) : 0);
     std::vector<char> buffer(kReadChunkBytes); // 读缓冲。
     for (;;)
@@ -203,7 +203,13 @@ ReportFileFacts ComputeReportFileFacts(const QString& path, const CancelCheck& i
             break;
         }
         hash.addData(QByteArrayView(buffer.data(), static_cast<qsizetype>(read)));
-        if (analyze && content.size() + read <= Ksword::BehaviorAnalysis::kStaticFileLimit)
+        if (analyze && content.size() + read > Ksword::BehaviorAnalysis::kStaticFileLimit)
+        {
+            // 读取期间文件变大并超过上限：已保留的只是前一部分，继续分析会给出与 SHA-256 不对应的哈希。
+            analyze = false;
+            content = {};
+        }
+        if (analyze)
         {
             content.insert(content.end(), buffer.data(), buffer.data() + read);
         }
