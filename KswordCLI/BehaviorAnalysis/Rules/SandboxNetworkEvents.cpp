@@ -182,7 +182,7 @@ SandboxNetworkEvent TlsEvent(const Net::Conversation& item, const ImageLookup& i
 // DnsEvent：一个域名的解析。标签长度与熵只在明显异常时写出。
 SandboxNetworkEvent DnsEvent(const Net::DnsLookup& item, const ImageLookup& imagePath)
 {
-    auto out = Begin("pcap.dns", item.pid, 0, item.first, item.source, imagePath);
+    auto out = Begin("pcap.dns", item.pid, item.creation, item.first, item.source, imagePath);
     auto& event = out.event; // 规则事件。
     Put(event, {"queryName", "qname", "domain", "rrname", "query"}, item.name);
     Put(event, {"recordType", "queryType", "qtype"}, item.type);
