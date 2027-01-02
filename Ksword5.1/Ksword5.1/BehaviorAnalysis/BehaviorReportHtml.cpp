@@ -141,6 +141,25 @@ ul.bt-tree li.sev3>details>summary,ul.bt-tree li.sev3>.bt-leaf{color:#a11616}
 ul.bt-tree li.sev2>details>summary,ul.bt-tree li.sev2>.bt-leaf{color:#8a4b00}
 ul.bt-tree li:target>details>summary,ul.bt-tree li:target>.bt-leaf{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .bt-leaf{font-size:13px;overflow-wrap:anywhere}
+.score{float:right;font-size:30px;line-height:1.1;font-weight:700}
+.score small{font-size:13px;font-weight:400}
+details.sig{border:1px solid var(--grid);border-left:4px solid #9aa3b5;border-radius:6px;padding:8px 12px;margin:8px 0;break-inside:avoid}
+details.sig>summary{color:var(--ink);font-size:14px}
+details.sig3{border-left-color:var(--crit)}
+details.sig2{border-left-color:#d98a1c}
+details.sig1{border-left-color:#c9b12a}
+details.sig:target{outline:2px solid var(--accent)}
+a.chip{text-decoration:none}
+a.chip.sig3{background:#fdecec;color:#a11616}
+a.chip.sig2{background:#fff3e0;color:#8a4b00}
+a.chip.sig1{background:#fffbe0;color:#6b5d00}
+.atk{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(136px,1fr);gap:10px;overflow-x:auto;padding-bottom:6px}
+.atk-col h4{font-size:13px;padding:4px 8px;background:var(--soft);border-radius:6px;text-align:center}
+.atk-c{display:block;margin:0 0 6px;padding:6px 8px;border:1px solid #9aa3b5;border-radius:6px;background:#f1f3f7;color:var(--ink);font-size:12.5px;line-height:1.4;text-decoration:none;overflow-wrap:anywhere}
+.atk-c b{display:block;font:600 12px Consolas,"Courier New",monospace}
+.atk-c.sig3{background:#fdecec;border-color:#d64545}
+.atk-c.sig2{background:#fff3e0;border-color:#d98a1c}
+.atk-c.sig1{background:#fffbe0;border-color:#c9b12a}
 @page{size:A4;margin:14mm}
 @media print{
 body{background:#fff;font-size:11pt}
@@ -156,6 +175,8 @@ section#summary{break-before:auto}
 .bt{display:block;position:static;background:none;padding:0}
 .bt-panel{padding:0}
 a.bt-close,a.bt-open{display:none}
+.atk{display:flex;flex-wrap:wrap}
+.atk-col{width:30%}
 ol.story::before{background:#999}
 }
 )KSCSS";
@@ -230,11 +251,12 @@ ol.story::before{background:#999}
         const std::pair<const char*, QString> links[] = {
             {"summary", QStringLiteral("概要")},
             {"story", QStringLiteral("行为概览")},
+            {"rules", QStringLiteral("行为签名")},
+            {"attack", QStringLiteral("ATT&CK")},
             {"memory", QStringLiteral("内存与代码执行")},
             {"timeline", QStringLiteral("时间线")},
             {"network", QStringLiteral("网络")},
             {"process", QStringLiteral("进程")},
-            {"rules", QStringLiteral("规则命中")},
             {"objects", QStringLiteral("文件与系统活动")},
             {"iocs", QStringLiteral("IOC 清单")},
             {"bt", QStringLiteral("完整行为树")},
@@ -676,7 +698,7 @@ namespace html
     }
 }
 
-// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 行为概览 → 内存与代码执行 → 时间线 → 网络 → 进程 → 规则 →
+// 组装整份文档：文档头（CSP、样式）→ 页头 → 概要 → 行为概览 → 行为签名 → ATT&CK → 内存与代码执行 → 时间线 → 网络 → 进程 →
 // 文件与系统活动 → IOC → 操作统计 → 技术信息 → 完整行为树（浮层，打印时展开）→ 页脚。
 QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::SourceTextSnapshot& texts)
 {
@@ -695,11 +717,12 @@ QByteArray BuildBehaviorReportHtml(const ReportData& data, const ks::i18n::Sourc
     AppendHeader(writer, data);
     html::AppendOverviewSection(writer, data);
     html::AppendStorySection(writer, data);
+    html::AppendRulesSection(writer, data);
+    html::AppendAttackSection(writer, data);
     html::AppendMemorySection(writer, data);
     html::AppendTimelineSection(writer, data);
     html::AppendNetworkSection(writer, data);
     html::AppendProcessSection(writer, data);
-    html::AppendRulesSection(writer, data);
     html::AppendObjectsSection(writer, data);
     html::AppendIocSection(writer, data);
     html::AppendActivitySection(writer, data);

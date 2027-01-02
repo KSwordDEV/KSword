@@ -2,6 +2,7 @@
 #include "ProcessMitigationRules.h"
 #include "RuleSelection.h"
 #include "SandboxEventProjection.h"
+#include "SandboxSemanticEvents.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -395,6 +396,13 @@ private:
     }
 };
 
+// NeedsTypedQualification：只按 API 名字匹配、必须再核对同包身份与返回值的三条宽规则。
+bool NeedsTypedQualification(const std::string_view id)
+{
+    return id == "process-injection-memory-primitive" || id == "portable-executable-manual-map-injection" ||
+        id == "rwx-memory-protection-change";
+}
+
 std::optional<ApiTypedQualification> QualifyApiSourceMatch(const SandboxRuleMatch& match,
     const SandboxRuleEvent& event)
 {
@@ -403,7 +411,7 @@ std::optional<ApiTypedQualification> QualifyApiSourceMatch(const SandboxRuleMatc
     const auto& id = match.rule->identity().id;
     const bool memory = id == "process-injection-memory-primitive";
     const bool manualMap = id == "portable-executable-manual-map-injection";
-    if (!memory && !manualMap && id != "rwx-memory-protection-change") return std::nullopt;
+    if (!NeedsTypedQualification(id)) return std::nullopt;
 
     ApiTypedInput input(event);
     const auto finish = [&](Truth truth, std::string_view reason) {
@@ -713,10 +721,45 @@ ApiPresetReport AnalyzePresetRows(const ApiPresetDatabase& database, std::span<c
     return report;
 }
 
+// AppendSemanticBehaviors：把原事件换算成语义事件，用同一套原文规则求值，命中追加到 result。
+// 传入 database：已加载的规则库；event：原事件视图。传出：每条语义事件的类型、命中数与未定数，供诊断查看。
+// 三条只看 API 名字的宽规则已由原事件的同包资格核对处理，这里跳过，避免绕开核对结论。
+Evidence::JsonArray AppendSemanticBehaviors(const ApiPresetDatabase& database, const SandboxRuleEvent& event,
+    SandboxOriginalAnalysis& result)
+{
+    using V = Evidence::JsonValue;
+    Evidence::JsonArray report; // 语义事件清单。
+    for (const auto& semantic : DeriveSandboxSemanticEvents(event))
+    {
+        std::uint64_t matched = 0; // 本条语义事件新增的命中数。
+        std::uint64_t unknown = 0; // 因字段未采集而没有结论的规则数。
+        const auto view = semantic.View(); // 求值期间借用 semantic 的文本。
+        StreamSandboxBehaviorRules(*database.sandboxOriginalRules, view, [&](SandboxRuleMatch&& match) {
+            unknown += match.truth == Truth::Unknown;
+            if (match.truth != Truth::True || NeedsTypedQualification(match.rule->identity().id))
+            {
+                return;
+            }
+            auto behavior = OriginalBehavior(database, match); // 拥有型命中说明，依据里带语义事件类型。
+            const bool repeated = std::ranges::any_of(result.behaviors,
+                [&](const ApiPresetBehavior& known) { return known.ruleId == behavior.ruleId; }); // 原事件已命中同一规则。
+            if (!repeated)
+            {
+                ++matched;
+                result.behaviors.push_back(std::move(behavior));
+            }
+        });
+        report.push_back(V::makeObject({{"eventType", V::makeString(semantic.eventType.value)},
+            {"trueRules", V::makeUInt(matched)}, {"unknownRules", V::makeUInt(unknown)}}));
+    }
+    return report;
+}
+
 // 从连续的已提交原包投影规则输入，分类输入缺失时仍推进两套原始编号。
-template<class PacketRange, class NameRange = std::span<const Evidence::ApiStackNamesPtr>>
+// images(下标) 返回同一原包的已采发起映像与创建目标映像，没有时返回空指针对。
+template<class PacketRange, class NameRange, class ImageLookup>
 ApiPresetReport AnalyzeCommittedPackets(const ApiPresetDatabase& database, const PacketRange& packets, std::uint64_t planRawSequence,
-    std::uint64_t previousSourceSequence, const NameRange& stackNames = {}) noexcept
+    std::uint64_t previousSourceSequence, const NameRange& stackNames, const ImageLookup& images) noexcept
 {
     if (!planRawSequence ||
         packets.size() > UINT64_MAX - planRawSequence || packets.size() > UINT64_MAX - previousSourceSequence ||
@@ -734,6 +777,7 @@ ApiPresetReport AnalyzeCommittedPackets(const ApiPresetDatabase& database, const
         std::size_t packetIndex = 0;
         for (const auto& packet : packets) {
             const auto namesForPacket = stackNames.empty() ? Evidence::ApiStackNamesPtr{} : stackNames[packetIndex];
+            const auto [actorImage, targetImage] = images(packetIndex); // 同包已采映像，缺失为空指针。
             ++packetIndex;
             ++rawSequence;
             ++sourceSequence;
@@ -749,6 +793,7 @@ ApiPresetReport AnalyzeCommittedPackets(const ApiPresetDatabase& database, const
             observations.push_back({rawSequence, sourceSequence, name, clue->family,
                 outcome ? std::optional{ArchivedApiMemoryWriteReturn{outcome->returned, outcome->statusCode}} : std::nullopt,
                 ReadApiPresetEvidence(packet, namesForPacket)});
+            SetApiPresetImages(observations.back().evidence, actorImage, targetImage);
         }
         return AnalyzeVerifiedApiPresetPage(database, observations, observations.size(), ApiPresetProfile::ByCategory);
     } catch (...) {
@@ -804,6 +849,10 @@ SandboxOriginalAnalysis AnalyzeSandboxOriginalEvent(const ApiPresetDatabase& dat
             }
         });
     }
+    // 语义事件：同一条记录按实际含义换成进程启动、注册表写入、落地文件等类型再求值一次。
+    // 原事件的三值计数保持不变；同一条规则只保留一次命中。
+    const auto semanticEvents = database.sandboxOriginalRules ? AppendSemanticBehaviors(database, event, result)
+        : Evidence::JsonArray{}; // 每条语义事件的类型与命中数，随诊断输出。
     // 各来源保留独立诊断，旧引擎计数不能混入整个来源包的unsupported库存。
     auto sourceDiagnostics = Evidence::JsonValue::makeNull();
     // Sigma复用同一事件及三值质量；已知不适用时只计数，不为每条API复制整个来源元数据。
@@ -892,6 +941,11 @@ SandboxOriginalAnalysis AnalyzeSandboxOriginalEvent(const ApiPresetDatabase& dat
         sourceDiagnostics = V::makeObject(std::move(sourceFields));
     }
     result.diagnostics = diagnostics.Finish(result); // 仅保留拥有型命中及有限诊断，计数不代表来源覆盖。
+    if (!semanticEvents.empty()) {
+        auto fields = *result.diagnostics.asObject();
+        fields.emplace_back("semanticEvents", Evidence::JsonValue::makeArray(semanticEvents));
+        result.diagnostics = Evidence::JsonValue::makeObject(std::move(fields));
+    }
     if (!apiQualifications.empty()) {
         auto fields = *result.diagnostics.asObject();
         fields.emplace_back("apiTypedQualification", Evidence::JsonValue::makeObject({
@@ -1165,7 +1219,9 @@ ApiPresetReport AnalyzeCommittedApiPresetBatch(const ApiPresetDatabase& database
     std::uint64_t planRawSequence, std::uint64_t previousSourceSequence,
     std::span<const Evidence::ApiStackNamesPtr> stackNames) noexcept
 {
-    return AnalyzeCommittedPackets(database, packets, planRawSequence, previousSourceSequence, stackNames);
+    using Image = const Evidence::CapturedProcessImage*; // 只有原包时没有映像资料。
+    return AnalyzeCommittedPackets(database, packets, planRawSequence, previousSourceSequence, stackNames,
+        [](std::size_t) { return std::pair<Image, Image>{nullptr, nullptr}; });
 }
 
 ApiPresetReport AnalyzeCommittedApiPresetBatch(const ApiPresetDatabase& database,
@@ -1174,7 +1230,13 @@ ApiPresetReport AnalyzeCommittedApiPresetBatch(const ApiPresetDatabase& database
 {
     const auto packets = rows | std::views::transform(&Evidence::ArchivedApiMonitorClue::packet);
     const auto names = rows | std::views::transform(&Evidence::ArchivedApiMonitorClue::stackNames);
-    return AnalyzeCommittedPackets(database, packets, planRawSequence, previousSourceSequence, names);
+    using Image = const Evidence::CapturedProcessImage*; // 借用同一行已采映像。
+    return AnalyzeCommittedPackets(database, packets, planRawSequence, previousSourceSequence, names,
+        [&](const std::size_t index) {
+            const auto& row = rows[index]; // 与原包同一位置的已核验行。
+            return std::pair<Image, Image>{row.processImage ? &*row.processImage : nullptr,
+                row.targetProcessImage ? &*row.targetProcessImage : nullptr};
+        });
 }
 
 } // namespace Ksword::BehaviorAnalysis::Rules

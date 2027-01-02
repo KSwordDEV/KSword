@@ -45,6 +45,8 @@ constexpr FieldBinding Catalog[] = {
     {"target.stable", FieldType::Bool, Phase::Observation},
     {"target.tid", FieldType::U64, Phase::Observation},
     {"target.threadCreationFileTime", FieldType::U64, Phase::Observation},
+    {"actor.imagePath", FieldType::Text, Phase::Observation}, // 采集时冻结的调用方映像，与actor.pid同一强实例。
+    {"target.imagePath", FieldType::Text, Phase::Observation}, // 采集时冻结的新进程映像，只在创建记录里发布。
     {"thread.previousSuspendCount", FieldType::U64, Phase::Observation}, // 成功挂起/恢复调用已采的旧计数，不是当前线程状态。
     {"thread.suspendOutputState", FieldType::Text, Phase::Observation}, // AATS1成功已知、空、不可读及原失败分别保留。
     {"thread.resumeIp", FieldType::U64, Phase::Observation}, // AATR1 有效位确认的原恢复调用前控制 IP。
@@ -278,7 +280,23 @@ ApiPresetEvidence ReadApiPresetEvidence(const Evidence::ArchivedApiMonitorClue& 
     // 归档读侧还须绑定原reader创建代次；缺身份不能靠包内自述授候选。
     if (result.caller && (!row.readerCreation || result.caller->original.processCreation != row.readerCreation))
         result.caller.reset();
+    SetApiPresetImages(result, row.processImage ? &*row.processImage : nullptr,
+        row.targetProcessImage ? &*row.targetProcessImage : nullptr);
     return result;
+}
+
+// 映像由归档读侧按同包强身份核对过，这里只复制路径文本。
+void SetApiPresetImages(ApiPresetEvidence& evidence, const Evidence::CapturedProcessImage* actor,
+    const Evidence::CapturedProcessImage* target)
+{
+    if (actor)
+    {
+        evidence.actorImagePath = actor->imagePath;
+    }
+    if (target)
+    {
+        evidence.targetImagePath = target->imagePath;
+    }
 }
 
 // 目录查询借用静态字段定义，不根据读端平台或当前数据行扩展类型。
@@ -311,6 +329,9 @@ std::string_view ApiPresetFieldSource(std::string_view id) noexcept
     if (id.starts_with("sandbox."))
     {
         return "ksword-api-call-v1 normalized single Strong business API return. api/operation/operationName are the same-call export in ASCII lowercase; details is the archived ASCII prefix with Truncated quality; session and thread come from that packet. eligible records the business-call admission result.";
+    }
+    if (id == "actor.imagePath" || id == "target.imagePath") {
+        return "Image path frozen by the collector for the same strong process instance: actor is the calling process, target is the process created by this call. Missing when the collector could not query it.";
     }
     if (id == "registry.pathLower") {
         return "Formatter-decoded HKLM/HKCU root plus subkey; ASCII case folding only; ordinary handles remain unknown; legacy text has no independent completeness flag.";
@@ -439,6 +460,12 @@ void ProjectApiPresetFields(std::string_view api, std::string_view family,
     }
     if (evidence.actorPid) {
         output.Add("actor.pid", static_cast<std::uint64_t>(evidence.actorPid));
+    }
+    if (!evidence.actorImagePath.empty()) {
+        output.Add("actor.imagePath", std::string_view(evidence.actorImagePath));
+    }
+    if (!evidence.targetImagePath.empty()) {
+        output.Add("target.imagePath", std::string_view(evidence.targetImagePath));
     }
     if (const auto& stack = evidence.stack; stack && ks::winapi_monitor::ValidCallStackSnapshot(*stack))
     {
@@ -572,6 +599,15 @@ void ProjectApiPresetFields(std::string_view api, std::string_view family,
             if (behavior->status) {
                 output.Add("result.status", static_cast<std::uint64_t>(*behavior->status));
             }
+        }
+    } else if (const auto& thread = evidence.injection; thread &&
+        thread->operation == Evidence::ApiInjectionOperation::ThreadCreate &&
+        evidence.injectionOutcome != Evidence::ApiInjectionOutcome::Unknown) {
+        // 建线程与写内存共用 AAIP1 身份；这里只发布两侧实例与返回结果，不表示新线程已经执行。
+        output.Outcome("AAIP1", evidence.injectionOutcome != Evidence::ApiInjectionOutcome::Failed);
+        output.Identity(*thread);
+        if (thread->flags & Evidence::ApiInjectionTargetStable) {
+            output.Add("target.stable", true);
         }
     } else if (const auto& memory = evidence.memory; memory && memory->returnValid) {
         const auto format = memory->encodingVersion == 4 ? "AAIM4" :

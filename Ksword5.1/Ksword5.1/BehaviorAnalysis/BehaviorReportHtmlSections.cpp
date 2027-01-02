@@ -10,10 +10,10 @@
 
 // ============================================================
 // BehaviorReportHtmlSections.cpp
-// 作用：HTML 报告的三块正文：
+// 作用：HTML 报告的两块正文：
 // - 时间线（值得关注的关键行为，相对时间、动作、对象，网络请求显示方法与地址）；
-// - 进程（进程树、真正的跨进程操作、进程对自身的内存与线程操作汇总）；
-// - 规则命中与证据（规则身份说明、规则统计、命中明细与依据）。
+// - 进程（进程树、真正的跨进程操作、进程对自身的内存与线程操作汇总）。
+// 另外提供各节共用的“动作”“对象”单元格。行为签名、ATT&CK 与命中明细在 BehaviorReportHtmlSignatures.cpp。
 // 样本内容只经 Writer::value / Writer::text 输出。
 // ============================================================
 
@@ -25,45 +25,6 @@ namespace
 
     // kTreeDepthLimit：进程树最大展开层数（防止异常数据形成过深嵌套）。
     constexpr int kTreeDepthLimit = 64;
-    // kBasisItemsShown：每条命中最多显示的依据条数。
-    constexpr std::size_t kBasisItemsShown = 32;
-
-    // RuleTitle：按报告语言选规则标题；没有标题时用说明，再没有用规则 ID。
-    QString RuleTitle(const Writer& writer, const Ksword::BehaviorAnalysis::Rules::ApiPresetBehavior& behavior)
-    {
-        const auto& title = writer.chinese() && !behavior.titleZh.empty() ? behavior.titleZh : behavior.title; // 标题原值。
-        const auto& summary = writer.chinese() && !behavior.summaryZh.empty() ? behavior.summaryZh : behavior.summary; // 说明原值。
-        if (!title.empty())
-        {
-            return QString::fromStdString(title);
-        }
-        return summary.empty() ? QString::fromStdString(behavior.ruleId) : QString::fromStdString(summary);
-    }
-
-    // StatTitle：规则统计的标题（按语言选中文或默认标题）。
-    QString StatTitle(const Writer& writer, const ReportRuleStat& stat)
-    {
-        const auto& title = writer.chinese() && !stat.titleZh.isEmpty() ? stat.titleZh : stat.title; // 标题。
-        return title.isEmpty() ? stat.ruleId : title;
-    }
-
-    // SourceLabel：规则来源（已转义）；未登记的来源显示原 ID。
-    QString SourceLabel(const Writer& writer, const QString& sourceId)
-    {
-        const auto source = LookupSource(kRuleSourceTexts, sourceId); // 登记的源文。
-        return source.isEmpty() ? writer.value(sourceId, 256) : writer.label(source);
-    }
-
-    // EvidenceLabel：证据级别（已转义）；未登记的代码原样显示。
-    QString EvidenceLabel(const Writer& writer, const QString& code)
-    {
-        if (code.isEmpty())
-        {
-            return writer.label(QStringLiteral("未知"));
-        }
-        const auto source = LookupSource(kEvidenceTexts, code); // 登记的源文。
-        return source.isEmpty() ? writer.value(code, 256) : writer.label(source);
-    }
 
     // TargetProcessText：跨进程类操作的目标进程（已翻译，未转义）。
     QString TargetProcessText(const Writer& writer, const ReportEventRef& event)
@@ -73,42 +34,6 @@ namespace
         return event.targetTid != 0
             ? writer.tr(QStringLiteral("%1（PID %2，线程 %3）")).arg(name, QString::number(event.targetPid), QString::number(event.targetTid))
             : writer.tr(QStringLiteral("%1（PID %2）")).arg(name, QString::number(event.targetPid));
-    }
-
-    // ActionCell：动作 = 类别圆点 + 类别 + 操作；跨进程操作另加标记。
-    QString ActionCell(const Writer& writer, const ReportEventRef& event)
-    {
-        QString action = writer.categoryTag(ReportCategoryKey(event.category)) + QStringLiteral(" · ")
-            + writer.operationLabel(event.operationClass.isEmpty() ? QStringLiteral("other") : event.operationClass); // 动作。
-        if (event.processRelation == 2)
-        {
-            action += QStringLiteral(" <span class=\"chip chip-warn\">") + writer.label(QStringLiteral("跨进程")) + QStringLiteral("</span>");
-        }
-        return action;
-    }
-
-    // ObjectCell：对象 = 网络请求写“方法 地址（正文字节）”，跨进程写目标进程，其余写路径或键；下方小字是原 API 或事件名。
-    QString ObjectCell(const Writer& writer, const ReportData& data, const ReportEventRef& event)
-    {
-        QString object; // 对象（已转义）。
-        if (event.processRelation == 2)
-        {
-            object = writer.text(TargetProcessText(writer, event));
-        }
-        else if (!event.method.isEmpty())
-        {
-            object = writer.value(event.method + QLatin1Char(' ') + event.target, 1024);
-        }
-        else
-        {
-            object = writer.value(ReportDisplayPath(data, event.target), 1024);
-        }
-        if (event.bodyBytes != 0)
-        {
-            object += QStringLiteral(" <span class=\"small\">") + writer.text(writer.tr(QStringLiteral("正文 %1 字节"))
-                .arg(Writer::number(event.bodyBytes))) + QStringLiteral("</span>");
-        }
-        return object + QStringLiteral("<span class=\"alias\">") + writer.eventLabel(event) + QStringLiteral("</span>");
     }
 
     // NodeLine：进程树一个节点的内容（名称、PID、创建时间、事件数细条、命中数、创建方式、路径）。
@@ -140,6 +65,12 @@ namespace
         if (!node.imagePath.isEmpty())
         {
             line += QStringLiteral("<br><span class=\"small v\">") + writer.value(ReportDisplayPath(data, node.imagePath)) + QStringLiteral("</span>");
+        }
+        // 该进程触发的行为签名，点击跳到签名说明与依据。
+        const auto chips = SignatureChips(writer, data, node.pid, node.creation); // 签名标签（已转义）。
+        if (!chips.isEmpty())
+        {
+            line += QStringLiteral("<br>") + chips;
         }
         return line;
     }
@@ -261,119 +192,42 @@ namespace
         }
     }
 
-    // AppendRuleNotes：规则身份与覆盖范围说明（按当前规则文件回放）。
-    void AppendRuleNotes(Writer& writer, const ReportData& data)
-    {
-        const auto& coverage = data.coverage; // 覆盖范围。
-        const auto unknown = writer.tr(QStringLiteral("未知")); // 缺失值的写法。
-        const auto orUnknown = [&unknown](const QString& text) { return text.isEmpty() ? unknown : text; };
-        writer.raw(QStringLiteral("<p class=\"small\">") + writer.text(writer.tr(QStringLiteral("规则按当前规则文件回放，结果可能与采集时不同。回放规则集：%1（摘要 %2）"))
-            .arg(orUnknown(coverage.replayPresetSet), orUnknown(coverage.replaySourceSha256))) + QStringLiteral("</p>\n"));
-        if (coverage.replayDisabledRuleCount > 0)
-        {
-            // 停用的规则不会命中：提醒读者“没有命中”可能是规则被停用了。
-            writer.note(writer.text(writer.tr(QStringLiteral("规则文件停用了 %1 条规则，这些规则没有运行，也不会出现在命中里。停用项见技术信息。"))
-                .arg(coverage.replayDisabledRuleCount)));
-        }
-        if (!coverage.replaySourceSha256.isEmpty() && !coverage.recordedSourceSha256.isEmpty()
-            && coverage.replaySourceSha256.compare(coverage.recordedSourceSha256, Qt::CaseInsensitive) != 0)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("回放用的规则与采集时不同（采集时：%1，摘要 %2）。"))
-                .arg(orUnknown(coverage.recordedPresetSet), orUnknown(coverage.recordedSourceSha256))), true);
-        }
-        // 命中记录的覆盖：全采样命中数、列出数、上限与补读失败。
-        quint64 eligible = 0; // 全采样命中记录数。
-        for (const auto& [lane, count] : coverage.eligibleRows)
-        {
-            Q_UNUSED(lane);
-            eligible += count;
-        }
-        if (data.hitRowsListed < eligible)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("全采样有 %1 条记录命中规则，报告列出 %2 条。")).arg(eligible).arg(data.hitRowsListed)), true);
-        }
-        if (data.hitsTruncated)
-        {
-            writer.note(writer.text(writer.tr(QStringLiteral("命中记录超过上限 %1 条，其余没有列出。")).arg(data.hitRowLimit)), true);
-        }
-        if (coverage.earlierHitPagesFailed || !coverage.historyError.isEmpty())
-        {
-            writer.note(writer.label(QStringLiteral("读取更早的命中时有一页没有读完，命中可能不全。")), true);
-        }
-    }
+}
 
-    // AppendHitDetail：一条命中的证据块。
-    void AppendHitDetail(Writer& writer, const ReportData& data, const ReportRuleHit& hit)
+// ActionCell：动作 = 类别圆点 + 类别 + 操作；跨进程操作另加标记。
+QString ActionCell(const Writer& writer, const ReportEventRef& event)
+{
+    QString action = writer.categoryTag(ReportCategoryKey(event.category)) + QStringLiteral(" · ")
+        + writer.operationLabel(event.operationClass.isEmpty() ? QStringLiteral("other") : event.operationClass); // 动作。
+    if (event.processRelation == 2)
     {
-        const auto& behavior = hit.behavior; // 命中规则。
-        writer.raw(QStringLiteral("<div class=\"hit\"><h4>") + writer.severityBadge(hit.severity) + QStringLiteral(" ")
-            + writer.value(RuleTitle(writer, behavior), 512) + QStringLiteral("</h4>\n<table class=\"kv\"><tbody>\n"));
-        // 1) 命中的事件。
-        writer.row(writer.label(QStringLiteral("时间")), writer.relative(hit.event.clock));
-        writer.row(writer.label(QStringLiteral("进程")), writer.processLabel(hit.event.pid, hit.event.processName));
-        writer.row(writer.label(QStringLiteral("动作")), ActionCell(writer, hit.event));
-        writer.row(writer.label(QStringLiteral("对象")), ObjectCell(writer, data, hit.event), true);
-        // 2) 规则身份与来源署名。
-        const auto summary = QString::fromStdString(writer.chinese() && !behavior.summaryZh.empty()
-            ? behavior.summaryZh : behavior.summary); // 说明。
-        if (!summary.isEmpty() && summary != RuleTitle(writer, behavior))
-        {
-            writer.row(writer.label(QStringLiteral("说明")), writer.value(summary));
-        }
-        writer.row(writer.label(QStringLiteral("证据级别")), EvidenceLabel(writer, QString::fromStdString(behavior.evidence)));
-        writer.row(writer.label(QStringLiteral("规则 ID")), writer.value(QString::fromStdString(behavior.ruleId), 512), true);
-        writer.row(writer.label(QStringLiteral("来源")), SourceLabel(writer, QString::fromStdString(behavior.sourceId)));
-        if (!behavior.sourceRuleId.empty())
-        {
-            writer.row(writer.label(QStringLiteral("来源规则 ID")), writer.value(QString::fromStdString(behavior.sourceRuleId), 512), true);
-        }
-        if (!hit.attack.isEmpty())
-        {
-            writer.row(writer.text(QStringLiteral("ATT&CK")), writer.value(hit.attack.join(QStringLiteral(", ")), 512));
-        }
-        const auto author = ReportMetadataText(behavior.sourceMetadata, "author"); // 作者。
-        const auto license = ReportMetadataText(behavior.sourceMetadata, "license"); // 许可。
-        const auto url = ReportSourceUrl(behavior); // 原规则链接（纯文本显示）。
-        if (!author.isEmpty())
-        {
-            writer.row(writer.label(QStringLiteral("作者")), writer.value(author, 512));
-        }
-        if (!license.isEmpty())
-        {
-            writer.row(writer.label(QStringLiteral("许可")), writer.value(license, 512));
-        }
-        if (!url.isEmpty())
-        {
-            writer.row(writer.label(QStringLiteral("原规则链接")), writer.value(url, 2048), true);
-        }
-        writer.raw(QStringLiteral("</tbody></table>\n"));
-        // 3) 依据：规则实际读到的条件与值（原样 JSON，转义后显示）。
-        const auto& basis = behavior.basis; // 条件依据。
-        if (basis.isNull())
-        {
-            writer.raw(QStringLiteral("</div>\n"));
-            return;
-        }
-        writer.raw(QStringLiteral("<p class=\"small\">") + writer.label(QStringLiteral("依据")) + QStringLiteral("</p><ol class=\"basis\">"));
-        std::vector<const Ksword::Evidence::JsonValue*> items; // 依据条目。
-        if (const auto* array = basis.asArray())
-        {
-            for (const auto& item : *array)
-            {
-                items.push_back(&item);
-            }
-        }
-        else
-        {
-            items.push_back(&basis);
-        }
-        for (std::size_t position = 0; position < items.size() && position < kBasisItemsShown; ++position)
-        {
-            writer.raw(QStringLiteral("<li class=\"v\">") + writer.value(QString::fromStdString(Ksword::Evidence::WriteJson(*items[position])))
-                + QStringLiteral("</li>"));
-        }
-        writer.raw(QStringLiteral("</ol>\n</div>\n"));
+        action += QStringLiteral(" <span class=\"chip chip-warn\">") + writer.label(QStringLiteral("跨进程")) + QStringLiteral("</span>");
     }
+    return action;
+}
+
+// ObjectCell：对象 = 网络请求写“方法 地址（正文字节）”，跨进程写目标进程，其余写路径或键；下方小字是原 API 或事件名。
+QString ObjectCell(const Writer& writer, const ReportData& data, const ReportEventRef& event)
+{
+    QString object; // 对象（已转义）。
+    if (event.processRelation == 2)
+    {
+        object = writer.text(TargetProcessText(writer, event));
+    }
+    else if (!event.method.isEmpty())
+    {
+        object = writer.value(event.method + QLatin1Char(' ') + event.target, 1024);
+    }
+    else
+    {
+        object = writer.value(ReportDisplayPath(data, event.target), 1024);
+    }
+    if (event.bodyBytes != 0)
+    {
+        object += QStringLiteral(" <span class=\"small\">") + writer.text(writer.tr(QStringLiteral("正文 %1 字节"))
+            .arg(Writer::number(event.bodyBytes))) + QStringLiteral("</span>");
+    }
+    return object + QStringLiteral("<span class=\"alias\">") + writer.eventLabel(event) + QStringLiteral("</span>");
 }
 
 // 时间线：只列值得关注的关键行为与规则命中；相对时间悬停显示 UTC。
@@ -435,52 +289,5 @@ void AppendProcessSection(Writer& writer, const ReportData& data)
     AppendProcessTree(writer, data);
     AppendCrossProcess(writer, data);
     writer.raw(QStringLiteral("</section>\n"));
-}
-
-// 规则命中与证据。
-void AppendRulesSection(Writer& writer, const ReportData& data)
-{
-    writer.raw(QStringLiteral("<section id=\"rules\"><h2>") + writer.label(QStringLiteral("规则命中")) + QStringLiteral("</h2>\n"));
-    if (data.coverage.behaviorState != SegmentBehaviorState::Ready)
-    {
-        writer.note(writer.label(QStringLiteral("规则没有运行，原因见“概要”。")), true);
-        writer.raw(QStringLiteral("</section>\n"));
-        return;
-    }
-    AppendRuleNotes(writer, data);
-    if (data.hits.empty())
-    {
-        writer.note(writer.label(QStringLiteral("没有规则命中。")));
-        writer.raw(QStringLiteral("</section>\n"));
-        return;
-    }
-    // 1) 规则统计：次数旁附比例细条。
-    quint64 maxHits = 0; // 最多命中的规则次数。
-    for (const auto& stat : data.ruleStats)
-    {
-        maxHits = (std::max)(maxHits, stat.hits);
-    }
-    TableHead(writer, {writer.label(QStringLiteral("规则")), writer.label(QStringLiteral("级别")), writer.text(QStringLiteral("ATT&CK")),
-        writer.label(QStringLiteral("次数")), writer.label(QStringLiteral("首次")), writer.label(QStringLiteral("来源"))});
-    for (const auto& stat : data.ruleStats)
-    {
-        writer.raw(QStringLiteral("<tr>") + Cell(writer.value(StatTitle(writer, stat), 512)) + Cell(writer.severityBadge(stat.severity))
-            + MonoCell(writer.value(stat.attack.join(QStringLiteral(", ")), 512))
-            + QStringLiteral("<td class=\"num\">") + Writer::number(stat.hits) + Writer::inlineBar(stat.hits, maxHits) + QStringLiteral("</td>")
-            + Cell(writer.relative({QStringLiteral("filetime"), stat.firstUtc})) + Cell(SourceLabel(writer, stat.sourceId)) + QStringLiteral("</tr>\n"));
-    }
-    writer.raw(QStringLiteral("</tbody></table>\n"));
-    // 2) 命中明细：折叠；网页显示有上限，完整清单在 JSON。
-    writer.raw(QStringLiteral("<details") + (data.hits.size() <= 10 ? QStringLiteral(" open") : QString()) + QStringLiteral("><summary>")
-        + writer.text(writer.tr(QStringLiteral("命中明细与依据（%1 条）")).arg(Writer::number(data.hits.size()))) + QStringLiteral("</summary>\n"));
-    if (data.hits.size() > kHitsShown)
-    {
-        writer.note(writer.text(writer.tr(QStringLiteral("网页里最多显示 %1 条命中明细，完整清单见同名 JSON 文件。")).arg(kHitsShown)), true);
-    }
-    for (std::size_t position = 0; position < data.hits.size() && position < kHitsShown; ++position)
-    {
-        AppendHitDetail(writer, data, data.hits[position]);
-    }
-    writer.raw(QStringLiteral("</details>\n</section>\n"));
 }
 }

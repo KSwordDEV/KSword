@@ -1143,6 +1143,8 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlActivity.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportMemory.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportStory.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportSignatures.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSignatures.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
@@ -1262,6 +1264,9 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3494,6 +3499,7 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportRefine.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportMemory.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorReportStory.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportSignatures.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h">
       <Filter>Header Files</Filter>
@@ -6428,6 +6434,9 @@
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassify.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassifyNetwork.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\evidence\BehaviorMemoryChain.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\AttackCatalog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\AttackCatalogData.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\BehaviorScore.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\evidence\RuleSelectionText.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp">
       <Filter>Source Files</Filter>
@@ -6599,6 +6608,8 @@
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorReportClassify.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\BehaviorMemoryChain.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\AttackCatalog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\BehaviorScore.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\RuleSelectionText.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>

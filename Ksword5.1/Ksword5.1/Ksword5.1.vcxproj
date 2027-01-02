@@ -657,6 +657,8 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlActivity.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportMemory.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportStory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportSignatures.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlSignatures.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlStory.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorReportHtmlTree.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
@@ -760,6 +762,9 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.cpp" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.h" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxSemanticEvents.h" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwEventModel.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwFilterModel.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwSessionController.cpp" />
@@ -1504,6 +1509,7 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorReportRefine.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportMemory.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorReportStory.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorReportSignatures.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />
@@ -3090,6 +3096,9 @@
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassify.cpp" />
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
     <ClCompile Include="..\..\shared\evidence\BehaviorMemoryChain.cpp" />
+    <ClCompile Include="..\..\shared\evidence\AttackCatalog.cpp" />
+    <ClCompile Include="..\..\shared\evidence\AttackCatalogData.cpp" />
+    <ClCompile Include="..\..\shared\evidence\BehaviorScore.cpp" />
     <ClCompile Include="..\..\shared\evidence\RuleSelectionText.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
@@ -3155,6 +3164,8 @@
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorReportClassify.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorMemoryChain.h" />
+    <ClInclude Include="..\..\shared\evidence\AttackCatalog.h" />
+    <ClInclude Include="..\..\shared\evidence\BehaviorScore.h" />
     <ClInclude Include="..\..\shared\evidence\RuleSelectionText.h" />
   </ItemGroup>
 </Project>

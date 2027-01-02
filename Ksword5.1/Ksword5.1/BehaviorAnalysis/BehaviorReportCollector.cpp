@@ -3,6 +3,7 @@
 #include "BehaviorReportFileFacts.h"
 #include "BehaviorReportIoc.h"
 #include "BehaviorReportRefine.h"
+#include "BehaviorReportSignatures.h"
 #include "BehaviorReportStory.h"
 
 #include <algorithm>
@@ -772,10 +773,11 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
     }
     collector.finish(data);
 
-    // 9) 合并同一路径的不同写法、生成行为要点、总体判定、行为概览主线。
+    // 9) 合并同一路径的不同写法、生成行为要点、总体判定、行为签名与 ATT&CK、行为概览主线。
     RefineReportPaths(data);
     BuildReportHighlights(data);
     ComputeReportVerdict(data);
+    BuildReportSignatures(data);
     BuildReportStory(data);
     return data;
 }

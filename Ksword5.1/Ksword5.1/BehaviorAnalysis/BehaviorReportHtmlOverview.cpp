@@ -155,7 +155,11 @@ namespace
             sub = data.verdict == ReportVerdict::RulesNotRun ? ruleIssue
                 : writer.label(QStringLiteral("判定来自内存加载链；规则没有运行：")) + ruleIssue;
         }
-        writer.raw(QStringLiteral("<div class=\"%1\">").arg(verdictClass) + writer.text(verdict)
+        // 威胁分：规则没有运行且没有内存结论时不给分，避免把“没分析”写成 0 分。
+        const bool scored = data.ruleVerdict != ReportVerdict::RulesNotRun || !data.signatures.empty(); // 是否有计分依据。
+        const QString score = scored ? QStringLiteral("<a class=\"score\" style=\"color:inherit;text-decoration:none\" href=\"#rules\">")
+            + QString::number(data.score) + QStringLiteral("<small>/100</small></a>") : QString(); // 分数（点击看得分构成）。
+        writer.raw(QStringLiteral("<div class=\"%1\">").arg(verdictClass) + score + writer.text(verdict)
             + QStringLiteral("<span class=\"verdict-sub\">") + sub + QStringLiteral("</span></div>\n"));
     }
 

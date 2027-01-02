@@ -103,6 +103,9 @@
     <ClInclude Include="BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClCompile Include="BehaviorAnalysis\Rules\SandboxEventProjection.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClInclude Include="BehaviorAnalysis\Rules\SandboxEventProjection.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxSemanticEvents.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClInclude Include="BehaviorAnalysis\Rules\SandboxSemanticEvents.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClCompile Include="BehaviorAnalysis\Rules\RuleExpression.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Rules\BoundedRegex.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClInclude Include="BehaviorAnalysis\Rules\BoundedRegex.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>

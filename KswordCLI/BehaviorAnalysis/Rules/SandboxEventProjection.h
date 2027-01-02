@@ -21,6 +21,7 @@ public:
     };
 
     Text eventType, path, commandLine, processName, source; // 原规则顶部字段的独立完整性。
+    bool processNamesComplete = false; // processName 已是这条记录涉及的全部进程名，排除条件可以据此得出否定结论。
     Text imageLoaded; // 与原始 TDH 属性绑定，筛选字段及报头不能补值。
     bool fileCreated = false; // 原专用事件身份与路径采集质量分开。
     bool fileCreationDescriptorMissing = false; // 由归档读侧的 headerMetadataComplete 明确区分旧档。

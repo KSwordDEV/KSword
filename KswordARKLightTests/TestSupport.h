@@ -66,6 +66,8 @@ int RunDdmaPlanTests();           // DDMA 磁盘 DMA（shared/driver，ATA 寄�
 int RunNumericTextParseTests();   // 数值文本解析（shared/evidence，地址/数量两种默认进制）
 int RunBehaviorReportClassifyTests(); // 行为分析报告分类（shared/evidence，操作类、关注程度、跨进程、地址范围）
 int RunBehaviorMemoryChainTests(); // 行为分析内存加载链（shared/evidence，W→X、RWX、在加载区执行、睡眠混淆）
+int RunAttackCatalogTests();      // 行为分析 ATT&CK 目录与威胁分（shared/evidence）
+int RunSandboxSemanticEventsTests(); // 行为分析语义事件换算（KswordCLI/BehaviorAnalysis/Rules，用正式规则文件求值）
 int RunRuleSelectionTextTests(); // 规则选择器改写规则文件停用列表（shared/evidence，只改一个数组、不重排版）
 int RunMemoryTamperCrossViewTests(); // 内存内容交叉视图（shared/evidence，多读取路径互比）
 int RunDmaProcessOpPlanTests();      // DMA 进程操作计划（shared/evidence，空隙/备份/读回校验）
