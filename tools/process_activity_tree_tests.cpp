@@ -17,6 +17,7 @@
 
 constexpr std::uint64_t KernelOnlyCreationTimeSeed = 0xFFFFFFFF00000000ULL;
 namespace ks::process { __IDENTITY__ }
+namespace ks::ui { enum class VerdictLevel : int; } // 夹具只保存类型，不读取判定文案。
 QString processContextText(const char*, const QString& fallback) { return fallback; }
 struct CheckBox { bool isChecked() const { return false; } };
 struct ProcessDock {
@@ -48,6 +49,15 @@ struct ProcessDock {
     bool isProcessActivityTableSnapshotActive() const { return active; }
     bool isTreeModeEnabled() const { return tree; }
     bool isFriendlyViewEnabled() const { return friendly; }
+    // 本夹具不运行判定查询，保留所有进程供树和窗口归属测试；按判定排序不在本夹具范围内。
+    bool isProcessVerdictFilterActive() const { return false; }
+    bool isProcessEntrySuppressedByKswordHide(const CacheEntry&) const { return false; }
+    bool processEntryMatchesVerdictFilter(const std::string&, const CacheEntry&) const { return true; }
+    int processVerdictSortRank(const std::string&, const CacheEntry&) const
+    {
+        assert(false);
+        return 0;
+    }
     QSet<std::uint32_t> collectVisibleWindowPidSet() const { ++windowEnumerations; return liveWindows; }
     QVariant processNumericSortValue(const ks::process::ProcessRecord& r, TableColumn column) const {
         return column == TableColumn::Cpu ? QVariant(r.cpuPercent) : QVariant();
@@ -151,13 +161,26 @@ int main() {
     dock.m_cacheByIdentity = dock.m_activityTableSnapshotRecords;
     dock.liveWindows = {10};
     dock.active = false;
-    const auto liveRows = dock.buildFriendlyDisplayOrder();
+    const auto liveRows = dock.buildFriendlyDisplayOrder(nullptr);
     assert(liveRows.size() == historicalLayout.size());
     for (std::size_t i=0;i<liveRows.size();++i) {
         assert(Layout(liveRows[i].rowKind,liveRows[i].record->pid,liveRows[i].depth,liveRows[i].syntheticTitle)==historicalLayout[i]);
     }
     assert(dock.windowEnumerations == 1);
+    // 同轮复用不再枚举；已采到空集合也不能误走重新枚举。
+    const QSet<std::uint32_t> sameRoundOwners{10}; // 对应刚记录的实时样本。
+    const QSet<std::uint32_t> noOwners; // 本轮确实没有可见窗口。
+    dock.liveWindows = {40, 50};
+    const auto reusedRows = dock.buildFriendlyDisplayOrder(&sameRoundOwners);
+    assert(reusedRows.size() == historicalLayout.size());
+    for (std::size_t i = 0; i < reusedRows.size(); ++i) {
+        const auto& row = reusedRows[i]; // 同轮复用后的分组行。
+        assert(Layout(row.rowKind, row.record->pid, row.depth, row.syntheticTitle) == historicalLayout[i]);
+    }
+    assert(dock.displayVisibleWindowPidSet(&noOwners).isEmpty());
+    assert(dock.windowEnumerations == 1);
     dock.active = true;
+    assert(dock.displayVisibleWindowPidSet(&noOwners) == sameRoundOwners);
     dock.search = QStringLiteral("child");
     rows = dock.buildActivitySnapshotDisplayOrder();
     assert(rows.size() == 2);

@@ -12,7 +12,8 @@ def main():
     parser.add_argument('--source-ref', help='Run the same test against an earlier ProcessDock.cpp')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    output = root / '.codex-build-logs' / ('process-selection-before' if args.source_ref else 'process-selection-tests')
+    # 选择回归使用固定的原生测试输出目录。
+    output = root / 'tools/tests/x64/Release/ProcessSelection'
     output.mkdir(parents=True, exist_ok=True)
     relative = 'Ksword5.1/Ksword5.1/ProcessDock/ProcessDock.cpp'
     source = (subprocess.check_output(['git', 'show', f'{args.source_ref}:{relative}'], cwd=root).decode('utf-8-sig')
@@ -27,10 +28,11 @@ def main():
         signatures.insert(0, 'std::string ProcessDock::processTableSelectionKey(')
     methods = '\n'.join(('static ' if '::processTableSelectionKey(' in signature else '')
                         + declaration(source, signature).replace('ProcessDock::', '') for signature in signatures)
-    capture = source[source.index('    const std::string trackedIdentityKeyBeforeRebuild ='):
-                     source.index('    // 滚动位置快照：', source.index('void ProcessDock::rebuildTable()'))]
-    restore = source[source.index('    bool restoredAnySelection = false;', source.index('void ProcessDock::rebuildTable()')):
-                     source.index('    // 根据本轮数据刷新标题栏', source.index('void ProcessDock::rebuildTable()'))]
+    rebuild = declaration(source, 'void ProcessDock::rebuildTable(')  # 同时支持旧签名和同轮窗口快照参数。
+    capture = rebuild[rebuild.index('    const std::string trackedIdentityKeyBeforeRebuild ='):
+                      rebuild.index('    // 滚动位置快照：')]
+    restore = rebuild[rebuild.index('    bool restoredAnySelection = false;'):
+                      rebuild.index('    // 根据本轮数据刷新标题栏')]
     fixture = (root / 'tools/process_selection_tests.cpp').read_text(encoding='utf-8')
     fixture = fixture.replace('__METHODS__', methods).replace('__CAPTURE__', capture).replace('__RESTORE__', restore)
     cpp = output / 'fixture.cpp'

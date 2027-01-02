@@ -580,7 +580,6 @@ void SettingsDock::applySettingsToUi(const ks::settings::AppearanceSettings& set
             // 配置字体暂未安装时保留 family，避免一次应用就静默覆盖用户配置。
             m_fontCombo->addItem(configuredFontFamily, configuredFontFamily);
             fontIndex = m_fontCombo->count() - 1;
-            m_fontCombo->setItemData(fontIndex, QFont(configuredFontFamily), Qt::FontRole);
         }
         m_fontCombo->setCurrentIndex(fontIndex >= 0 ? fontIndex : 0);
     }

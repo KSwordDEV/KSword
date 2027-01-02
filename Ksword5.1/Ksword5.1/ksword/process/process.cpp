@@ -4443,7 +4443,7 @@ namespace ks::process
         const std::uint32_t detailDemandFlags)
     {
         // applyHandleCountFallback 作用：
-        // - 最后一遍用系统句柄快照覆盖句柄数量；
+        // - 仅 Toolhelp 分支用系统句柄快照补充未由枚举结果提供的数量；
         // - 这样即便目标进程因 PPL/权限原因无法 OpenProcess，句柄数仍能由 R3 感知。
         const auto applyHandleCountFallback =
             [](std::vector<ProcessRecord>& processList) -> void
@@ -4681,7 +4681,7 @@ namespace ks::process
                 *actualStrategyOut = ProcessEnumStrategy::NtQuerySystemInfo;
             }
             std::vector<ProcessRecord> processList = enumerateByNtQuery();
-            applyHandleCountFallback(processList);
+            // NT 记录已有本轮 HandleCount，与 PID 和创建时间来自同一份快照。
             applyGpuUsageFallback(processList);
             return processList;
         }
@@ -4694,7 +4694,6 @@ namespace ks::process
             {
                 *actualStrategyOut = ProcessEnumStrategy::NtQuerySystemInfo;
             }
-            applyHandleCountFallback(processList);
             applyGpuUsageFallback(processList);
             return processList;
         }
