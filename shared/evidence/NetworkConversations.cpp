@@ -11,6 +11,7 @@ namespace
     constexpr std::size_t kMaxNames = 5000;          // 域名上限。
     constexpr std::size_t kMaxExchanges = 500;       // 每个会话的 HTTP 请求上限。
     constexpr std::size_t kMaxPartial = 32768;       // 等待接续的头部字节上限，正常头部远小于它。
+    constexpr std::size_t kMaxWaiting = 64;          // 每个方向最多等待的后续报文数，超过后不再等缺的那段。
 
     // DnsApplication：按端口判断域名协议；不是域名端口时返回空串。
     std::string_view DnsApplication(const Conversation& conversation)
@@ -53,14 +54,13 @@ void ConversationBuilder::Add(const PacketInput& input)
     const auto remotePort = input.outbound ? packet->destinationPort : packet->sourcePort;  // 远端端口。
     const auto key = std::make_tuple(packet->protocol, local, localPort, remote, remotePort); // 五元组。
     auto found = m_index.find(key);
-    // 同一五元组上又出现新的连接请求，且旧会话已经有数据往来，说明端口被重新使用，另起一个会话。
+    // 同一五元组上又出现新的连接请求，说明端口被重新使用，另起一个会话。
     const bool opening = packet->protocol == 6 && (packet->flags & (kTcpSyn | kTcpAck)) == kTcpSyn; // 连接请求。
     if (found != m_index.end() && opening)
     {
-        const auto& entry = m_entries[found->second];  // 旧会话。
-        const auto& previous = entry.conversation;     // 旧会话的内容。
-        const bool repeated = (input.outbound ? entry.out : entry.in).syn == packet->sequence; // 同一个连接请求的重传。
-        if (!repeated && previous.bytesOut + previous.bytesIn != 0)
+        // 序号相同的是同一个连接请求的重传；不同就是新的连接，与旧连接有没有传过数据无关。
+        const auto& entry = m_entries[found->second]; // 旧会话。
+        if ((input.outbound ? entry.out : entry.in).syn != packet->sequence)
         {
             m_index.erase(found);
             found = m_index.end();
@@ -145,6 +145,15 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
             stream.next = packet.sequence + 1;
         }
     }
+    // 对方已经确认到缺口后面：那段数据对方收到了，只是没有抓到，不用再等。
+    if (ack)
+    {
+        auto& peer = input.outbound ? entry.in : entry.out; // 对方发送的方向。
+        while (!peer.waiting.empty() && static_cast<std::int32_t>(packet.acknowledgment - peer.next) > 0)
+        {
+            ReleaseWaiting(entry, peer, true);
+        }
+    }
     if ((packet.flags & kTcpReset) != 0 && conversation.state == ConnectState::NoAnswer)
     {
         conversation.state = ConnectState::Refused;
@@ -164,9 +173,43 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
         stream.started = true;
         stream.next = sequence;
     }
+    if (static_cast<std::int32_t>(sequence - stream.next) > 0)
+    {
+        // 前面缺一段：可能只是到得晚，先留着。等得太多时按没有抓到处理。
+        Segment segment{sequence, packet.payloadLength, {packet.payload.begin(), packet.payload.end()}, input};
+        segment.input.bytes = {}; // 原报文的内存在 Add 返回后失效。
+        stream.waiting.push_back(std::move(segment));
+        if (stream.waiting.size() > kMaxWaiting)
+        {
+            ReleaseWaiting(entry, stream, true);
+        }
+        return;
+    }
+    AcceptSegment(entry, stream, sequence, packet.payloadLength, packet.payload, input);
+    ReleaseWaiting(entry, stream, false);
+}
+
+void ConversationBuilder::ReleaseWaiting(Entry& entry, Stream& stream, bool giveUp)
+{
+    while (!stream.waiting.empty())
+    {
+        const auto distance = [&stream](const Segment& item) { return static_cast<std::int32_t>(item.sequence - stream.next); }; // 与期望序号的差。
+        const auto nearest = std::min_element(stream.waiting.begin(), stream.waiting.end(),
+            [&distance](const Segment& left, const Segment& right) { return distance(left) < distance(right); }); // 最靠前的一段。
+        if (distance(*nearest) > 0 && !giveUp)
+        {
+            return;
+        }
+        const auto segment = std::move(*nearest); // 取出后再处理，处理过程可能改动本方向的状态。
+        stream.waiting.erase(nearest);
+        AcceptSegment(entry, stream, segment.sequence, segment.declared, segment.data, segment.input);
+        giveUp = false; // 一次只放弃一个缺口，后面的缺口重新判断。
+    }
+}
+
+void ConversationBuilder::AcceptSegment(Entry& entry, Stream& stream, std::uint32_t sequence, std::uint32_t declared, Bytes payload, const PacketInput& input)
+{
     const auto ahead = static_cast<std::int32_t>(sequence - stream.next); // 与期望序号的差。
-    auto payload = packet.payload;                  // 本次新增的正文。
-    std::uint32_t declared = packet.payloadLength;  // 本次新增的声明长度。
     if (ahead < 0)
     {
         const auto repeated = static_cast<std::uint32_t>(-static_cast<std::int64_t>(ahead)); // 已经收过的字节数。
@@ -182,7 +225,7 @@ void ConversationBuilder::AddTcp(Entry& entry, const IpPacket& packet, const Pac
         SkipBytes(stream, static_cast<std::uint64_t>(ahead)); // 中间缺了一段。
     }
     stream.next += static_cast<std::uint32_t>((std::max)(ahead, 0)) + declared;
-    (input.outbound ? conversation.bytesOut : conversation.bytesIn) += declared;
+    (input.outbound ? entry.conversation.bytesOut : entry.conversation.bytesIn) += declared;
     if (!payload.empty())
     {
         AddPayload(entry, stream, payload, input);
@@ -490,6 +533,14 @@ NetworkConversations ConversationBuilder::Finish()
 {
     for (auto& entry : m_entries)
     {
+        // 抓包已经结束，仍然缺的数据不会再来；先处理请求方向，响应才配得上。
+        for (auto* stream : {&entry.out, &entry.in})
+        {
+            while (!stream->waiting.empty())
+            {
+                ReleaseWaiting(entry, *stream, true);
+            }
+        }
         m_out.conversations.push_back(std::move(entry.conversation));
     }
     m_entries.clear();
