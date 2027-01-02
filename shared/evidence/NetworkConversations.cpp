@@ -231,8 +231,9 @@ void ConversationBuilder::AddPayload(Entry& entry, Stream& stream, Bytes payload
     {
         if (stream.body.kind != HttpBody::Kind::None)
         {
-            // 正文长度未知时，只能靠新的头部判断它已经结束。
-            if (stream.body.kind == HttpBody::Kind::Open && ReadHttpHead(rest))
+            // 缺了一段数据而不知道正文在哪里结束时，只能靠新的头部重新对齐。
+            // 直到连接关闭的正文不这样处理：正文里完全可能出现像头部的内容。
+            if (stream.body.kind == HttpBody::Kind::Lost && ReadHttpHead(rest))
             {
                 stream.body = {};
             }
@@ -315,7 +316,7 @@ void ConversationBuilder::AcceptHead(Conversation& conversation, Stream& stream,
     {
         body.left = head.chunked ? 0 : head.contentLength.value_or(0);
         body.kind = head.chunked ? HttpBody::Kind::Chunked : body.left != 0 ? HttpBody::Kind::Length
-            : head.response && !head.contentLength ? HttpBody::Kind::Open : HttpBody::Kind::None;
+            : head.response && !head.contentLength ? HttpBody::Kind::UntilClose : HttpBody::Kind::None;
         body.exchange = exchange;
         body.response = head.response;
     }
@@ -358,7 +359,7 @@ Bytes ConversationBuilder::TakeBody(Conversation& conversation, HttpBody& body, 
     };
     while (!data.empty() && body.kind != HttpBody::Kind::None)
     {
-        if (body.kind == HttpBody::Kind::Open)
+        if (body.kind == HttpBody::Kind::UntilClose || body.kind == HttpBody::Kind::Lost)
         {
             note(data);
             return {};
@@ -400,8 +401,8 @@ Bytes ConversationBuilder::TakeBody(Conversation& conversation, HttpBody& body, 
             const auto parsed = std::from_chars(body.line.data(), body.line.data() + body.line.size(), body.left, 16); // 分块长度。
             if (parsed.ec != std::errc{})
             {
-                body.kind = HttpBody::Kind::Open; // 不是合法的长度行，后面的边界无从得知。
-                body.left = 0;
+                body = {};
+                body.kind = HttpBody::Kind::Lost; // 不是合法的长度行，后面的边界无从得知。
                 return {};
             }
             body.lastChunk = body.left == 0;
@@ -415,11 +416,11 @@ void ConversationBuilder::SkipBytes(Stream& stream, std::uint64_t count)
 {
     stream.partial.clear(); // 已等待的头部无法继续。
     auto& body = stream.body; // 正在经过的正文。
-    if (body.kind == HttpBody::Kind::None || body.kind == HttpBody::Kind::Open)
+    body.exchange.reset(); // 正文开头可能就在缺失的部分里，不再判断类型。
+    if (body.kind != HttpBody::Kind::Length && body.kind != HttpBody::Kind::Chunked)
     {
         return;
     }
-    body.exchange.reset(); // 正文开头可能就在缺失的部分里，不再判断类型。
     if (body.left > count)
     {
         body.left -= count;
@@ -427,7 +428,7 @@ void ConversationBuilder::SkipBytes(Stream& stream, std::uint64_t count)
     }
     const bool exact = body.left == count && body.kind == HttpBody::Kind::Length; // 正好缺到正文结尾。
     body = {};
-    body.kind = exact ? HttpBody::Kind::None : HttpBody::Kind::Open; // 缺口越过了边界，等下一条头部。
+    body.kind = exact ? HttpBody::Kind::None : HttpBody::Kind::Lost; // 缺口越过了边界，等下一条头部。
 }
 
 void ConversationBuilder::AddDns(const DnsMessage& message, const Conversation& conversation, std::string_view application,

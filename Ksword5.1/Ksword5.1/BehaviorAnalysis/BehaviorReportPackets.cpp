@@ -68,6 +68,17 @@ namespace
         return event;
     }
 
+    // HostName：Host 头里的主机，不含端口。IPv6 地址写在方括号里，先取出括号里的内容，不能按第一个冒号切。
+    QString HostName(const std::string& header)
+    {
+        const auto host = Text(header).trimmed(); // Host 头，可能带端口。
+        if (host.startsWith(QLatin1Char('[')))
+        {
+            return host.mid(1, host.indexOf(QLatin1Char(']')) - 1);
+        }
+        return host.section(QLatin1Char(':'), 0, 0);
+    }
+
     // AddPacketIocs：HTTP 网址与主机、TLS 服务器名、解析过的域名加入 IOC。远端地址已由逐条记录收录。
     void AddPacketIocs(const net::NetworkConversations& network, ReportIocCollector& collector)
     {
@@ -85,7 +96,7 @@ namespace
             {
                 const auto host = Text(exchange.request.host); // Host 头，可能带端口。
                 const auto target = Text(exchange.request.target); // 请求路径。
-                const auto name = host.section(QLatin1Char(':'), 0, 0); // 去掉端口。
+                const auto name = HostName(exchange.request.host); // 去掉端口。
                 add(ReportIocKind::Url, target.startsWith(QLatin1Char('/')) && !host.isEmpty() ? QStringLiteral("http://") + host + target : target,
                     "packet-http", QStringLiteral("request"), item.pid, item.weakPid, exchange.time);
                 add(ReportLooksLikeIp(name) ? ReportIocKind::Ip : ReportIocKind::Domain, name, "packet-http", QStringLiteral("request"),
@@ -241,7 +252,7 @@ void MergePacketNames(ReportData& data)
         }
         else if (!item.http.empty())
         {
-            const auto host = Text(item.http.front().request.host).section(QLatin1Char(':'), 0, 0); // 去掉端口。
+            const auto host = HostName(item.http.front().request.host); // 去掉端口。
             if (!host.isEmpty() && !ReportLooksLikeIp(host))
             {
                 names.try_emplace(Text(item.remote).toLower(), host);
