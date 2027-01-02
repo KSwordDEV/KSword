@@ -19,6 +19,7 @@
 
 #include <optional>
 
+class QCheckBox;
 class QComboBox;
 class QDialog;
 class QEvent;
@@ -82,6 +83,18 @@ namespace ks::behavior_analysis::rules_manager_detail
         void showJson(); // 打开 JSON 编辑窗口（高级）。
         void showOriginal(); // 只读查看所选规则的完整原文。
         void openOriginalUrl(); // 用浏览器打开来源规则原文链接。
+        // 规则选择器（实现在 ApiBehaviorRulesManager.Actions.cpp）：
+        // toggleRule：启用列勾选变化；entry 为当前范围目录下标，enabled 为新状态。改写草稿后重新检查。
+        void toggleRule(int entry, bool enabled);
+        // toggleSource：来源开关变化；sourceId 为来源 ID，enabled 为新状态。
+        void toggleSource(const QString& sourceId, bool enabled);
+        // rewriteSelection：把 add 加入、remove 移出草稿根对象上 key 对应的停用列表；成功时刷新勾选并提交检查。
+        // 返回 false 表示正在处理、条件合入失败或草稿无法解析（已提示原因）。
+        bool rewriteSelection(const char* key, const QStringList& add, const QStringList& remove);
+        // applySelection：从 text（草稿全文）读出两个停用列表，刷新启用列与来源开关。
+        void applySelection(const QString& text);
+        // sourceBar：按当前范围里出现的来源重建或同步来源开关（来源集合不变时只同步勾选与文字）。
+        void sourceBar();
         QString text() const; // 当前 JSON 草稿全文（实现在 ApiBehaviorRulesManager.cpp）。
         bool conditionsDirty() const; // 是否有尚未写回 JSON 的条件修改。
         const QVector<RuleRow>& scopeRows() const; // 当前范围的目录。
@@ -99,6 +112,10 @@ namespace ks::behavior_analysis::rules_manager_detail
         ks::ui::DetailLayoutHost* m_details = nullptr; // 共享详情布局。
         QComboBox* m_scope = nullptr; // 范围：当前规则 / 来源规则。
         QLineEdit* m_filter = nullptr; // 目录搜索。
+        QWidget* m_sourceBar = nullptr; // 来源开关行：按来源整体启用或停用。
+        QLabel* m_sourceLabel = nullptr; // 来源开关行的前导文字。
+        QVector<QCheckBox*> m_sourceChecks; // 每个来源一个勾选框，顺序同 m_sourceIds。
+        QStringList m_sourceIds; // 来源开关对应的来源 ID。
         RuleConditionEditor* m_condition = nullptr; // 可编辑规则的条件编辑器。
         CodeEditorWidget* m_json = nullptr; // JSON 草稿唯一所有者。
         QDialog* m_jsonWindow = nullptr; // JSON 编辑窗口，隐藏时保留草稿与撤销历史。

@@ -102,6 +102,8 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorMatch.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\BoundedRegex.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.cpp" />
+    <ClCompile Include="RuleSelectionTextTests.cpp" />
+    <ClCompile Include="..\shared\evidence\RuleSelectionText.cpp" />
     <ClCompile Include="MemoryTamperCrossViewTests.cpp" />
     <ClCompile Include="DmaProcessOpPlanTests.cpp" />
     <ClCompile Include="..\shared\evidence\DmaProcessOpPlan.cpp" />

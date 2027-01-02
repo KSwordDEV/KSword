@@ -193,7 +193,7 @@ namespace
             network.kind = params.remoteAddress.isEmpty() ? ReportNetworkFactKind::None : ReportNetworkFactKind::Endpoint;
             network.host = params.remoteAddress;
             network.port = static_cast<quint32>(params.remotePort.value_or(0));
-            network.protocol = QStringLiteral("tcp");
+            network.protocol = params.socketType == 1 ? QStringLiteral("tcp") : params.socketType == 2 ? QStringLiteral("udp") : QString(); // 类型没有采到时不写协议。
             network.direction = QStringLiteral("outbound");
         }
         else if (openRequest)

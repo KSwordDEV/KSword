@@ -78,6 +78,7 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
     {
         return params;
     }
+    bool urlCut = false; // 网址只有前一部分，不能当作完整地址列进清单。
     for (const auto& parameter : api.behaviorObservation->parameters)
     {
         const auto* text = std::get_if<std::string>(&parameter.value); // 文本参数。
@@ -90,6 +91,16 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
         if (number && parameter.id == "network.remotePort")
         {
             params.remotePort = *number;
+            continue;
+        }
+        if (number && parameter.id == "network.socketType")
+        {
+            params.socketType = *number;
+            continue;
+        }
+        if (number && parameter.id == "network.urlCut")
+        {
+            urlCut = *number != 0;
             continue;
         }
         if (!text)
@@ -134,6 +145,10 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
                 break;
             }
         }
+    }
+    if (urlCut)
+    {
+        params.url.clear();
     }
     return params;
 }
