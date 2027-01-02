@@ -295,16 +295,17 @@ ProjectResult ReadMarker(const ProjectDocument& project, std::string_view sample
 }
 } // namespace
 
-// State：截图线程与写入端共享的状态。mutex 保护 targets、queue、stop、skipped；其余只由写入端使用。
+// State：截图线程与写入端共享的状态。mutex 保护 targets、queue、stop、skipped、encoderMissing；其余只由写入端使用。
 struct WindowScreenshotRecorder::State {
     ProjectDocument& project;     // 可写项目。
     std::string sampleId;         // 采样。
-    std::mutex mutex;             // 保护下面四项。
+    std::mutex mutex;             // 保护 targets、queue、stop、skipped 与 encoderMissing。
     std::condition_variable wake; // 停止时唤醒截图线程。
     std::map<std::uint32_t, std::uint64_t> targets; // PID → 创建时间。
     std::deque<Shot> queue;       // 等待写入的图像。
     bool stop = false;            // 要求停止。
-    std::uint64_t skipped = 0;    // 写入跟不上或编码失败而跳过的画面数。
+    std::uint64_t skipped = 0;    // 写入跟不上、编码失败或内存不足而跳过的画面数。
+    bool encoderMissing = false;  // 系统的图像编码组件不可用，整次采集都没有截图。
     std::uint64_t saved = 0;      // 已保存数。
     ProjectResult failure;        // 首个写入错误；出错后不再写入。
     std::thread thread;           // 截图线程。
@@ -413,11 +414,22 @@ struct WindowScreenshotRecorder::State {
             ComPtr<IWICImagingFactory> factory; // 编码器工厂。
             const bool ready = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
             std::unique_lock lock(mutex);
+            encoderMissing = !ready;
             while (ready && !stop)
             {
                 lock.unlock();
-                Scan(factory.Get());
+                bool scanned = false; // 这一轮是否正常完成。
+                try
+                {
+                    Scan(factory.Get());
+                    scanned = true;
+                }
+                catch (...)
+                {
+                    // 内存不足等异常只丢这一轮画面；异常离开线程会让整个程序退出。
+                }
                 lock.lock();
+                skipped += scanned ? 0 : 1;
                 wake.wait_for(lock, std::chrono::milliseconds(kScanInterval), [this] { return stop; });
             }
         }
@@ -505,7 +517,7 @@ Evidence::JsonValue WindowScreenshotRecorder::Status() const
 {
     std::lock_guard lock(state_->mutex);
     return Object({{"saved", Number(state_->saved)}, {"skipped", Number(state_->skipped)}, {"limit", Number(kScreenshotLimit)},
-        {"error", state_->failure ? JsonValue::makeNull() : Text(ProjectErrorName(state_->failure.error))},
+        {"error", !state_->failure ? Text(ProjectErrorName(state_->failure.error)) : state_->encoderMissing ? Text("image-encoder-unavailable") : JsonValue::makeNull()},
         {"detail", state_->failure ? JsonValue::makeNull() : Text(state_->failure.detail)}});
 }
 
