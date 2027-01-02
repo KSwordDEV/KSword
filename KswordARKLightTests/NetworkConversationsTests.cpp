@@ -209,6 +209,15 @@ void TestHttpStream(KswordTests::Suite& suite)
     const auto secure = tls.Finish(); // 结果。
     suite.expect(secure.conversations.at(0).tls && secure.conversations[0].tls->serverName == "login.example.com", L"只有记录头的第一段要保留");
 
+    ConversationBuilder fast; // 连接请求自带数据，并且重传过一次。
+    Feed(fast, Tcp(true, 50013, 80, 100, kTcpSyn, get("/fast")), true);
+    Feed(fast, Tcp(true, 50013, 80, 100, kTcpSyn, get("/fast")), true, kStart + 1);
+    Feed(fast, Tcp(false, 50013, 80, 900, kTcpSyn | kTcpAck), false, kStart + 2);
+    Feed(fast, Tcp(true, 50013, 80, static_cast<std::uint32_t>(101 + get("/fast").size()), kTcpAck, get("/next")), true, kStart + 3);
+    const auto opened = fast.Finish(); // 结果。
+    suite.expect(opened.conversations.size() == 1 && opened.conversations[0].http.size() == 2 && opened.conversations[0].http[0].request.target == "/fast" &&
+        opened.conversations[0].http[1].request.target == "/next", L"随连接请求发送的内容只算一次，后面的接得上");
+
     ConversationBuilder lost; // 正文中间丢了一段，后面还有下一条响应。
     Feed(lost, Tcp(true, 50012, 80, 1, kTcpAck, both), true);
     const auto first = Text("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"); // 第一条响应的头部，正文 100 字节全部丢失。
@@ -287,6 +296,18 @@ void TestRules(KswordTests::Suite& suite)
     ConversationBuilder names; // 两个域名。
     Feed(names, Udp(true, 50020, 53, Dns("abcdefgh.onion", 1, false)), true);
     suite.expect(Hits(official, names.Finish()).contains("tor-hidden-service-domain"), L"洋葱域名要命中");
+    // 完整消息里没有出现的头与扩展要写成“确认不存在”，规则才能判断“缺少某个字段”。
+    const auto only = [](const Data& payload, std::uint16_t port) // 一个报文换算出的第一个事件。
+    {
+        ConversationBuilder one; // 只有一个报文的会话。
+        Feed(one, Tcp(true, 50030, port, 1, kTcpAck, payload), true);
+        return rules::DeriveSandboxNetworkEvents(one.Finish(), {}).at(0).event;
+    };
+    const auto bare = only(Text("GET / HTTP/1.1\r\nHost: 203.0.113.9\r\n\r\n"), 80); // 没有 User-Agent 的请求。
+    suite.expect(bare.data.at("userAgent").quality == rules::Quality::Null && bare.data.at("host").quality == rules::Quality::Known, L"完整请求里没有的头确认不存在");
+    ConversationBuilder unnamed; // 没有服务器名、带 h2 的握手。
+    Feed(unnamed, Tcp(true, 50031, 443, 1, kTcpAck, Hello(0x0303, {0x1301, 0x1302}, {Extension(0x0010, Alpn({"h2"}))})), true);
+    suite.expect(Hits(official, unnamed.Finish()).contains("pcap-tls-no-sni-rare-ja3"), L"握手没有服务器名时相应规则命中");
     ConversationBuilder normal; // 普通域名。
     Feed(normal, Udp(true, 50021, 53, Dns("www.microsoft.com", 1, false)), true);
     const auto quiet = Hits(official, normal.Finish());
