@@ -11,6 +11,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -508,6 +509,34 @@ std::optional<ApiTypedQualification> QualifyDebugRegisterRead(const SandboxRuleE
         requested ? "debug-registers-requested" : "debug-registers-not-requested", std::move(input.basis)};
 }
 
+// QualifyPrivilege：敏感特权规则的资格核对。来源规则只看接口名，而启用无关特权也会调用同一个接口。
+// 传入 event：api.call 事件。传出：调整令牌特权的调用按确认启用的特权给出结论；其它调用返回空，按原规则发布。
+std::optional<ApiTypedQualification> QualifyPrivilege(const SandboxRuleEvent& event)
+{
+    ApiTypedInput input(event); // 读取字段并记录依据。
+    if (input.Text("api.family").value_or("") != "token-privilege")
+    {
+        return std::nullopt;
+    }
+    auto enabled = input.Text("token.enabledPrivileges"); // 确认启用的特权编号，逗号分隔。
+    if (!enabled)
+    {
+        return ApiTypedQualification{Truth::Unknown, "privilege-assignment-not-confirmed", std::move(input.basis)};
+    }
+    // 与来源规则列出的特权一致：指派主令牌、取得所有权、备份、还原、调试、模拟。编号见 winnt.h。
+    constexpr std::array<std::string_view, 6> sensitive{"3", "9", "17", "18", "20", "29"};
+    for (auto rest = *enabled; !rest.empty();)
+    {
+        const auto comma = (std::min)(rest.find(','), rest.size()); // 当前编号的结尾。
+        if (std::find(sensitive.begin(), sensitive.end(), rest.substr(0, comma)) != sensitive.end())
+        {
+            return ApiTypedQualification{Truth::True, "sensitive-privilege-enabled", std::move(input.basis)};
+        }
+        rest.remove_prefix((std::min)(comma + 1, rest.size()));
+    }
+    return ApiTypedQualification{Truth::False, "no-sensitive-privilege-enabled", std::move(input.basis)};
+}
+
 std::optional<ApiTypedQualification> QualifyApiSourceMatch(const SandboxRuleMatch& match,
     const SandboxRuleEvent& event)
 {
@@ -523,6 +552,10 @@ std::optional<ApiTypedQualification> QualifyApiSourceMatch(const SandboxRuleMatc
     if (id == "anti-analysis-debug-register-check-api")
     {
         return QualifyDebugRegisterRead(event);
+    }
+    if (id == "privilege-debug-backup-restore-enabled")
+    {
+        return QualifyPrivilege(event);
     }
     const bool memory = id == "process-injection-memory-primitive";
     const bool manualMap = id == "portable-executable-manual-map-injection";
@@ -605,8 +638,9 @@ void ApplyApiTypedQualification(ApiPresetBehavior& behavior, const ApiTypedQuali
         behavior.titleZh = "已报告可写执行保护修改";
         behavior.summary = "The same typed API packet reports a successful protection change with PAGE_EXECUTE_READWRITE or PAGE_EXECUTE_WRITECOPY as the new base protection.";
         behavior.summaryZh = "同一强类型 API 包报告保护修改成功，新基础保护为 PAGE_EXECUTE_READWRITE 或 PAGE_EXECUTE_WRITECOPY。";
-    } else if (behavior.sourceRuleId == "anti-analysis-debug-register-check-api") {
-        behavior.evidence = "reported-api-return"; // 标题沿用来源规则，依据为同包请求标志。
+    } else if (behavior.sourceRuleId == "anti-analysis-debug-register-check-api" ||
+        behavior.sourceRuleId == "privilege-debug-backup-restore-enabled") {
+        behavior.evidence = "reported-api-return"; // 标题沿用来源规则，依据为同包的请求标志或已启用的特权。
     } else if (!NeedsTypedQualification(behavior.sourceRuleId)) {
         behavior.evidence = "reported-cross-process-request"; // 其它注入类规则保留自己的标题，只提升依据级别。
     } else {
