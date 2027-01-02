@@ -55936,6 +55936,8 @@
     "系统组件的互斥体": "Mutexes of system components",
     "network.remoteAddress": "network.remoteAddress",
     "network.remotePort": "network.remotePort",
+    "network.socketType": "network.socketType",
+    "network.urlCut": "network.urlCut",
     "process.shellFile": "process.shellFile",
     "process.shellParameters": "process.shellParameters",
     "process.shellVerb": "process.shellVerb",
