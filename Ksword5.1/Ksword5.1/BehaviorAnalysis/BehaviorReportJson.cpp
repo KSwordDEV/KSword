@@ -250,6 +250,26 @@ namespace
             {"project_read_failed", Flag(coverage.projectReadFailed)}});
     }
 
+    // DetailsJson：采集时保存的进程详情；旧采样没有时为 null。
+    json::JsonValue DetailsJson(const ReportProcessDetails& details)
+    {
+        if (!details.known && !details.commandLineKnown)
+        {
+            return Null();
+        }
+        return json::JsonValue::makeObject(Object{
+            {"command_line", details.commandLineKnown ? Str(details.commandLine) : Null()},
+            {"command_line_truncated", Flag(details.commandLineTruncated)},
+            {"parent_pid", details.parentPid != 0 ? Num(details.parentPid) : Null()},
+            {"parent_creation", details.parentCreation != 0 ? Big(details.parentCreation) : Null()},
+            {"parent_image_path", OptionalText(details.parentImagePath)},
+            {"user", OptionalText(details.user)},
+            {"integrity", OptionalText(details.integrity)},
+            {"elevated", details.elevated ? Flag(*details.elevated) : Null()},
+            {"session_id", details.sessionId ? Num(*details.sessionId) : Null()},
+            {"architecture", OptionalText(details.architecture)}});
+    }
+
     // TargetJson：监控目标与导出时现算的文件事实。
     json::JsonValue TargetJson(const ReportData& data)
     {
@@ -277,6 +297,7 @@ namespace
             {"name", Str(target.name)},
             {"command_line", OptionalText(target.commandLine)},
             {"source", Str(target.source)},
+            {"details", DetailsJson(target.details)},
             {"file", facts}});
     }
 
@@ -320,6 +341,7 @@ namespace
                 {"parent_creation", node.hasParent ? Big(node.parentCreation) : Null()},
                 {"create_api", Str(node.createApi)},
                 {"is_target", Flag(node.isTarget)},
+                {"details", DetailsJson(node.details)},
                 {"events", Num(node.events)},
                 {"rule_hits", Num(node.hits)}}));
         }

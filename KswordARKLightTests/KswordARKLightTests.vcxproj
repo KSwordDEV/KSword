@@ -87,9 +87,12 @@
     <ClCompile Include="..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
     <ClCompile Include="BehaviorMemoryChainTests.cpp" />
     <ClCompile Include="AttackCatalogTests.cpp" />
+    <ClCompile Include="CapturedProcessDetailsTests.cpp" />
+    <ClCompile Include="ApiBehaviorDecodeTests.cpp" />
     <ClCompile Include="SandboxSemanticEventsTests.cpp" />
     <ClCompile Include="..\shared\evidence\BehaviorMemoryChain.cpp" />
     <ClCompile Include="..\shared\evidence\AttackCatalog.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp" />
     <ClCompile Include="..\shared\evidence\AttackCatalogData.cpp" />
     <ClCompile Include="..\shared\evidence\BehaviorScore.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxApiEventProjection.cpp" />
@@ -98,6 +101,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRuleValues.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorMatch.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\BoundedRegex.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.cpp" />
     <ClCompile Include="RuleSelectionTextTests.cpp" />
     <ClCompile Include="..\shared\evidence\RuleSelectionText.cpp" />
     <ClCompile Include="MemoryTamperCrossViewTests.cpp" />

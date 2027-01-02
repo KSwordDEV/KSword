@@ -472,6 +472,7 @@
     <ClCompile Include="BehaviorAnalysis\Project\ProjectRawEvidence.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Project\ProjectApiClueArchive.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Project\CooperativeApiCapture.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Project\ApiTransferHandoff.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Project\ApiSectionAliasObjects.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Project\ApiSectionReferenceReceiver.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
@@ -521,6 +522,8 @@
     <ClInclude Include="BehaviorAnalysis\Project\ProjectRawContinuation.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Project\ProjectApiClueArchive.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Project\CooperativeApiCapture.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\Project\CapturedProcessDetailsQuery.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
+    <ClInclude Include="..\shared\evidence\CapturedProcessDetails.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Project\CooperativeApiRuleReplay.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Project\ApiTransferHandoff.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Project\ApiSectionAliasObjects.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>

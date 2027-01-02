@@ -431,6 +431,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectApiCoverage.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ApiSectionAliasObjects.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferenceReceiver.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
@@ -973,6 +974,8 @@
     <ClInclude Include="Features\BehaviorAnalysis\LightNetworkTrafficWorker.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
+    <ClInclude Include="..\shared\evidence\CapturedProcessDetails.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="Features\BehaviorAnalysis\ProcessGroupPageState.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>
     <ClInclude Include="Features\BehaviorAnalysis\LightProcessGroupMemory.h"><Filter>Features\BehaviorAnalysis</Filter></ClInclude>

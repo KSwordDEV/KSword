@@ -78,6 +78,7 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
     {
         return params;
     }
+    bool urlCut = false; // 网址只有前一部分，不能当作完整地址列进清单。
     for (const auto& parameter : api.behaviorObservation->parameters)
     {
         const auto* text = std::get_if<std::string>(&parameter.value); // 文本参数。
@@ -85,6 +86,21 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
         if (number && parameter.id == "network.port")
         {
             params.networkPort = *number;
+            continue;
+        }
+        if (number && parameter.id == "network.remotePort")
+        {
+            params.remotePort = *number;
+            continue;
+        }
+        if (number && parameter.id == "network.socketType")
+        {
+            params.socketType = *number;
+            continue;
+        }
+        if (number && parameter.id == "network.urlCut")
+        {
+            urlCut = *number != 0;
             continue;
         }
         if (!text)
@@ -112,7 +128,14 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
             {"process.commandLine", &ApiParams::commandLine},
             {"service.name", &ApiParams::serviceName},
             {"service.binaryPath", &ApiParams::serviceBinary},
-            {"module.name", &ApiParams::moduleName}};
+            {"module.name", &ApiParams::moduleName},
+            {"registry.valueData", &ApiParams::registryData},
+            {"network.remoteAddress", &ApiParams::remoteAddress},
+            {"network.url", &ApiParams::url},
+            {"process.shellFile", &ApiParams::shellFile},
+            {"process.shellVerb", &ApiParams::shellVerb},
+            {"process.shellParameters", &ApiParams::shellParameters},
+            {"mutex.name", &ApiParams::mutexName}};
         const std::string_view id = parameter.id; // 参数稳定 ID。
         for (const auto& binding : kBindings)
         {
@@ -122,6 +145,10 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
                 break;
             }
         }
+    }
+    if (urlCut)
+    {
+        params.url.clear();
     }
     return params;
 }
@@ -354,6 +381,9 @@ void ClassifyObservation(ReportIocObservation& observation)
         break;
     case ReportIocKind::Service:
         Apply(observation, classify::ClassifyServiceActivity(operation));
+        break;
+    case ReportIocKind::Mutex:
+        Apply(observation, classify::ClassifyMutexActivity(value));
         break;
     case ReportIocKind::Process:
         if (classify::IsInstrumentationPath(value))

@@ -686,6 +686,7 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawEvidence.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferEvidence.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Cli\ExecutionGroupProtocol.cpp" />
@@ -1538,6 +1539,8 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawContinuation.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.h" />
+    <ClInclude Include="..\..\shared\evidence\CapturedProcessDetails.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiRuleReplay.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferencePresentation.h" />

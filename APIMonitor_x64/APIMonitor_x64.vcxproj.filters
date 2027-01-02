@@ -76,6 +76,7 @@
     <ClInclude Include="..\shared\evidence\ApiContextRestoreFields.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="hook\ApiSectionMapObservation.h"><Filter>头文件\hook</Filter></ClInclude>
     <ClInclude Include="hook\ApiMemoryLifecycleObservation.h"><Filter>头文件\hook</Filter></ClInclude>
+    <ClInclude Include="hook\RegistryKeyPath.h"><Filter>头文件\hook</Filter></ClInclude>
     <ClInclude Include="hook\ApiMemoryReadObservation.h"><Filter>头文件\hook</Filter></ClInclude>
     <ClInclude Include="hook\ApiContextReadObservation.h"><Filter>头文件\hook</Filter></ClInclude>
     <ClInclude Include="hook\ApiThreadSuspendObservation.h"><Filter>头文件\hook</Filter></ClInclude>
@@ -155,6 +156,7 @@
     <ClCompile Include="hook\ApiCallbackEntryDispatch.cpp"><Filter>源文件\hook</Filter></ClCompile>
     <ClCompile Include="hook\ApiSectionMapObservation.cpp"><Filter>源文件\hook</Filter></ClCompile>
     <ClCompile Include="hook\ApiMemoryLifecycleObservation.cpp"><Filter>源文件\hook</Filter></ClCompile>
+    <ClCompile Include="hook\RegistryKeyPath.cpp"><Filter>源文件\hook</Filter></ClCompile>
     <ClCompile Include="hook\ClipboardGuardCommon.cpp">
       <Filter>源文件\hook</Filter>
     </ClCompile>

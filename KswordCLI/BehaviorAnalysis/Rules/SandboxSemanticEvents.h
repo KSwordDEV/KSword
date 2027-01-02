@@ -3,8 +3,9 @@
 // ============================================================
 // SandboxSemanticEvents.h
 // 作用：把一条已核验记录（API 调用或 ETW 事件）按它的实际含义换成规则库使用的事件类型：
-//   process.start / registry.set / registry.create / file.created / file.modified /
-//   http.request / dns.query / network.tcp / service.created / process.remote_thread / process.write_memory。
+//   process.start / registry.set / registry.create / registry.delete / file.created / file.modified /
+//   file.deleted / file.renamed / http.request / dns.query / network.tcp / service.created /
+//   process.remote_thread / process.write_memory。
 // 背景：沙箱规则库大部分规则按这些类型声明，而 API 记录只发布 api.call、ETW 记录只发布 *.etw，
 //       没有这一步，进程启动、自启动、落地文件、外联类规则永远轮不到求值。
 // 约束：

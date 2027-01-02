@@ -24,6 +24,7 @@ struct ApiPresetEvidence {
     std::uint32_t actorPid = 0; // 同一原包的调用方 PID；零表示未提供。
     std::string actorImagePath; // 采集时冻结的调用方映像路径，与 actorPid 同一强实例；空表示未采。
     std::string targetImagePath; // 采集时冻结的创建目标映像路径，只在进程创建记录里有值；空表示未采。
+    std::optional<std::string> targetCommandLine; // 采集时从新进程读到的完整命令行；被截断的不放进来。
     std::optional<Evidence::ApiInjectionFieldsV1> injection; // AAIP1原写入/线程请求。
     Evidence::ApiInjectionOutcome injectionOutcome = Evidence::ApiInjectionOutcome::Unknown; // 精确原调用返回，非映射或执行结果。
     std::optional<Evidence::ApiWriteMappingFieldsV1> writeMapping; // 同包MW1映射事实，不查询当前地址。

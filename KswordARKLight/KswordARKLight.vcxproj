@@ -317,6 +317,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectApiCoverage.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ApiSectionAliasObjects.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferenceReceiver.cpp" />
@@ -717,6 +718,8 @@
     <ClInclude Include="Features\BehaviorAnalysis\LightNetworkTrafficWorker.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.h" />
+    <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.h" />
+    <ClInclude Include="..\shared\evidence\CapturedProcessDetails.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.h" />
     <ClInclude Include="Features\BehaviorAnalysis\ProcessGroupPageState.h" />
     <ClInclude Include="Features\BehaviorAnalysis\LightProcessGroupMemory.h" />

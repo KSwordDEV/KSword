@@ -105,6 +105,9 @@ namespace ksword::evidence::report
     // IsPersistenceRegistryKey：键路径是否属于常见的自启动、服务、劫持类位置（Run、Services、IFEO 等）。
     bool IsPersistenceRegistryKey(std::string_view key);
 
+    // ClassifyMutexActivity：互斥体的关注程度：系统组件给每个进程建的 → 常见；没有名字 → 常见；其余 → 关注。
+    RelevanceResult ClassifyMutexActivity(std::string_view name);
+
     // ClassifyServiceActivity：服务活动的关注程度：新建、删除、启动、控制、改配置 → 关注；打开与查询 → 常见。
     RelevanceResult ClassifyServiceActivity(OperationClass operation);
 

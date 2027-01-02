@@ -15,7 +15,8 @@ public:
         ++checks_;
         if (!condition) {
             ++failures_;
-            std::wcerr << L"FAIL [" << name_ << L"] " << label << L'\n';
+            // 序号放在标签前面：标签转不出来时，仍能定位到是第几条断言。
+            std::wcerr << L"FAIL [" << name_ << L"] #" << checks_ << L' ' << label << L'\n';
             // 兜底：万一某个宽字符仍然转不出去（locale 不支持、控制台重定向到
             // 非 UTF-8 管道），流会被置 badbit 并从此静默吞掉**后续所有输出**，
             // 包括别的套件的失败和最终汇总。清掉状态，宁可这一行乱码也不能让
@@ -67,6 +68,8 @@ int RunNumericTextParseTests();   // 数值文本解析（shared/evidence，地�
 int RunBehaviorReportClassifyTests(); // 行为分析报告分类（shared/evidence，操作类、关注程度、跨进程、地址范围）
 int RunBehaviorMemoryChainTests(); // 行为分析内存加载链（shared/evidence，W→X、RWX、在加载区执行、睡眠混淆）
 int RunAttackCatalogTests();      // 行为分析 ATT&CK 目录与威胁分（shared/evidence）
+int RunCapturedProcessDetailsTests(); // 行为分析进程详情（shared/evidence 与 KswordCLI/BehaviorAnalysis/Project）
+int RunApiBehaviorDecodeTests();   // 行为分析 API 调用摘要解码（KswordCLI/BehaviorAnalysis/Rules）
 int RunSandboxSemanticEventsTests(); // 行为分析语义事件换算（KswordCLI/BehaviorAnalysis/Rules，用正式规则文件求值）
 int RunRuleSelectionTextTests(); // 规则选择器改写规则文件停用列表（shared/evidence，只改一个数组、不重排版）
 int RunMemoryTamperCrossViewTests(); // 内存内容交叉视图（shared/evidence，多读取路径互比）

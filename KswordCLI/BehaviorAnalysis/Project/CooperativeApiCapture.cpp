@@ -181,7 +181,7 @@ JsonValue ApiPlan(const ProjectInfo& project, const SampleRecord& sample, const 
         {"snapshotId", Text(sample.info.snapshotId)}, {"revisionHash", Text(sample.revisionHash)},
         {"configSemanticHash", Text(sample.configSemanticHash)}, {"durationMs", JsonValue::makeUInt(target.durationMs)},
         {"readerPid", JsonValue::makeUInt(target.pid)}, {"readerCreation100ns", Number(target.creationFileTime)},
-         {"sessionIdentity", Number(session)}, {"processImage", Evidence::CapturedProcessImageDocument(image)}};
+         {"sessionIdentity", Number(session)}, {"processImage", Evidence::CapturedProcessImageDocument(image, true)}};
     if (environment) fields.emplace_back("samplingEnvironment", SamplingEnvironmentDocument(*environment));
     JsonObject rawOptions; // 保存实际交给INI发布器的五项原值；该历史字段名不把调用栈限为Raw。
     for (const auto* key : {L"enable_raw_fallback", L"raw_use_default_denylist", L"raw_modules", L"raw_denylist", L"capture_call_stack"})
@@ -237,6 +237,7 @@ ProjectResult CommitApiPackets(ProjectDocument& document, const SampleInfo& samp
     records.reserve(packets.size() + 2);
     records.push_back({{}, {}, &plan});
     auto sequence = checkpoint.lastSourceSequence; // 源序与封装序列使用各自坐标。
+    std::set<std::pair<DWORD, std::uint64_t>> detailed; // 本批已写过进程详情的实例，每批每个进程只写一次。
     for (std::size_t index = 0; index < packets.size(); ++index) {
         const auto& packet = packets[index]; // 同一位置的原包与核验过的来源创建时间共同冻结。
         JsonObject identity{{"kind", Text(kApiFollowPacketKind)},
@@ -245,7 +246,8 @@ ProjectResult CommitApiPackets(ProjectDocument& document, const SampleInfo& samp
         const auto image = images.find({packet.pid, creations[index]}); // 原核验阶段冻结的可空资料。
         if (image != images.end() && image->second)
         {
-            identity.emplace_back("processImage", Evidence::CapturedProcessImageDocument(image->second));
+            identity.emplace_back("processImage",
+                Evidence::CapturedProcessImageDocument(image->second, detailed.insert(image->first).second));
         }
         // 创建目标资料来自原准入缓存；即使子对象没有API调用，也随父创建事件保留。
         const auto created = Evidence::ReadApiProcessCreateFields(packet); // 同包返回的子进程强身份。
@@ -255,7 +257,7 @@ ProjectResult CommitApiPackets(ProjectDocument& document, const SampleInfo& samp
             const auto child = images.find({nativeCreated->targetPid, nativeCreated->targetCreationFileTime}); // 同代次缓存。
             if (child != images.end() && child->second)
             {
-                identity.emplace_back("targetProcessImage", Evidence::CapturedProcessImageDocument(child->second));
+                identity.emplace_back("targetProcessImage", Evidence::CapturedProcessImageDocument(child->second, true));
             }
         }
         if (created && (created->flags & Evidence::ApiProcessCreateTargetIdentity))
@@ -263,7 +265,7 @@ ProjectResult CommitApiPackets(ProjectDocument& document, const SampleInfo& samp
             const auto child = images.find({created->targetPid, created->targetCreationFileTime}); // 禁止仅按PID取名。
             if (child != images.end() && child->second)
             {
-                identity.emplace_back("targetProcessImage", Evidence::CapturedProcessImageDocument(child->second));
+                identity.emplace_back("targetProcessImage", Evidence::CapturedProcessImageDocument(child->second, true));
             }
         }
         if (multiProcess)

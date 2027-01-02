@@ -1,6 +1,7 @@
 #include "SandboxSemanticEvents.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <initializer_list>
 #include <optional>
@@ -196,7 +197,9 @@ bool IsMonitorFile(const std::string_view path)
 Events FromProcessStart(const Record& record)
 {
     auto result = Begin(record, "process.start");
-    const auto commandLine = record.Value("process.commandLine"); // 原请求命令行。
+    // 命令行：优先用从新进程读到的完整文本，其次是调用摘要里的请求文本（过长时摘要会截断并记为未采集）。
+    const auto actual = record.Value("target.commandLine"); // 新进程的实际命令行。
+    const auto commandLine = actual ? actual : record.Value("process.commandLine"); // 规则使用的命令行。
     const auto application = record.Value("process.application"); // 原请求映像参数。
     // 1) 映像：优先用创建后核对过的实际映像，其次按请求参数确定。
     auto image = record.NonEmpty("target.imagePath")
@@ -256,7 +259,12 @@ Events FromRegistryWrite(const Record& record)
     }
     if (const auto data = record.Value("registry.valueData"))
     {
-        PutAll(result, {"value", "data", "valueData", "newValue"}, *data);
+        // 只保存了前一部分时标成截断：能证明“包含”，不能证明“不包含”。
+        const auto quality = record.Integer("registry.valueDataCut") == 0 ? Quality::Known : Quality::Truncated; // 数据完整性。
+        for (const auto name : {"value", "data", "valueData", "newValue"})
+        {
+            result.data.try_emplace(name, Text{std::string(*data), quality});
+        }
     }
     Events events;
     events.push_back(std::move(result));
@@ -275,6 +283,28 @@ Events FileEvent(const Record& record, const std::string_view type, const std::s
     SetPath(result, path);
     PutAll(result, {"filePath", "targetPath", "targetFilename"}, path);
     PutAll(result, {"fileName", "filename"}, BaseName(path));
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// FromRegistryKey：新建键 → registry.create（打开已有键不算）；删除键或值 → registry.delete。
+Events FromRegistryKey(const Record& record, const std::string_view type)
+{
+    const auto key = record.NonEmpty("registry.path"); // 已还原根键的绝对键路径。
+    if (!key || (type == "registry.create" && record.Integer("registry.disposition") != 1))
+    {
+        return {};
+    }
+    auto result = Begin(record, type);
+    SetActor(result, record);
+    PutAll(result, {"keyPath", "registryPath", "key"}, *key);
+    const auto value = record.NonEmpty("registry.valueName"); // 删除值时的值名。
+    if (value)
+    {
+        PutAll(result, {"valueName", "registryValueName"}, *value);
+    }
+    SetPath(result, value ? std::string(*key) + "\\" + std::string(*value) : std::string(*key));
     Events events;
     events.push_back(std::move(result));
     return events;
@@ -323,27 +353,170 @@ Events FromFileCopy(const Record& record)
     return events;
 }
 
-// FromHttpRequest：打开了一个 HTTP 请求 → http.request。主机在另一条连接记录里，这里保持未采集。
-Events FromHttpRequest(const Record& record)
+// FromFileRename：改名 → file.renamed；扩展名变了时再给出一条 file.created。
+// 先写成 .tmp 再改成 .exe 是常见的落地方式，只看写入时的名字会漏掉可执行文件。
+// 指定了“重启后执行”的改名只是登记，文件还没有变化，不换算。
+Events FromFileRename(const Record& record)
 {
-    const auto object = record.NonEmpty("network.object"); // 请求路径（含查询串）。
-    const auto method = record.NonEmpty("network.method"); // 请求方法。
-    if (!object && !method)
+    constexpr std::uint64_t delayUntilReboot = 4; // MOVEFILE_DELAY_UNTIL_REBOOT。
+    if (record.Integer("file.moveFlags").value_or(0) & delayUntilReboot)
     {
-        return {}; // 发送调用没有路径与方法，归到打开请求那条记录。
+        return {};
+    }
+    const auto path = record.NonEmpty("file.path"); // 改名后的路径。
+    const auto source = record.NonEmpty("file.sourcePath"); // 改名前的路径。
+    auto events = path ? FileEvent(record, "file.renamed", *path) : Events{};
+    if (events.empty() || !source)
+    {
+        return events;
+    }
+    PutAll(events.front(), {"sourcePath", "oldPath"}, *source);
+    const auto extension = [](std::string_view text) // 取小写扩展名，没有扩展名时返回空。
+    {
+        const auto name = text.substr(text.find_last_of("\\/") + 1); // 文件名；找不到分隔符时 npos + 1 等于 0。
+        const auto dot = name.rfind('.');
+        std::string out{dot == name.npos ? std::string_view() : name.substr(dot)};
+        std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : static_cast<char>(c); });
+        return out;
+    };
+    if (extension(*path) != extension(*source))
+    {
+        auto created = FileEvent(record, "file.created", *path); // 以新名字出现的文件。
+        for (auto& event : created)
+        {
+            Put(event, "sourcePath", *source);
+            events.push_back(std::move(event));
+        }
+    }
+    return events;
+}
+
+// ConnectWasSent：连接调用是否已经把请求发了出去。
+// 传入 succeeded、status：调用结果与套接字错误码。传出：成功、仍在进行，或对端拒绝、重置、超时、不可达都算已发起；
+// 参数错误、无网络等本机直接拒绝的情况不算。
+bool ConnectWasSent(bool succeeded, std::uint64_t status)
+{
+    constexpr std::array<std::uint64_t, 7> sent{10035, 997, 10036, // WSAEWOULDBLOCK、WSA_IO_PENDING、WSAEINPROGRESS。
+        10061, 10054, 10060, 10065};                                // 被拒绝、被重置、超时、主机不可达。
+    return succeeded || std::find(sent.begin(), sent.end(), status) != sent.end();
+}
+
+// FromConnect：套接字连接 → network.tcp。控制端已经关闭时连接会被拒绝，这种尝试同样要参与规则。
+// 数据报套接字的 connect 只记下默认对端，不发送任何数据；类型没有采到时也不下结论。
+Events FromConnect(const Record& record)
+{
+    const auto address = record.NonEmpty("network.remoteAddress"); // 对端地址。
+    const auto port = record.NonEmpty("network.remotePort"); // 对端端口。
+    const auto status = record.Integer("result.status").value_or(0); // 失败时的套接字错误码。
+    if (!address || !port || record.Integer("network.socketType") != 1 || !ConnectWasSent(record.IsTrue("result.succeeded"), status))
+    {
+        return {};
+    }
+    auto result = Begin(record, "network.tcp");
+    SetActor(result, record);
+    PutAll(result, {"remoteAddress", "destinationAddress", "destinationIp", "remoteIp", "remoteHost"}, *address);
+    PutAll(result, {"remotePort", "destinationPort", "port"}, *port);
+    PutAll(result, {"protocol", "protocolName"}, "tcp");
+    Put(result, "direction", "outbound");
+    Events events;
+    events.push_back(std::move(result));
+    return events;
+}
+
+// HttpTarget：网址拆出的各部分；不是 HTTP 或 HTTPS 网址时 host 为空。
+struct HttpTarget
+{
+    std::string host;    // 主机，不含端口；IPv6 地址保留方括号。
+    std::string port;    // 网址里写明的端口，没有写时为空。
+    std::string path;    // 路径与查询串。
+    std::string address; // 主机、端口与路径，不含协议前缀。
+};
+
+// SplitHttpUrl：拆开网址。传入完整网址，传出各部分。
+HttpTarget SplitHttpUrl(const std::string_view url)
+{
+    HttpTarget out; // 输出。
+    const auto mark = url.find("://"); // 协议结尾。
+    std::string scheme(url.substr(0, mark == url.npos ? 0 : mark)); // 小写协议名。
+    std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : static_cast<char>(c); });
+    if (scheme != "http" && scheme != "https")
+    {
+        return out;
+    }
+    const auto rest = url.substr(mark + 3);          // 协议后面的部分。
+    const auto slash = rest.find_first_of("/?#");    // 主机部分的结尾。
+    auto authority = rest.substr(0, slash);          // 主机与端口。
+    authority = authority.substr(authority.rfind('@') + 1); // 去掉用户信息；没有时 npos + 1 等于 0。
+    const auto colon = authority.rfind(':');         // 端口前的冒号；IPv6 地址里的冒号在方括号内。
+    const bool explicitPort = colon != authority.npos && (authority.front() != '[' || authority[colon - 1] == ']'); // 是否写明端口。
+    out.host = authority.substr(0, explicitPort ? colon : authority.npos);
+    out.port = explicitPort ? authority.substr(colon + 1) : std::string_view();
+    out.path = slash == rest.npos ? std::string_view("/") : rest.substr(slash);
+    out.address = std::string(authority) + out.path;
+    return out;
+}
+
+// HttpEvent：一次已经发生的 HTTP 请求 → http.request。网址不是 HTTP 或 HTTPS 时不换算。
+// 写进事件的网址不带协议前缀：规则库用有没有前缀判断“直接访问 IP”，写上会让每个请求都命中。
+std::optional<SandboxEventProjection> HttpEvent(const Record& record, const std::string_view method)
+{
+    const auto url = record.NonEmpty("network.url"); // 完整网址。
+    const auto target = SplitHttpUrl(url.value_or("")); // 拆开后的网址。
+    if (target.host.empty())
+    {
+        return std::nullopt;
     }
     auto result = Begin(record, "http.request");
     SetActor(result, record);
-    if (object)
+    // 只保存了前一部分时标成截断：能证明“包含”，不能证明“不包含”。
+    const auto quality = record.Integer("network.urlCut").value_or(0) == 0 ? Quality::Known : Quality::Truncated;
+    for (const auto name : {"url", "sourceUrl"})
     {
-        PutAll(result, {"uri", "requestUri", "urlPath"}, *object);
+        result.data.try_emplace(name, Text{target.address, quality});
     }
-    if (method)
+    for (const auto name : {"uri", "requestUri", "urlPath"})
     {
-        PutAll(result, {"method", "httpMethod"}, *method);
+        result.data.try_emplace(name, Text{target.path, quality});
     }
+    Put(result, "host", target.host);
+    PutAll(result, {"method", "httpMethod"}, method);
+    if (!target.port.empty())
+    {
+        PutAll(result, {"remotePort", "destinationPort"}, target.port);
+    }
+    return result;
+}
+
+// FromDownload：URLDownloadToFile 成功 → http.request，带网址与保存位置。这个接口也接受 file:// 与 ftp://，那些不是 HTTP 请求。
+Events FromDownload(const Record& record)
+{
+    auto result = HttpEvent(record, "GET");
     Events events;
-    events.push_back(std::move(result));
+    if (result)
+    {
+        if (const auto file = record.NonEmpty("file.path"))
+        {
+            PutAll(*result, {"downloadPath", "filePath"}, *file);
+        }
+        events.push_back(std::move(*result));
+    }
+    return events;
+}
+
+// FromHttpRequest：请求已经发出 → http.request。异步发送返回“正在进行”，同样算已发出。
+// 打开请求句柄只是准备，还没有联网，不换算；旧记录的发送调用没有网址，也不换算。
+Events FromHttpRequest(const Record& record)
+{
+    constexpr std::uint64_t pending = 997; // ERROR_IO_PENDING。
+    const auto method = record.NonEmpty("network.method"); // 请求方法。
+    Events events;
+    if (method && (record.IsTrue("result.succeeded") || record.Integer("result.status") == pending))
+    {
+        if (auto result = HttpEvent(record, *method))
+        {
+            events.push_back(std::move(*result));
+        }
+    }
     return events;
 }
 
@@ -433,6 +606,14 @@ Events FromApi(const Record& record)
     {
         return FromNameQuery(record, record.NonEmpty("network.domainLower").value_or(""));
     }
+    if (family == "network-connect")
+    {
+        return FromConnect(record); // 非阻塞连接返回失败码，由它自己判断。
+    }
+    if (family == "network-request")
+    {
+        return FromHttpRequest(record); // 异步发送返回失败码，由它自己判断。
+    }
     if (!record.IsTrue("result.succeeded"))
     {
         return {};
@@ -443,7 +624,15 @@ Events FromApi(const Record& record)
     if (family == "file-open") return FromFileOpen(record);
     if (family == "file-write") return FromFileWrite(record);
     if (family == "file-copy") return FromFileCopy(record);
-    if (family == "network-request") return FromHttpRequest(record);
+    if (family == "registry-create") return FromRegistryKey(record, "registry.create");
+    if (family == "registry-delete") return FromRegistryKey(record, "registry.delete");
+    if (family == "file-delete")
+    {
+        const auto path = record.NonEmpty("file.path"); // 被删除的文件。
+        return path ? FileEvent(record, "file.deleted", *path) : Events{};
+    }
+    if (family == "file-rename") return FromFileRename(record);
+    if (family == "network-download") return FromDownload(record);
     if (family == "service-control") return FromServiceCreate(record);
     // 2) 跨进程类。
     if (family == "thread-create" || family == "apc-queue" || family == "thread-context")

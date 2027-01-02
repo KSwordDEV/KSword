@@ -131,6 +131,7 @@ namespace ks::behavior_analysis
         quint64 resultBits = 0; // 原hookAddress字段位值；未登记约定时不命名为成功返回。
         quint64 sessionIdentity = 0; // 原packet来源会话，不从当前活采环境补值。
         std::optional<Ksword::Evidence::CapturedProcessImage> targetProcessImage; // 原创建事件已核验子进程映像。
+        Ksword::Evidence::CapturedProcessDetailsPtr processDetails; // 同一记录保存的调用方进程详情，只随每批首条记录出现。
     };
 
     // 已核验的回调原包提示；目标 PID/TID 复用行字段，不是规范对象引用。

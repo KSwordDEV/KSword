@@ -588,6 +588,8 @@ int wmain() {
     failures += RunBehaviorMemoryChainTests();
     failures += RunAttackCatalogTests();
     failures += RunSandboxSemanticEventsTests();
+    failures += RunCapturedProcessDetailsTests();
+    failures += RunApiBehaviorDecodeTests();
     failures += RunRuleSelectionTextTests();
     failures += RunMemoryTamperCrossViewTests();
     failures += RunDmaProcessOpPlanTests();

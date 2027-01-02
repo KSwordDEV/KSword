@@ -35,6 +35,7 @@
 #include "ApiSectionMapObservation.h"
 #include "ApiSectionMapReturnObservation.h"
 #include "ApiMemoryLifecycleObservation.h"
+#include "RegistryKeyPath.h"
 #include "../../shared/evidence/ApiThreadResumeFields.h"
 #include "../../shared/evidence/ApiProcessCreateFields.h"
 #include "../../shared/ApiMonitorInjection.h"
@@ -609,6 +610,90 @@ namespace apimon
             AppendWideText(targetBuffer, numberBuffer);
         }
 
+        // AppendGuidText 作用：
+        // - 输入：value 为 COM 类或接口标识；
+        // - 处理：格式化为 {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}，不调用 ole32；
+        // - 返回：无返回值，目标缓冲空间不足时安全截断。
+        template <std::size_t kCount>
+        void AppendGuidText(wchar_t(&targetBuffer)[kCount], const GUID& value)
+        {
+            wchar_t text[48] = {};
+            (void)::swprintf_s(text, L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", value.Data1, value.Data2, value.Data3,
+                value.Data4[0], value.Data4[1], value.Data4[2], value.Data4[3], value.Data4[4], value.Data4[5], value.Data4[6], value.Data4[7]);
+            AppendWideText(targetBuffer, text);
+        }
+
+        // AppendPrivilegeText 作用：
+        // - 输入：state 为 AdjustTokenPrivileges 的新状态，可空；
+        // - 处理：追加要启用的特权编号（LUID 低位，与 winnt.h 的 SE_*_PRIVILEGE 一致），用逗号分隔，最多 8 个；
+        // - 返回：无返回值；禁用或移除特权的条目不写。
+        template <std::size_t kCount>
+        void AppendPrivilegeText(wchar_t(&targetBuffer)[kCount], const TOKEN_PRIVILEGES* const state)
+        {
+            DWORD written = 0; // 已写出的特权数。
+            for (DWORD index = 0; state != nullptr && index < state->PrivilegeCount && index < 64 && written < 8; ++index)
+            {
+                const LUID_AND_ATTRIBUTES& item = state->Privileges[index]; // 当前条目。
+                if ((item.Attributes & SE_PRIVILEGE_ENABLED) == 0 || item.Luid.HighPart != 0) { continue; }
+                if (written++ != 0) { AppendWideText(targetBuffer, L","); }
+                AppendUnsignedText(targetBuffer, item.Luid.LowPart);
+            }
+        }
+
+        // AppendHttpRequestText 作用：
+        // - 输入：request 为刚发送的请求句柄；winHttp 为 true 时属于 WinHTTP，否则属于 WinINet；
+        //   argumentChars 为后面要追加的入口参数预留的字符数；
+        // - 处理：向所属组件读取请求方法与完整网址，追加“ method=… cut=0|1 url=… end=1”；放不下时网址只写前一部分并标 cut=1；
+        // - 返回：无返回值；读不到时什么都不追加，读侧按没有网址处理。
+        template <std::size_t kCount>
+        void AppendHttpRequestText(wchar_t(&targetBuffer)[kCount], const HINTERNET request, const bool winHttp, const std::size_t argumentChars)
+        {
+            wchar_t url[2084] = {};  // 网址，长度上限与 WinINet 一致。
+            wchar_t method[16] = {}; // 请求方法。
+            DWORD urlBytes = sizeof(url) - sizeof(wchar_t);          // 两套接口都按字节计长度。
+            DWORD methodBytes = sizeof(method) - sizeof(wchar_t);
+            const HMODULE module = ::GetModuleHandleW(winHttp ? L"winhttp.dll" : L"wininet.dll"); // 目标刚用过，一定已经装载。
+            if (module == nullptr) { return; }
+            bool known = false; // 方法与网址是否都读到。
+            if (winHttp)
+            {
+                const auto option = reinterpret_cast<decltype(&::WinHttpQueryOption)>(::GetProcAddress(module, "WinHttpQueryOption"));
+                const auto headers = reinterpret_cast<decltype(&::WinHttpQueryHeaders)>(::GetProcAddress(module, "WinHttpQueryHeaders"));
+                known = option != nullptr && headers != nullptr && option(request, WINHTTP_OPTION_URL, url, &urlBytes) != FALSE &&
+                    headers(request, WINHTTP_QUERY_REQUEST_METHOD | WINHTTP_QUERY_FLAG_REQUEST_HEADERS, nullptr, method, &methodBytes, nullptr) != FALSE;
+            }
+            else
+            {
+                const auto option = reinterpret_cast<decltype(&::InternetQueryOptionW)>(::GetProcAddress(module, "InternetQueryOptionW"));
+                const auto headers = reinterpret_cast<decltype(&::HttpQueryInfoW)>(::GetProcAddress(module, "HttpQueryInfoW"));
+                known = option != nullptr && headers != nullptr && option(request, INTERNET_OPTION_URL, url, &urlBytes) != FALSE &&
+                    headers(request, HTTP_QUERY_REQUEST_METHOD | HTTP_QUERY_FLAG_REQUEST_HEADERS, method, &methodBytes, nullptr) != FALSE;
+            }
+            const std::size_t used = ::wcslen(targetBuffer) + ::wcslen(method) + std::size(L" method= cut=0 url= end=1") + argumentChars; // 网址以外占用的字符数。
+            if (!known || url[0] == L'\0' || used + 16 > kCount) { return; }
+            const bool cut = ::wcslen(url) > kCount - used; // 放不下完整网址。
+            if (cut) { url[kCount - used] = L'\0'; }
+            AppendWideText(targetBuffer, L" method=");
+            AppendWideText(targetBuffer, method);
+            AppendWideText(targetBuffer, cut ? L" cut=1 url=" : L" cut=0 url=");
+            AppendWideText(targetBuffer, url);
+            AppendWideText(targetBuffer, L" end=1");
+        }
+
+        // AppendSocketTypeText 作用：
+        // - 输入：socketValue 为刚执行过 connect 的套接字；
+        // - 处理：追加“ type=”与套接字类型（1 流式，2 数据报）；查询失败写 0；
+        // - 返回：无返回值；套接字错误码由外层包装器恢复。
+        template <std::size_t kCount>
+        void AppendSocketTypeText(wchar_t(&targetBuffer)[kCount], const SOCKET socketValue)
+        {
+            int type = 0;             // 套接字类型。
+            int size = sizeof(type);  // 输出长度。
+            if (::getsockopt(socketValue, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &size) != 0 || type < 0) { type = 0; }
+            AppendWideText(targetBuffer, L" type=");
+            AppendUnsignedText(targetBuffer, static_cast<unsigned long long>(type));
+        }
+
         // AppendRegistryRootText 作用：
         // - 输入：rootKey 为注册表根键或普通 HKEY 句柄；
         // - 处理：常见根键输出 HKxx，普通句柄输出十六进制；
@@ -621,7 +706,95 @@ namespace apimon
             if (rootKey == HKEY_LOCAL_MACHINE) { AppendWideText(targetBuffer, L"HKLM"); return; }
             if (rootKey == HKEY_USERS) { AppendWideText(targetBuffer, L"HKU"); return; }
             if (rootKey == HKEY_CURRENT_CONFIG) { AppendWideText(targetBuffer, L"HKCC"); return; }
+            // 普通句柄现场还原成键路径；还原不了时才输出句柄值。
+            wchar_t path[kRegistryKeyPathChars] = {};
+            if (QueryRegistryKeyPath(rootKey, path) != 0) { AppendWideText(targetBuffer, path); return; }
             AppendHexText(targetBuffer, reinterpret_cast<std::uint64_t>(rootKey));
+        }
+
+        // AppendRegistryDataText 作用：
+        // - 输入：值类型、数据指针、字节数和最多追加的字符数；
+        // - 处理：字符串类型取原文，DWORD/QWORD 取十六进制，其它类型取前若干字节的十六进制；控制字符换成空格；
+        // - 返回：true 表示数据完整写入，false 表示超出上限只写了前一部分或数据不可读。
+        template <std::size_t kCount>
+        bool AppendRegistryDataText(
+            wchar_t(&targetBuffer)[kCount],
+            const DWORD typeValue,
+            const void* const dataPointer,
+            const DWORD dataSize,
+            const bool wideText,
+            const std::size_t maxChars)
+        {
+            unsigned char bytes[256] = {}; // 数据前缀副本。
+            const std::size_t count = (std::min)(static_cast<std::size_t>(dataSize), sizeof(bytes)); // 读取的字节数。
+            if (count != 0 && !ReadExportMemory(dataPointer, bytes, count)) { return false; }
+            wchar_t text[140] = {}; // 本次追加的文本。
+            std::size_t length = 0; // 已写字符数。
+            const std::size_t limit = (std::min)(maxChars, std::size(text) - 1); // 本次最多写的字符数。
+            bool complete = count == dataSize; // 是否写完整。
+            if (typeValue == REG_SZ || typeValue == REG_EXPAND_SZ || typeValue == REG_MULTI_SZ)
+            {
+                const std::size_t step = wideText ? sizeof(wchar_t) : 1; // 每个字符的字节数。
+                for (std::size_t offset = 0; offset + step <= count; offset += step)
+                {
+                    const wchar_t value = wideText ? static_cast<wchar_t>(bytes[offset] | (bytes[offset + 1] << 8)) : bytes[offset]; // 当前字符。
+                    const bool tail = offset + step * (typeValue == REG_MULTI_SZ ? 2 : 1) >= dataSize; // 结尾的 NUL 不输出。
+                    if (value == 0 && (typeValue != REG_MULTI_SZ || tail)) { break; }
+                    if (length == limit) { complete = false; break; }
+                    text[length++] = value < 0x20 ? L' ' : value; // 多字符串的分隔 NUL 与控制字符换成空格。
+                }
+            }
+            else if ((typeValue == REG_DWORD && dataSize == 4) || (typeValue == REG_QWORD && dataSize == 8))
+            {
+                unsigned long long value = 0; // 小端数值。
+                for (std::size_t index = count; index-- > 0;) { value = (value << 8) | bytes[index]; }
+                length = static_cast<std::size_t>((std::max)(0, ::swprintf_s(text, L"0x%llX", value)));
+                if (length > limit) { return false; }
+            }
+            else
+            {
+                for (std::size_t index = 0; index < count; ++index)
+                {
+                    if (length + 2 > limit) { complete = false; break; }
+                    constexpr wchar_t digits[] = L"0123456789ABCDEF"; // 十六进制数字。
+                    text[length++] = digits[bytes[index] >> 4];
+                    text[length++] = digits[bytes[index] & 15];
+                }
+            }
+            AppendWideText(targetBuffer, text, length);
+            return complete;
+        }
+
+        // AppendRegistryWriteTail 作用：
+        // - 输入：键句柄与可选的写入数据；withData 为 false 时只写键路径（删除值、写入失败）；
+        // - 处理：追加 " path=<键路径> cut=<0/1> data=<数据> end=1"；end=1 是完整标记，放不下时整段不写；
+        // - 返回：无返回值，读侧按有没有完整标记决定是否采用。
+        template <std::size_t kCount>
+        void AppendRegistryWriteTail(
+            wchar_t(&detailBuffer)[kCount],
+            const HKEY keyHandle,
+            const bool withData,
+            const DWORD typeValue = REG_NONE,
+            const void* const dataPointer = nullptr,
+            const DWORD dataSize = 0,
+            const bool wideText = true)
+        {
+            wchar_t path[kRegistryKeyPathChars] = {}; // 键路径。
+            const std::size_t pathLength = QueryRegistryKeyPath(keyHandle, path);
+            const std::size_t used = ::wcslen(detailBuffer); // 已用字符数。
+            constexpr std::size_t fixedChars = 32; // " path="、" cut=0 data="、" end=1" 与结尾 NUL 的总长，留有余量。
+            if (pathLength == 0 || used + pathLength + fixedChars >= kCount) { return; }
+            AppendWideText(detailBuffer, L" path=");
+            AppendWideText(detailBuffer, path);
+            if (withData)
+            {
+                wchar_t data[160] = {}; // 先写到独立缓冲，才能把是否完整放在数据之前。
+                const bool complete = AppendRegistryDataText(data, typeValue, dataPointer, dataSize, wideText,
+                    (std::min)(kCount - used - pathLength - fixedChars, std::size_t{139}));
+                AppendWideText(detailBuffer, complete ? L" cut=0 data=" : L" cut=1 data=");
+                AppendWideText(detailBuffer, data);
+            }
+            AppendWideText(detailBuffer, L" end=1");
         }
 
         // BuildRegOpenDetail 作用：
@@ -1326,6 +1499,8 @@ namespace apimon
             {
                 AppendWideText(detailBuffer, L" remote=");
                 AppendSocketAddress(detailBuffer, addressPointer, addressLength);
+                if (verbText != nullptr && ::wcscmp(verbText, L"connect") == 0) { AppendSocketTypeText(detailBuffer, socketValue); } // 数据报套接字的 connect 不联网。
+                AppendWideText(detailBuffer, L" end=1"); // 完整标记：读侧据此确认地址没有被截断。
             }
         }
 
@@ -3026,6 +3201,23 @@ namespace apimon
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailW(detailBuffer, existingFileNamePointer, newFileNamePointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"MoveFileExW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
+            WriteHookLastError(lastError);
+            return resultValue;
+        }
+
+        // HookedMoveFileWithProgressW：Kernel32 的 MoveFileW 与 MoveFileWithProgressA/W 都经过这里，
+        // .NET 的 File.Move 也走 MoveFileW，不会经过 MoveFileExW。摘要与 MoveFileExW 相同，供读侧共用一套解码。
+        BOOL WINAPI HookedMoveFileWithProgressW(LPCWSTR existingFileNamePointer, LPCWSTR newFileNamePointer, LPPROGRESS_ROUTINE progressRoutinePointer, LPVOID dataPointer, DWORD flagsValue)
+        {
+            ScopedHookGuard guardValue;
+            if (guardValue.bypass()) { return g_moveFileWithProgressWOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, flagsValue); }
+            const auto callClock = BeginApiCallClock();
+            const BOOL resultValue = g_moveFileWithProgressWOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, flagsValue);
+            const auto duration = EndApiCallClock(callClock);
+            const DWORD lastError = ReadHookLastError();
+            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
+            BuildTwoPathDetailW(detailBuffer, existingFileNamePointer, newFileNamePointer, flagsValue);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"MoveFileWithProgressW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
             WriteHookLastError(lastError);
             return resultValue;
         }
@@ -5450,6 +5642,7 @@ namespace apimon
             const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSetValueDetail(detailBuffer, keyHandle, valueNamePointer, typeValue, dataSize);
+            AppendRegistryWriteTail(detailBuffer, keyHandle, statusValue == ERROR_SUCCESS, typeValue, dataPointer, dataSize, true);
             APIMON_REG_SEND(L"RegSetValueExW", statusValue, detailBuffer, duration);
             WriteHookLastError(lastError);
             return statusValue;
@@ -5465,6 +5658,7 @@ namespace apimon
             const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSetValueDetailA(detailBuffer, keyHandle, valueNamePointer, typeValue, dataSize);
+            AppendRegistryWriteTail(detailBuffer, keyHandle, statusValue == ERROR_SUCCESS, typeValue, dataPointer, dataSize, false);
             APIMON_REG_SEND(L"RegSetValueExA", statusValue, detailBuffer, duration);
             WriteHookLastError(lastError);
             return statusValue;
@@ -5480,6 +5674,7 @@ namespace apimon
             const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegGetValueDetail(detailBuffer, keyHandle, subKeyPointer, valueNamePointer, 0, typeValue, dataSize);
+            AppendRegistryWriteTail(detailBuffer, keyHandle, statusValue == ERROR_SUCCESS, typeValue, dataPointer, dataSize, true);
             APIMON_REG_SEND(L"RegSetKeyValueW", statusValue, detailBuffer, duration);
             WriteHookLastError(lastError);
             return statusValue;
@@ -5495,6 +5690,7 @@ namespace apimon
             const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegGetValueDetailA(detailBuffer, keyHandle, subKeyPointer, valueNamePointer, 0, typeValue, dataSize);
+            AppendRegistryWriteTail(detailBuffer, keyHandle, statusValue == ERROR_SUCCESS, typeValue, dataPointer, dataSize, false);
             APIMON_REG_SEND(L"RegSetKeyValueA", statusValue, detailBuffer, duration);
             WriteHookLastError(lastError);
             return statusValue;
@@ -5510,6 +5706,7 @@ namespace apimon
             const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetail(detailBuffer, L"hkey=", keyHandle, valueNamePointer, 0, 0);
+            AppendRegistryWriteTail(detailBuffer, keyHandle, false);
             APIMON_REG_SEND(L"RegDeleteValueW", statusValue, detailBuffer, duration);
             WriteHookLastError(lastError);
             return statusValue;
@@ -5525,6 +5722,7 @@ namespace apimon
             const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetailA(detailBuffer, L"hkey=", keyHandle, valueNamePointer, 0, 0);
+            AppendRegistryWriteTail(detailBuffer, keyHandle, false);
             APIMON_REG_SEND(L"RegDeleteValueA", statusValue, detailBuffer, duration);
             WriteHookLastError(lastError);
             return statusValue;
@@ -8965,6 +9163,7 @@ namespace apimon
             AppendWideText(detailBuffer, parametersPointer);
             AppendWideText(detailBuffer, L" cwd=");
             AppendWideText(detailBuffer, directoryPointer);
+            AppendWideText(detailBuffer, L" end=1");
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Shell32", L"ShellExecuteW", reinterpret_cast<INT_PTR>(resultValue) > 32 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
             });
         }
@@ -8983,6 +9182,7 @@ namespace apimon
             AppendAnsiText(detailBuffer, parametersPointer);
             AppendWideText(detailBuffer, L" cwd=");
             AppendAnsiText(detailBuffer, directoryPointer);
+            AppendWideText(detailBuffer, L" end=1");
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Shell32", L"ShellExecuteA", reinterpret_cast<INT_PTR>(resultValue) > 32 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
             });
         }
@@ -9036,6 +9236,7 @@ namespace apimon
             AppendWideText(detailBuffer, urlPointer);
             AppendWideText(detailBuffer, L" file=");
             AppendWideText(detailBuffer, fileNamePointer);
+            AppendWideText(detailBuffer, L" end=1");
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Urlmon", L"URLDownloadToFileW", resultValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
             });
         }
@@ -9050,6 +9251,7 @@ namespace apimon
             AppendAnsiText(detailBuffer, urlPointer);
             AppendWideText(detailBuffer, L" file=");
             AppendAnsiText(detailBuffer, fileNamePointer);
+            AppendWideText(detailBuffer, L" end=1");
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Urlmon", L"URLDownloadToFileA", resultValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
             });
         }

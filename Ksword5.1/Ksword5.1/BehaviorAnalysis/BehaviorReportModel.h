@@ -50,6 +50,7 @@ namespace ks::behavior_analysis::report
         CommandLine, // 命令行。
         Service,     // 服务名。
         Module,      // 加载的模块。
+        Mutex,       // 互斥体名称。
         Count        // 种类数量，不是真实种类。
     };
 
@@ -172,6 +173,23 @@ namespace ks::behavior_analysis::report
         quint64 computedUtc = 0;         // 计算完成时间（FILETIME）。
     };
 
+    // ReportProcessDetails：采集时保存的进程详情（语言无关）；没采到的字段为空。
+    struct ReportProcessDetails
+    {
+        bool known = false;              // 采样里有没有这份详情（旧采样没有）。
+        bool commandLineKnown = false;   // 是否采到命令行；为真且 commandLine 为空表示进程没有命令行。
+        QString commandLine;             // 完整命令行。
+        bool commandLineTruncated = false; // 命令行超过采集上限，只有前一部分。
+        quint32 parentPid = 0;           // 创建者 PID，0 表示未知。
+        quint64 parentCreation = 0;      // 创建者创建时间，0 表示创建者已退出或身份不能确认。
+        QString parentImagePath;         // 创建者映像路径。
+        QString user;                    // 账户名。
+        QString integrity;               // 完整性级别键（untrusted / low / medium / medium-plus / high / system / protected）。
+        std::optional<bool> elevated;    // 是否以管理员权限运行。
+        std::optional<quint32> sessionId;// 会话号。
+        QString architecture;            // 位数键（x86 / x64 / arm64）。
+    };
+
     // ReportTarget：监控目标。
     struct ReportTarget
     {
@@ -181,6 +199,7 @@ namespace ks::behavior_analysis::report
         QString name;          // 映像文件名。
         QString commandLine;   // 从事件中找到的命令行，找不到为空。
         QString source;        // 目标来源键：api-plan / etw-plan / startup / process-tree / none。
+        ReportProcessDetails details; // 采集时保存的进程详情。
         ReportFileFacts file;  // 导出时现算的哈希与签名。
     };
 
@@ -220,6 +239,7 @@ namespace ks::behavior_analysis::report
         bool isTarget = false;      // 是否为监控目标。
         quint64 events = 0;         // 该进程的事件数（IOC 统计遍历到的行）。
         quint64 hits = 0;           // 该进程的规则命中数（已列出的命中）。
+        ReportProcessDetails details; // 采集时保存的进程详情。
     };
 
     // ReportCrossProcess：一组跨进程请求（注入类操作），按发起进程、目标进程、API、种类合并。

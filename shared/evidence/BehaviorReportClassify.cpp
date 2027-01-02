@@ -159,7 +159,7 @@ namespace
         {"KcbDelete", OperationClass::Other}}};
 
     // kApiFamilies：API 监控分类键（与 ApiMonitorClue 的 family 一一对应）。
-    constexpr std::array<KeyClass, 32> kApiFamilies{{
+    constexpr std::array<KeyClass, 44> kApiFamilies{{
         {"file-open", OperationClass::Open},
         {"file-write", OperationClass::Write},
         {"file-copy", OperationClass::Copy},
@@ -191,7 +191,19 @@ namespace
         {"window-hook", OperationClass::Hook},
         {"window-hook-remove", OperationClass::Hook},
         {"system-query", OperationClass::Query},
-        {"callback-entry", OperationClass::Other}}};
+        {"callback-entry", OperationClass::Other},
+        {"file-delete", OperationClass::Delete},
+        {"file-rename", OperationClass::Rename},
+        {"registry-create", OperationClass::Create},
+        {"registry-delete", OperationClass::Delete},
+        {"network-connect", OperationClass::Connect},
+        {"network-download", OperationClass::Request},
+        {"process-shell-execute", OperationClass::Start},
+        {"mutex-create", OperationClass::Create},
+        {"credential-decrypt", OperationClass::Read},
+        {"token-privilege", OperationClass::Control},
+        {"com-create", OperationClass::Load},
+        {"driver-load", OperationClass::Load}}};
 
     // kOtherKeys：报告内部使用的其它完整键（内核回调、进程映像等）。
     constexpr std::array<KeyClass, 9> kOtherKeys{{
@@ -652,6 +664,25 @@ bool IsPersistenceRegistryKey(std::string_view key)
         }
     }
     return false;
+}
+
+RelevanceResult ClassifyMutexActivity(std::string_view name)
+{
+    if (name.empty())
+    {
+        return {Relevance::Routine, "empty"};
+    }
+    // 系统组件（DirectShow、COM+、主题、输入法、网络区域缓存、.NET）给每个进程建的互斥体，没有识别价值。
+    for (const std::string_view part : {std::string_view("SM0:"), std::string_view("ZonesCacheCounterMutex"), std::string_view("ZonesLockedCacheCounterMutex"),
+             std::string_view("CTF."), std::string_view("MSCTF"), std::string_view("DBWinMutex"), std::string_view("CLR_"),
+             std::string_view(".NET"), std::string_view("RstrMgr"), std::string_view("WininetStartupMutex"), std::string_view("c:!users!")})
+    {
+        if (ContainsNoCase(name, part))
+        {
+            return {Relevance::Routine, "system-mutex"};
+        }
+    }
+    return {};
 }
 
 RelevanceResult ClassifyServiceActivity(OperationClass operation)

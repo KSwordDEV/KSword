@@ -586,6 +586,7 @@
     <ClCompile Include="BehaviorAnalysis\Project\ProjectRawEvidence.cpp" />
     <ClCompile Include="BehaviorAnalysis\Project\ProjectApiClueArchive.cpp" />
     <ClCompile Include="BehaviorAnalysis\Project\CooperativeApiCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp" />
     <ClCompile Include="BehaviorAnalysis\Project\ApiTransferHandoff.cpp" />
     <ClCompile Include="BehaviorAnalysis\Project\ApiSectionAliasObjects.cpp" />
     <ClCompile Include="BehaviorAnalysis\Project\ApiSectionReferenceReceiver.cpp" />
@@ -635,6 +636,8 @@
     <ClInclude Include="BehaviorAnalysis\Project\ProjectRawContinuation.h" />
     <ClInclude Include="BehaviorAnalysis\Project\ProjectApiClueArchive.h" />
     <ClInclude Include="BehaviorAnalysis\Project\CooperativeApiCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\CapturedProcessDetailsQuery.h" />
+    <ClInclude Include="..\shared\evidence\CapturedProcessDetails.h" />
     <ClInclude Include="BehaviorAnalysis\Project\CooperativeApiRuleReplay.h" />
     <ClInclude Include="BehaviorAnalysis\Project\ApiTransferHandoff.h" />
     <ClInclude Include="BehaviorAnalysis\Project\ApiSectionAliasObjects.h" />

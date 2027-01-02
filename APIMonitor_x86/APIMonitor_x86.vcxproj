@@ -78,6 +78,7 @@
     <ClCompile Include="..\APIMonitor_x64\hook\ApiCallbackEntryDispatch.cpp" />
     <ClCompile Include="..\APIMonitor_x64\hook\ApiSectionMapObservation.cpp" />
     <ClCompile Include="..\APIMonitor_x64\hook\ApiMemoryLifecycleObservation.cpp" />
+    <ClCompile Include="..\APIMonitor_x64\hook\RegistryKeyPath.cpp" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiThreadTargetObservation.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiThreadProcessSnapshot.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiNativeProcessCreateObservation.h" />
@@ -97,6 +98,7 @@
     <ClInclude Include="..\shared\evidence\ApiContextRestoreFields.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiSectionMapObservation.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiMemoryLifecycleObservation.h" />
+    <ClInclude Include="..\APIMonitor_x64\hook\RegistryKeyPath.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiMemoryReadObservation.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiContextReadObservation.h" />
     <ClInclude Include="..\APIMonitor_x64\hook\ApiThreadSuspendObservation.h" />

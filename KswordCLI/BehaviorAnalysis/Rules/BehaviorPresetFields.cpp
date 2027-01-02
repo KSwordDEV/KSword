@@ -47,6 +47,7 @@ constexpr FieldBinding Catalog[] = {
     {"target.threadCreationFileTime", FieldType::U64, Phase::Observation},
     {"actor.imagePath", FieldType::Text, Phase::Observation}, // 采集时冻结的调用方映像，与actor.pid同一强实例。
     {"target.imagePath", FieldType::Text, Phase::Observation}, // 采集时冻结的新进程映像，只在创建记录里发布。
+    {"target.commandLine", FieldType::Text, Phase::Observation}, // 采集时从新进程读到的完整命令行；调用摘要里的命令行可能被截断。
     {"thread.previousSuspendCount", FieldType::U64, Phase::Observation}, // 成功挂起/恢复调用已采的旧计数，不是当前线程状态。
     {"thread.suspendOutputState", FieldType::Text, Phase::Observation}, // AATS1成功已知、空、不可读及原失败分别保留。
     {"thread.resumeIp", FieldType::U64, Phase::Observation}, // AATR1 有效位确认的原恢复调用前控制 IP。
@@ -94,6 +95,10 @@ constexpr FieldBinding Catalog[] = {
     {"registry.valueNameLower", FieldType::Text, Phase::Observation},
     {"registry.path", FieldType::Text, Phase::Observation},
     {"registry.pathLower", FieldType::Text, Phase::Observation},
+    {"registry.valueType", FieldType::U64, Phase::Observation}, // 写入值的 REG_* 类型。
+    {"registry.valueData", FieldType::Text, Phase::Observation}, // 写入数据：字符串原文，DWORD/QWORD 十六进制数值，其它类型为十六进制字节。
+    {"registry.valueDataCut", FieldType::U64, Phase::Observation}, // 1 表示 valueData 只是前一部分。
+    {"registry.disposition", FieldType::U64, Phase::Observation}, // 新建键的结果：1 新建，2 打开已有。
     // 参数仍区分请求文本与实际结果；精确匹配字段不采用宽松正则或当前系统补值。
     {"module.name", FieldType::Text, Phase::Observation},
     {"module.nameLower", FieldType::Text, Phase::Observation},
@@ -114,6 +119,7 @@ constexpr FieldBinding Catalog[] = {
     {"file.volumeSerial", FieldType::U64, Phase::Observation}, // 同步成功写入后原句柄FileIdInfo。
     {"file.fileId", FieldType::Text, Phase::Observation}, // 原128位ID的字节序小写hex。
     {"file.sourcePath", FieldType::Text, Phase::Observation},
+    {"file.moveFlags", FieldType::U64, Phase::Observation}, // MoveFileEx 的标志，4 表示重启后才执行。
     {"file.desiredAccess", FieldType::U64, Phase::Observation},
     {"file.creationDisposition", FieldType::U64, Phase::Observation},
     // WriteFile 的请求及完成计数只来自成功返回的完整数值布局，不证明内容、路径或持久落盘。
@@ -131,6 +137,20 @@ constexpr FieldBinding Catalog[] = {
     {"network.port", FieldType::U64, Phase::Observation},
     {"network.method", FieldType::Text, Phase::Observation},
     {"network.object", FieldType::Text, Phase::Observation},
+    {"network.remote", FieldType::Text, Phase::Observation}, // 套接字连接的对端，“地址:端口”。
+    {"network.remoteAddress", FieldType::Text, Phase::Observation},
+    {"network.remotePort", FieldType::U64, Phase::Observation},
+    {"network.socketType", FieldType::U64, Phase::Observation}, // 套接字类型：1 流式（TCP），2 数据报（UDP），0 未知。
+    {"network.url", FieldType::Text, Phase::Observation}, // URLDownloadToFile 或已发送的 HTTP 请求的网址。
+    {"network.urlCut", FieldType::U64, Phase::Observation}, // 1 表示 network.url 只有前一部分。
+    // 外壳启动、互斥体、令牌特权与 COM 类。
+    {"process.shellFile", FieldType::Text, Phase::Observation},
+    {"process.shellVerb", FieldType::Text, Phase::Observation},
+    {"process.shellParameters", FieldType::Text, Phase::Observation},
+    {"mutex.name", FieldType::Text, Phase::Observation},
+    {"token.enabledPrivileges", FieldType::Text, Phase::Observation}, // 确认已启用的特权编号，逗号分隔；没有全部启用时不采用。
+    {"token.privilegesAssigned", FieldType::U64, Phase::Observation}, // 1 表示请求的特权全部生效。
+    {"com.classId", FieldType::Text, Phase::Observation}, // 创建的 COM 类标识，带花括号的大写十六进制。
     // 仅同包已采地址和预算元数据；count是保存帧数，depth只在预算完整时存在。
     {"stack.count", FieldType::U64, Phase::Observation},
     {"stack.depth", FieldType::U64, Phase::Observation},
@@ -296,6 +316,10 @@ void SetApiPresetImages(ApiPresetEvidence& evidence, const Evidence::CapturedPro
     if (target)
     {
         evidence.targetImagePath = target->imagePath;
+        if (target->details && !target->details->commandLineTruncated)
+        {
+            evidence.targetCommandLine = target->details->commandLine;
+        }
     }
 }
 
@@ -330,11 +354,20 @@ std::string_view ApiPresetFieldSource(std::string_view id) noexcept
     {
         return "ksword-api-call-v1 normalized single Strong business API return. api/operation/operationName are the same-call export in ASCII lowercase; details is the archived ASCII prefix with Truncated quality; session and thread come from that packet. eligible records the business-call admission result.";
     }
+    if (id == "target.commandLine") {
+        return "Complete command line read from the process created by this call when the collector first verified it. Missing when the process exited first or the text exceeded the archive limit.";
+    }
     if (id == "actor.imagePath" || id == "target.imagePath") {
         return "Image path frozen by the collector for the same strong process instance: actor is the calling process, target is the process created by this call. Missing when the collector could not query it.";
     }
     if (id == "registry.pathLower") {
         return "Formatter-decoded HKLM/HKCU root plus subkey; ASCII case folding only; ordinary handles remain unknown; legacy text has no independent completeness flag.";
+    }
+    if (id == "registry.valueType" || id == "registry.valueData" || id == "registry.valueDataCut") {
+        return "Value type and data of a successful RegSetValueEx/RegSetKeyValue call, read by the agent right after the call. valueDataCut is 1 when only the first part was kept. Older records omit them.";
+    }
+    if (id.starts_with("mutex.") || id.starts_with("token.") || id.starts_with("com.")) {
+        return "Request fields decoded from CreateMutex, AdjustTokenPrivileges or CoCreateInstance. Privileges are LUID numbers as in winnt.h SE_*_PRIVILEGE.";
     }
     if (id.starts_with("registry.")) {
         return "Request fields decoded from the strict RegOpenKey/RegGetValue/RegSetKeyValue/RegQueryValueEx/RegSetValueEx formatter layout.";
@@ -466,6 +499,9 @@ void ProjectApiPresetFields(std::string_view api, std::string_view family,
     }
     if (!evidence.targetImagePath.empty()) {
         output.Add("target.imagePath", std::string_view(evidence.targetImagePath));
+    }
+    if (evidence.targetCommandLine) {
+        output.Add("target.commandLine", std::string_view(*evidence.targetCommandLine));
     }
     if (const auto& stack = evidence.stack; stack && ks::winapi_monitor::ValidCallStackSnapshot(*stack))
     {

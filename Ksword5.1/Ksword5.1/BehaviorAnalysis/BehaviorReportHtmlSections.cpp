@@ -1,4 +1,5 @@
 #include "BehaviorReportHtmlParts.h"
+#include "BehaviorReportStory.h"
 
 #include <QStringList>
 
@@ -62,6 +63,23 @@ namespace
             meta.append(writer.text(writer.tr(QStringLiteral("创建方式：%1")).arg(node.createApi)));
         }
         line += QStringLiteral("<br><span class=\"small\">") + meta.join(QStringLiteral(" · ")) + QStringLiteral("</span>");
+        // 进程身份与命令行：采集时保存，旧采样没有这些信息时不占位。
+        const auto identity = ProcessDetailParts(writer, node.details); // 用户、完整性级别等。
+        if (!identity.isEmpty())
+        {
+            line += QStringLiteral("<br><span class=\"small\">") + identity.join(QStringLiteral(" · ")) + QStringLiteral("</span>");
+        }
+        const auto parent = ParentText(writer, data, node.details); // 启动者。
+        if (!parent.isEmpty())
+        {
+            line += QStringLiteral("<br><span class=\"small\">") + writer.label(QStringLiteral("启动者：")) + parent + QStringLiteral("</span>");
+        }
+        if (!node.details.commandLine.isEmpty())
+        {
+            line += QStringLiteral("<br><code class=\"cmd\">") + writer.value(node.details.commandLine) + QStringLiteral("</code>")
+                + (node.details.commandLineTruncated ? QStringLiteral(" <span class=\"trunc\">") + writer.label(QStringLiteral("（采集时已截断）"))
+                    + QStringLiteral("</span>") : QString());
+        }
         if (!node.imagePath.isEmpty())
         {
             line += QStringLiteral("<br><span class=\"small v\">") + writer.value(ReportDisplayPath(data, node.imagePath)) + QStringLiteral("</span>");
@@ -72,6 +90,8 @@ namespace
         {
             line += QStringLiteral("<br>") + chips;
         }
+        line += QStringLiteral("<br><a class=\"small\" href=\"#") + ReportStoryAnchor(QStringLiteral("process"), node.pid) + QStringLiteral("\">")
+            + writer.label(QStringLiteral("查看这个进程的全部行为")) + QStringLiteral("</a>");
         return line;
     }
 
@@ -192,6 +212,49 @@ namespace
         }
     }
 
+}
+
+// 用户、完整性级别、管理员权限、会话、位数。
+QStringList ProcessDetailParts(const Writer& writer, const ReportProcessDetails& details)
+{
+    QStringList parts; // 各项（已转义）。
+    if (!details.user.isEmpty())
+    {
+        parts.append(writer.text(writer.tr(QStringLiteral("用户 %1")).arg(details.user)));
+    }
+    if (const auto source = LookupSource(kIntegrityTexts, details.integrity); !source.isEmpty())
+    {
+        parts.append(writer.label(QStringLiteral("完整性级别")) + QLatin1Char(' ') + writer.label(source));
+    }
+    if (details.elevated && *details.elevated)
+    {
+        parts.append(QStringLiteral("<span class=\"chip chip-warn\">") + writer.label(QStringLiteral("以管理员权限运行")) + QStringLiteral("</span>"));
+    }
+    if (details.sessionId)
+    {
+        parts.append(writer.text(writer.tr(QStringLiteral("会话 %1")).arg(*details.sessionId)));
+    }
+    if (!details.architecture.isEmpty())
+    {
+        parts.append(writer.text(details.architecture));
+    }
+    return parts;
+}
+
+// 启动者：身份确认过的显示文件名、PID 与路径；已退出的只有 PID。
+QString ParentText(const Writer& writer, const ReportData& data, const ReportProcessDetails& details)
+{
+    if (details.parentPid == 0)
+    {
+        return {};
+    }
+    if (details.parentImagePath.isEmpty())
+    {
+        return writer.text(writer.tr(QStringLiteral("PID %1（采集时已退出）")).arg(details.parentPid));
+    }
+    const auto path = ReportDisplayPath(data, details.parentImagePath); // 盘符写法。
+    return writer.processLabel(details.parentPid, path.mid(path.lastIndexOf(QLatin1Char('\\')) + 1))
+        + QStringLiteral(" <span class=\"v\">") + writer.value(path, 400) + QStringLiteral("</span>");
 }
 
 // ActionCell：动作 = 类别圆点 + 类别 + 操作；跨进程操作另加标记。

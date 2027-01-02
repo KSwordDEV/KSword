@@ -40,12 +40,21 @@ std::string_view ApiPresetFieldSourceZh(std::string_view id) noexcept
         return "ksword-api-call-v1 统一格式后的单次业务 API 返回。api、operation、operationName 是同一次调用的导出名（ASCII 小写）；details 是保存的 ASCII 前缀，可能被截断；session 和 thread 来自这条调用包。eligible 记录这次调用是否计入业务调用。";
     }
     // 两侧进程映像。
+    if (id == "target.commandLine") {
+        return "采集端首次核验新进程时读到的完整命令行。新进程已先退出，或命令行超过保存上限时记为未采集。";
+    }
     if (id == "actor.imagePath" || id == "target.imagePath") {
         return "采集时保存的映像路径，与同一进程的 PID 和创建时间对应：actor 是发起调用的进程，target 是这次调用创建的新进程。采集时没能查到则记为未采集。";
     }
     // 注册表、模块与系统信息请求。
     if (id == "registry.pathLower") {
         return "按格式解码出的 HKLM 或 HKCU 根键加子键；只做 ASCII 大小写转换；普通句柄对应的路径保持未知；旧版文本没有单独的完整性标记。";
+    }
+    if (id == "registry.valueType" || id == "registry.valueData" || id == "registry.valueDataCut") {
+        return "RegSetValueEx 或 RegSetKeyValue 成功后由采集端读到的值类型和数据。valueDataCut 为 1 表示只保存了前一部分。旧记录没有这些字段。";
+    }
+    if (id.starts_with("mutex.") || id.starts_with("token.") || id.starts_with("com.")) {
+        return "从 CreateMutex、AdjustTokenPrivileges 或 CoCreateInstance 解码出的请求字段。特权写成编号，与 winnt.h 的 SE_*_PRIVILEGE 一致。";
     }
     if (id.starts_with("registry.")) {
         return "按 RegOpenKey、RegGetValue、RegSetKeyValue、RegQueryValueEx、RegSetValueEx 的固定格式解码出的请求字段。";

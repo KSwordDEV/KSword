@@ -61,10 +61,7 @@ namespace
         evidence.nativeProcessCreate = clue.apiNativeProcessCreate; // 与CLI共用严格NT结果及分域参数。
         evidence.processCreate = clue.apiProcessCreate; // 与CLI一致：新进程的PID、创建时间与创建标志。
         evidence.actorImagePath = row.processImagePath.toStdString(); // 采集时保存的调用方映像，进程名排除条件需要它。
-        if (clue.targetProcessImage)
-        {
-            evidence.targetImagePath = clue.targetProcessImage->imagePath; // 采集时保存的新进程映像。
-        }
+        rule::SetApiPresetImages(evidence, nullptr, clue.targetProcessImage ? &*clue.targetProcessImage : nullptr); // 新进程映像与命令行。
         evidence.behavior = clue.behaviorObservation;
         evidence.sandbox = clue.sandboxObservation; // 同次原包来源，不能从API名自行准入。
         evidence.stack = clue.stackObservation; // 规则详情与求值使用相同的保存帧和预算状态。

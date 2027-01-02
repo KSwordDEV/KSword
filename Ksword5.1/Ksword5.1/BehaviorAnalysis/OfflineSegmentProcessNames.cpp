@@ -20,6 +20,11 @@ namespace ks::behavior_analysis
             {
                 entry.image->imagePath = image.imagePath;
             }
+            // 详情只随每个进程的首条记录保存，后到的同实例资料只补空缺。
+            if (!entry.image->details)
+            {
+                entry.image->details = image.details;
+            }
         }
     }
 
@@ -30,7 +35,8 @@ namespace ks::behavior_analysis
         if ((row.archivedApi || row.liveEtw) && row.pid && row.processCreationFileTime && !row.processName.isEmpty())
         {
             RememberImage(images, Ksword::Evidence::CapturedProcessImage{*row.pid, *row.processCreationFileTime,
-                row.processImagePath.toStdString(), row.processName.toStdString()});
+                row.processImagePath.toStdString(), row.processName.toStdString(),
+                row.archivedApi ? row.archivedApi->processDetails : Ksword::Evidence::CapturedProcessDetailsPtr()});
         }
         if (row.archivedApi && row.archivedApi->targetProcessImage)
         {
