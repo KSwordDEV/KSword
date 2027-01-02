@@ -11,12 +11,6 @@
         "summaryZh": "观察到内存读取、写入、映射、分配、保护或释放请求 API"
       },
       {
-        "ruleId": "ksword.api.callback-operation-observed.v1",
-        "predicate": "api.family == \"window-hook\" || api.family == \"window-hook-remove\" || api.family == \"callback-entry\"",
-        "summary": "Observed a Window Hook registration or removal API, or a callback pre-entry observation; callback completion requires independent evidence.",
-        "summaryZh": "观察到窗口钩子注册、撤除 API 或回调入口前观察；回调完成须有独立证据"
-      },
-      {
         "ruleId": "ksword.api.thread-control-observed.v1",
         "predicate": "api.family == \"thread-create\" || api.family == \"thread-context\" || api.family == \"context-read\" || api.family == \"context-restore-request\" || api.family == \"apc-queue\" || api.family == \"thread-resume\" || api.family == \"thread-suspend\"",
         "summary": "Observed a thread creation, thread context, APC queueing, suspension or resume API.",
@@ -257,12 +251,6 @@
         "predicate": "api.family == \"apc-queue\"",
         "summary": "Observed an APC queueing API.",
         "summaryZh": "观察到 APC 排队 API"
-      },
-      {
-        "ruleId": "ksword.api.module-load-observed.v1",
-        "predicate": "api.family == \"module-load\"",
-        "summary": "Observed a module loading API.",
-        "summaryZh": "观察到模块加载 API"
       },
       {
         "ruleId": "ksword.api.callback-entry-observed.v1",

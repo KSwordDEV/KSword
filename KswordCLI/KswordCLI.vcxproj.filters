@@ -94,6 +94,7 @@
     <ClCompile Include="BehaviorAnalysis\Cli\NetworkTrafficCommand.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Rules\BehaviorPresets.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Rules\SourceRules.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Rules\RuleSelection.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Rules\SourceRuleRelease.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp"><Filter>源文件\BehaviorAnalysis CLI</Filter></ClCompile>
     <ClInclude Include="BehaviorAnalysis\Rules\SandboxBehaviorRules.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
@@ -369,6 +370,7 @@
     <ClInclude Include="BehaviorAnalysis\Cli\NetworkCaptureCommand.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Cli\NetworkTrafficCommand.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Rules\BehaviorPresets.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\Rules\RuleSelection.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Rules\SourceRules.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Rules\SourceRuleRelease.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\Rules\RuleExpression.h"><Filter>头文件\BehaviorAnalysis CLI</Filter></ClInclude>

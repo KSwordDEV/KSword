@@ -64,6 +64,9 @@ int RunHvmEptSwitchTests();       // EPTP 切换后端（shared/driver，纯算�
 int RunHvmWatchTests();           // 首次访问监视（shared/driver，纯算术 + 状态机）
 int RunDdmaPlanTests();           // DDMA 磁盘 DMA（shared/driver，ATA 寄存器编码 + 切片 + 门禁）
 int RunNumericTextParseTests();   // 数值文本解析（shared/evidence，地址/数量两种默认进制）
+int RunBehaviorReportClassifyTests(); // 行为分析报告分类（shared/evidence，操作类、关注程度、跨进程、地址范围）
+int RunBehaviorMemoryChainTests(); // 行为分析内存加载链（shared/evidence，W→X、RWX、在加载区执行、睡眠混淆）
+int RunRuleSelectionTextTests(); // 规则选择器改写规则文件停用列表（shared/evidence，只改一个数组、不重排版）
 int RunMemoryTamperCrossViewTests(); // 内存内容交叉视图（shared/evidence，多读取路径互比）
 int RunDmaProcessOpPlanTests();      // DMA 进程操作计划（shared/evidence，空隙/备份/读回校验）
 int RunArkRiskScoreTests();          // ARK 风险评分与判定（shared/evidence，首页与风险中心共用的计分、判定、筛选、合并规则）

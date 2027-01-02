@@ -317,6 +317,12 @@ namespace
     }
 }
 
+    // 单行投影直接复用图内的请求归一，保证报告与传播图对“目标是谁”的判断一致。
+    std::optional<PropagationRelation> ProjectPropagationRequest(const SegmentRow& row)
+    {
+        return Request(row);
+    }
+
     // 原owner与图共用实例键格式；纯值函数不查询现场、不将实例键当成会话授权。
     QString PropagationStrongInstanceKey(quint64 pid, quint64 processCreation,
         quint64 tid, quint64 threadCreation)

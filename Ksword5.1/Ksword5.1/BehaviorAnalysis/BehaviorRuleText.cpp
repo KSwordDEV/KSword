@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QTimeZone>
 
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -225,52 +226,179 @@ QString BehaviorEvidenceText(std::string_view code)
     return BehaviorEvidenceText(QString::fromUtf8(code.data(), static_cast<qsizetype>(code.size())));
 }
 
+namespace
+{
+    // Translate：中文源文 → 当前语言文字的翻译函数（界面用 LanguageManager，后台用冻结的词条快照）。
+    using Translate = std::function<QString(const QString&)>;
+
+    // ExpressionReason：表达式诊断码 → 原因短句（用给定翻译函数）。
+    QString ExpressionReason(const QString& code, const Translate& tr)
+    {
+        const auto text = LookupCode(kExpressionErrors, std::size(kExpressionErrors), code); // 已登记原因。
+        return tr(text.isEmpty() ? QStringLiteral("条件写法有误") : text);
+    }
+
+    // GroupName：规则分组键 → 显示名（用给定翻译函数）；未登记的分组原样返回。
+    QString GroupName(const QString& group, const Translate& tr)
+    {
+        const auto text = LookupCode(kGroups, std::size(kGroups), group); // 已登记分组。
+        return text.isEmpty() ? group : tr(text);
+    }
+
+    // EntryFieldName：条目字段键 → 显示名；未登记的字段原样返回。
+    QString EntryFieldName(const QString& field, const Translate& tr)
+    {
+        if (field == QLatin1String("ruleId"))
+        {
+            return tr(QStringLiteral("规则 ID"));
+        }
+        if (field == QLatin1String("predicate"))
+        {
+            return tr(QStringLiteral("条件"));
+        }
+        if (field == QLatin1String("summary"))
+        {
+            return tr(QStringLiteral("说明"));
+        }
+        if (field == QLatin1String("summaryZh"))
+        {
+            return tr(QStringLiteral("中文说明"));
+        }
+        return field;
+    }
+
+    // LocatedEntryText：带位置的条目诊断码（<码>/<分组>/<第几条>[/<附加>]）的文字；不是这类码返回空串。
+    QString LocatedEntryText(const QString& code, const Translate& tr)
+    {
+        const auto parts = code.split(QLatin1Char('/')); // [码, 分组, 第几条, 附加]。
+        const auto base = parts.value(0); // 不带参数的码。
+        const auto group = GroupName(parts.value(1), tr); // 分组显示名。
+        const auto position = parts.value(2); // 第几条（从 1 开始）。
+        if (base == QLatin1String("rules-profile-invalid-entry") && parts.size() == 4)
+        {
+            return tr(QStringLiteral("规则分组“%1”第 %2 条缺少%3，或格式不对（%4）"))
+                .arg(group, position, EntryFieldName(parts.value(3), tr), code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-rule-id") && parts.size() == 3)
+        {
+            return tr(QStringLiteral("规则分组“%1”第 %2 条的规则 ID 只能用字母、数字和 - _ .（%3）"))
+                .arg(group, position, code);
+        }
+        if (base == QLatin1String("rules-profile-duplicate-rule-id") && parts.size() == 4)
+        {
+            return tr(QStringLiteral("规则 ID %1 重复，出现在规则分组“%2”第 %3 条。所有分组共用一套规则 ID（%4）"))
+                .arg(parts.value(3), group, position, code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-sandbox-original-id") && parts.size() == 3)
+        {
+            return tr(QStringLiteral("导入的原规则第 %1 条缺少编号，或编号含有不允许的字符（%2）")).arg(position, code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-sandbox-original-id") && parts.size() == 4)
+        {
+            return tr(QStringLiteral("导入的原规则编号 %1 重复（%2）")).arg(parts.value(3), code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-list") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("规则分组“%1”为空或格式不对（%2）")).arg(group, code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-source") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("规则 %1 的来源信息不完整（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-evidence") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("规则 %1 使用了不支持的证据级别（%2）")).arg(parts.value(1), code);
+        }
+        // 码形如 rules-profile-ambiguous-family/<分组>/<分类名>：第三段是分类名，不是序号；这是提示，规则照常运行。
+        if (base == QLatin1String("rules-profile-ambiguous-family") && parts.size() == 3)
+        {
+            return tr(QStringLiteral("规则分组“%1”里有多条分类规则同时匹配 %2，按文件里先出现的一条处理（%3）"))
+                .arg(group, parts.value(2), code);
+        }
+        // 规则选择器的四个提示码：写错的停用项被忽略，其余规则照常运行。
+        if (base == QLatin1String("rules-profile-disable-classification") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("分类规则 %1 决定调用归到哪一类，不能停用，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-disabled-rule-unknown") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("停用列表里的规则 %1 不存在，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-disabled-source-unknown") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("停用列表里的来源 %1 没有对应的规则，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-disabled-list") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("%1 应当是由 ID 组成的列表，格式不对，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        return {};
+    }
+
+    // ProfileErrorText：规则文件诊断的文字（界面与报告共用，只是翻译函数不同）。
+    // 顺序：JSON 语法 → 条件错误 → 原规则加载失败 → 来源规则包 → 带位置的条目码 → 固定码表 → 通用说明。
+    QString ProfileErrorText(const QString& code, const Translate& tr)
+    {
+        if (code.isEmpty())
+        {
+            return {};
+        }
+        // 1) JSON 语法错误：rules-profile-json/<状态名>。
+        if (code.startsWith(QStringLiteral("rules-profile-json/")))
+        {
+            return tr(QStringLiteral("规则文件不是有效的 JSON。在 JSON 编辑器里修正后重试（%1）")).arg(code);
+        }
+        // 2) 条件错误：rules-profile-invalid-predicate/<规则 ID>/<表达式码>。
+        if (code.startsWith(QStringLiteral("rules-profile-invalid-predicate/")))
+        {
+            const auto parts = code.split(QLatin1Char('/')); // [前缀, 规则 ID, 表达式码]。
+            const auto ruleId = parts.value(1); // 出错的规则。
+            const auto reason = ExpressionReason(parts.value(2), tr); // 条件错误原因。
+            return tr(QStringLiteral("规则 %1 的条件有误：%2（%3）")).arg(ruleId, reason, code);
+        }
+        // 3) 导入原规则加载失败：rules-profile-sandbox-original-prepare-failed/<规则 ID>。
+        if (code.startsWith(QStringLiteral("rules-profile-sandbox-original-prepare-failed/")))
+        {
+            const auto ruleId = code.section(QLatin1Char('/'), 1); // 出错的原规则编号。
+            return tr(QStringLiteral("导入的原规则 %1 无法加载（%2）")).arg(ruleId, code);
+        }
+        // 4) 来源规则包（Sigma/YARA）加载失败：source-rules-*。
+        if (code.startsWith(QStringLiteral("source-rules")))
+        {
+            return tr(QStringLiteral("来源规则包无法加载。确认 profiles 目录里的来源规则文件完整（%1）")).arg(code);
+        }
+        // 5) 带位置的条目码：直接说出分组、第几条和缺的字段或重复的 ID。
+        if (const auto located = LocatedEntryText(code, tr); !located.isEmpty())
+        {
+            return located;
+        }
+        // 6) 其余固定码；查表前去掉可能附带的参数。
+        const auto base = code.section(QLatin1Char('/'), 0, 0); // 去掉参数后的码。
+        const auto text = LookupCode(kProfileErrors, std::size(kProfileErrors), base); // 已登记说明。
+        if (!text.isEmpty())
+        {
+            return tr(QStringLiteral("%1（%2）")).arg(tr(text), code);
+        }
+        return tr(QStringLiteral("规则操作失败（%1）")).arg(code);
+    }
+}
+
 // 表达式诊断只返回原因短句；未知码统一为“条件写法有误”。
 QString RuleExpressionErrorText(const QString& code)
 {
-    const auto text = LookupCode(kExpressionErrors, std::size(kExpressionErrors), code); // 已登记原因。
-    return sourceText(text.isEmpty() ? QStringLiteral("条件写法有误") : text);
+    return ExpressionReason(code, [](const QString& source) { return sourceText(source); });
 }
 
-// 规则文件诊断：先处理带参数的前缀码，再查固定表，最后给通用说明。
+// 规则文件诊断（界面线程）：翻译走 LanguageManager。
 QString RuleProfileErrorText(const QString& code)
 {
-    if (code.isEmpty())
-    {
-        return {};
-    }
-    // 1) JSON 语法错误：rules-profile-json/<状态名>。
-    if (code.startsWith(QStringLiteral("rules-profile-json/")))
-    {
-        return sourceText(QStringLiteral("规则文件不是有效的 JSON。在 JSON 编辑器里修正后重试（%1）")).arg(code);
-    }
-    // 2) 条件错误：rules-profile-invalid-predicate/<规则 ID>/<表达式码>。
-    if (code.startsWith(QStringLiteral("rules-profile-invalid-predicate/")))
-    {
-        const auto parts = code.split(QLatin1Char('/')); // [前缀, 规则 ID, 表达式码]。
-        const auto ruleId = parts.value(1); // 出错的规则。
-        const auto reason = RuleExpressionErrorText(parts.value(2)); // 条件错误原因。
-        return sourceText(QStringLiteral("规则 %1 的条件有误：%2（%3）")).arg(ruleId, reason, code);
-    }
-    // 3) 导入原规则加载失败：rules-profile-sandbox-original-prepare-failed/<规则 ID>。
-    if (code.startsWith(QStringLiteral("rules-profile-sandbox-original-prepare-failed/")))
-    {
-        const auto ruleId = code.section(QLatin1Char('/'), 1); // 出错的原规则编号。
-        return sourceText(QStringLiteral("导入的原规则 %1 无法加载（%2）")).arg(ruleId, code);
-    }
-    // 4) 来源规则包（Sigma/YARA）加载失败：source-rules-*。
-    if (code.startsWith(QStringLiteral("source-rules")))
-    {
-        return sourceText(QStringLiteral("来源规则包无法加载。确认 profiles 目录里的来源规则文件完整（%1）")).arg(code);
-    }
-    // 5) 其余固定码；显示文字不完整的码可能带 /<规则 ID> 参数，查表前去掉参数。
-    const auto base = code.section(QLatin1Char('/'), 0, 0); // 去掉参数后的码。
-    const auto text = LookupCode(kProfileErrors, std::size(kProfileErrors), base); // 已登记说明。
-    if (!text.isEmpty())
-    {
-        return sourceText(QStringLiteral("%1（%2）")).arg(sourceText(text), code);
-    }
-    return sourceText(QStringLiteral("规则操作失败（%1）")).arg(code);
+    return ProfileErrorText(code, [](const QString& source) { return sourceText(source); });
+}
+
+// 规则文件诊断（任意线程）：翻译走调用方冻结的词条快照，报告生成线程使用。
+QString RuleProfileErrorText(const QString& code, const ks::i18n::SourceTextSnapshot& texts)
+{
+    return ProfileErrorText(code, [&texts](const QString& source) { return texts.sourceText(source); });
 }
 
 // 草稿诊断：表达式码交给表达式表，其余查草稿表。

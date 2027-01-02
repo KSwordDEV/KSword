@@ -1,8 +1,9 @@
 #include "../Framework.h"
 #include "BehaviorReportCollector.h"
-#include "BehaviorAnalysisPropagationProjection.h"
 #include "BehaviorReportFileFacts.h"
 #include "BehaviorReportIoc.h"
+#include "BehaviorReportRefine.h"
+#include "BehaviorReportStory.h"
 
 #include <algorithm>
 #include <limits>
@@ -19,8 +20,9 @@
 //   1) 打开项目清单取项目标题与采样环境；
 //   2) ReadOfflineSegment（总览投影，最近窗口）+ 旁路观察者逐行汇总 IOC、行为、时间线；
 //   3) 规则命中取总览投影的命中（含全采样每路最近 1024 条命中行），不够时继续读更早的命中页；
-//   4) 进程树来自全采样进程映像表；跨进程请求来自传播关系投影；
-//   5) 目标映像只在本地盘符路径时现算 SHA-256 与签名。
+//   4) 进程树来自全采样进程映像表；跨进程与同进程操作由旁路观察者逐行按原请求的目标实例区分；
+//   5) 目标映像只在本地盘符路径时现算 SHA-256 与签名；
+//   6) 最后合并同一路径的不同写法、生成行为要点。
 // 读取没有完整结束时，旁路观察者提交的内容全部丢弃，IOC 改用快照里的记录并标注范围。
 // ============================================================
 
@@ -163,6 +165,9 @@ namespace
         coverage.historyError = snapshot.behaviorHistory.error;
         coverage.replayPresetSet = snapshot.behavior.presetSet;
         coverage.replaySourceSha256 = snapshot.behavior.sourceSha256;
+        coverage.replayDisabledRules = snapshot.behavior.disabledRules;
+        coverage.replayDisabledSources = snapshot.behavior.disabledSources;
+        coverage.replayDisabledRuleCount = snapshot.behavior.disabledRuleCount;
         coverage.recordedPresetSet = snapshot.recordedRulePresetSet;
         coverage.recordedSourceSha256 = snapshot.recordedRuleSourceSha256;
         coverage.eligibleRows = snapshot.behaviorHistory.eligibleRows;
@@ -253,10 +258,12 @@ namespace
         {
             capture.startSource = QStringLiteral("none");
         }
-        // 4) 目标退出：终段回执。
+        // 4) 目标退出：终段回执；状态键 HTML 与 JSON 共用（没有回执时为 unknown，不写成“仍在运行”）。
         const auto exitReceipt = ParseObject(snapshot.apiProcessExitJson); // 退出回执。
         capture.targetExited = Bool(exitReceipt, "exited");
         capture.exitCode = U64(exitReceipt, "exitCode");
+        capture.targetState = !capture.targetExited ? QStringLiteral("unknown")
+            : *capture.targetExited ? QStringLiteral("exited") : QStringLiteral("running");
     }
 
     // FindImage：在进程映像表里找实例的映像；creation 为 0 时只在该 PID 唯一时返回。
@@ -584,42 +591,8 @@ namespace
         }
     }
 
-    // BuildCrossProcess：传播关系中除进程创建与独立历史以外的跨进程请求。
-    void BuildCrossProcess(const SegmentSnapshot& snapshot, const CancelCheck& isCanceled, ReportData& data)
-    {
-        const auto relations = ProjectPropagationGraph(snapshot, isCanceled); // 关系投影。
-        data.crossProcess.clear();
-        data.crossProcessTotal = 0;
-        for (const auto& relation : relations)
-        {
-            if (relation.kind < 0 || relation.kind == 5)
-            {
-                continue;
-            }
-            ++data.crossProcessTotal;
-            if (data.crossProcess.size() >= kReportCrossProcessLimit)
-            {
-                continue;
-            }
-            ReportCrossProcess item; // 一条请求。
-            item.api = relation.api;
-            item.kind = relation.kind;
-            if (relation.actor)
-            {
-                item.actorPid = Pid32(relation.actor->pid);
-                item.actorName = relation.actor->name;
-            }
-            if (relation.target)
-            {
-                item.targetPid = Pid32(relation.target->pid);
-                item.targetTid = Pid32(relation.target->tid);
-                item.targetName = relation.target->name;
-            }
-            data.crossProcess.push_back(std::move(item));
-        }
-    }
-
-    // AddSnapshotIocs：读完才知道的 IOC：全部进程映像、落地文件及其采集时哈希。
+    // AddSnapshotIocs：读完才知道的 IOC：全部进程映像、落地文件及其采集时哈希（来源键分别为 process-image 与 file-artifact）。
+    // 进程映像的首次时间取进程创建时间。
     void AddSnapshotIocs(const SegmentSnapshot& snapshot, ReportIocCollector& collector)
     {
         for (const auto& [instance, entry] : snapshot.processImages)
@@ -627,7 +600,8 @@ namespace
             if (entry.image && !entry.image->imagePath.empty())
             {
                 collector.addIoc(ReportIocKind::Process, QString::fromStdString(entry.image->imagePath),
-                    QStringLiteral("process-image"), instance.first, false, instance.second);
+                    QStringLiteral("process-image"), QStringLiteral("other"), QStringLiteral("process-image"),
+                    instance.first, false, instance.second);
             }
         }
         for (const auto& artifact : snapshot.fileArtifacts)
@@ -636,11 +610,13 @@ namespace
             const auto path = QString::fromStdString(artifact.observation.path); // 落地路径。
             const quint64 when = source.stream == "raw" ? source.timestamp100ns : 0; // API 来源的 FILETIME。
             const auto operation = QStringLiteral("file-artifact-") + QString::fromStdString(artifact.observation.operation); // 操作键。
-            collector.addIoc(ReportIocKind::File, path, operation, source.pid, false, when);
+            collector.addIoc(ReportIocKind::File, path, operation, ReportOperationClass(operation),
+                QStringLiteral("file-artifact"), source.pid, false, when);
             if (artifact.complete && !artifact.contentSha256.empty())
             {
                 collector.addIoc(ReportIocKind::Hash, QString::fromStdString(artifact.contentSha256),
-                    QStringLiteral("file-artifact-sha256"), source.pid, false, when, path);
+                    QStringLiteral("file-artifact-sha256"), QStringLiteral("other"), QStringLiteral("file-artifact"),
+                    source.pid, false, when, path);
             }
         }
     }
@@ -755,9 +731,8 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
         collector.markTimelineHit(hit.event, QString::fromStdString(hit.behavior.ruleId), hit.severity);
     }
 
-    // 6) 进程树与跨进程请求。
+    // 6) 进程树（跨进程与同进程操作已由旁路观察者逐行统计，finish 时输出）。
     BuildProcessTree(snapshot, collector, data);
-    BuildCrossProcess(snapshot, isCanceled, data);
     if (canceled())
     {
         data.canceled = true;
@@ -780,12 +755,12 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
         data.target.file.skipReason = QStringLiteral("disabled");
     }
 
-    // 8) IOC 补充来源与输出。
+    // 8) IOC 补充来源与输出（导出时现算的目标哈希来源键为 export）。
     AddSnapshotIocs(snapshot, collector);
     if (data.target.file.computed)
     {
         collector.addIoc(ReportIocKind::Hash, data.target.file.sha256, QStringLiteral("target-image-now"),
-            data.target.pid, false, 0, data.target.imagePath);
+            QStringLiteral("other"), QStringLiteral("export"), data.target.pid, false, 0, data.target.imagePath);
     }
     data.coverage.rowsVisited = collector.committedRows();
     data.coverage.rowsDiscarded = collector.discardedRows();
@@ -797,8 +772,11 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
     }
     collector.finish(data);
 
-    // 9) 总体判定。
+    // 9) 合并同一路径的不同写法、生成行为要点、总体判定、行为概览主线。
+    RefineReportPaths(data);
+    BuildReportHighlights(data);
     ComputeReportVerdict(data);
+    BuildReportStory(data);
     return data;
 }
 }

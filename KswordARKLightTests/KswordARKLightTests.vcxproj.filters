@@ -109,6 +109,13 @@
     <ClCompile Include="..\shared\evidence\MemoryRegionEvidence.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\DdmaScratchPlan.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\InjectionSurvey.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\BehaviorReportClassify.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\BehaviorReportClassifyNetwork.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="BehaviorReportClassifyTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\BehaviorMemoryChain.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="BehaviorMemoryChainTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\RuleSelectionText.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="RuleSelectionTextTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\CrossViewDiff.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\EvidenceEnvelope.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\EvidenceJson.cpp"><Filter>Production\Evidence</Filter></ClCompile>

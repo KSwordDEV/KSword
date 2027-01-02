@@ -93,6 +93,12 @@ std::shared_ptr<const SourceRuleDatabase> LoadSourceRuleDatabase(const std::file
 // 从当前EXE同目录profiles读取；不查询目标进程、不更新运行中的冻结库。
 std::shared_ptr<const SourceRuleDatabase> LoadSourceRuleDatabase();
 
+// RecountSourceRuleCategories：
+// - 作用：规则选择器去掉停用规则后，按剩下的规则重算 preparedSigmaCount 与三个事件类别标志，
+//   使“某类事件没有规则可用”的快速判断跟着停用走；preparedSigmaCount 原本为空时保持为空；
+// - 传入/传出 database：已去掉停用规则的副本。
+void RecountSourceRuleCategories(SourceRuleDatabase& database);
+
 // 返回紧凑正式发布统计与manifest身份；研究IR返回null，不给每事件复制完整库存。
 Evidence::JsonValue DescribeSourceRuleRelease(const SourceRuleDatabase& database);
 
