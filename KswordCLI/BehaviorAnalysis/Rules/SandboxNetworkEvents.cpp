@@ -115,6 +115,15 @@ std::string Decimal(double value)
     return std::to_string(tenths / 10) + '.' + std::to_string(tenths % 10);
 }
 
+// HostOnly：去掉 Host 头里的端口，IPv6 地址保留方括号。规则用整段匹配判断地址与顶级域名，带端口会全部落空。
+std::string HostOnly(const std::string& host)
+{
+    const auto colon = host.rfind(':'); // 最后一个冒号。
+    const bool port = colon != host.npos && host.find(']', colon) == host.npos &&
+        std::all_of(host.begin() + static_cast<std::ptrdiff_t>(colon) + 1, host.end(), [](char c) { return c >= '0' && c <= '9'; }); // 后面是端口。
+    return port ? host.substr(0, colon) : host;
+}
+
 // HttpEvent：一次 HTTP 请求。
 SandboxNetworkEvent HttpEvent(const Net::Conversation& item, const Net::HttpExchange& exchange, const ImageLookup& imagePath)
 {
@@ -128,7 +137,7 @@ SandboxNetworkEvent HttpEvent(const Net::Conversation& item, const Net::HttpExch
     Put(event, {"uri", "requestUri"}, request.target);
     // 头部收完整时，没有出现的头就是确实没有；规则据此判断“直接访问 IP 且没有 User-Agent”。
     const auto header = request.headBytes != 0 ? &PutOrAbsent : &Put; // 写头字段的方式。
-    header(event, {"host"}, request.host);
+    header(event, {"host"}, HostOnly(request.host));
     // 网址不带 “http://”：规则库用是否出现协议前缀判断“直接访问 IP”，写上会让每个请求都命中。
     Put(event, {"url"}, request.target.starts_with('/') ? host + request.target : request.target);
     header(event, {"userAgent"}, request.userAgent);
