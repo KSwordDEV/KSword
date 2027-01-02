@@ -366,6 +366,7 @@ void AppendIocSection(Writer& writer, const ReportData& data)
     writer.raw(QStringLiteral("<section id=\"iocs\"><h2>") + writer.label(QStringLiteral("IOC 清单")) + QStringLiteral("</h2>\n"));
     writer.raw(QStringLiteral("<p class=\"small\">") + writer.label(QStringLiteral(
         "只列适合分享或检索的指标，本机地址与常见系统活动不在这里。完整清单（含常见活动）见同名 JSON 文件。")) + QStringLiteral("</p>\n"));
+    AppendIocDownloads(writer, data);
     TableHead(writer, {writer.label(QStringLiteral("类型")), writer.label(QStringLiteral("值")), writer.label(QStringLiteral("说明"))});
     const auto all = [](const ReportIocEntry&) { return true; }; // 全部值得关注的条目。
     const auto sources = [&writer](const ReportIocEntry& entry) { return writer.sourceList(entry.sources); }; // 说明：来源。

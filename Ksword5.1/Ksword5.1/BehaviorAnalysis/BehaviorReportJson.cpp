@@ -282,6 +282,7 @@ namespace
             {"has_signature", Flag(file.hasSignature)},
             {"signature_trusted", Flag(file.trusted)},
             {"publisher", Str(file.publisher)},
+            {"static", file.details ? Ksword::BehaviorAnalysis::StaticFileFactsDocument(*file.details) : Null()},
             {"skip_reason", OptionalText(file.skipReason)},
             {"win32_error", Num(file.error)},
             {"computed_utc", Utc(file.computedUtc)}});
@@ -296,6 +297,29 @@ namespace
             {"source", Str(target.source)},
             {"details", DetailsJson(target.details)},
             {"file", facts}});
+    }
+
+    // DroppedJson：落地文件清单。
+    json::JsonValue DroppedJson(const ReportData& data)
+    {
+        Array files; // 全部文件。
+        for (const auto& file : data.droppedFiles)
+        {
+            files.push_back(json::JsonValue::makeObject(Object{
+                {"path", OptionalText(file.path)},
+                {"operation", Str(file.operation)},
+                {"pid", Num(file.pid)},
+                {"process_creation", file.creation != 0 ? Big(file.creation) : Null()},
+                {"process_name", OptionalText(file.processName)},
+                {"first_utc", Utc(file.firstUtc)},
+                {"saved_versions", Num(file.versions)},
+                {"size", Num(file.size)},
+                {"sha256", OptionalText(file.sha256)},
+                {"executed", Flag(file.executed)},
+                {"skipped", OptionalText(file.skipped)},
+                {"static", file.facts ? Ksword::BehaviorAnalysis::StaticFileFactsDocument(*file.facts) : Null()}}));
+        }
+        return json::JsonValue::makeArray(std::move(files));
     }
 
     // CaptureJson：监控方式、时间、目标状态与原始计划/回执。
@@ -881,6 +905,7 @@ json::JsonValue BuildBehaviorReportJson(const ReportData& data)
         {"target", TargetJson(data)},
         {"capture", CaptureJson(data.capture)},
         {"processes", ProcessJson(data)},
+        {"dropped_files", DroppedJson(data)},
         {"network", NetworkJson(data)},
         {"activity", ActivityJson(data)},
         {"story", StoryJson(data)},

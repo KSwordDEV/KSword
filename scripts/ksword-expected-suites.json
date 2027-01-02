@@ -40,6 +40,8 @@
     { "name": "BA api decode",       "minAssertions": 29 },
     { "name": "BA network decode",   "minAssertions": 33 },
     { "name": "BA network archive",  "minAssertions": 13 },
+    { "name": "BA static file",      "minAssertions": 16 },
+    { "name": "BA ioc export",       "minAssertions": 11 },
     { "name": "T memory tamper cross-view", "minAssertions": 40 },
     { "name": "DMA process op plan", "minAssertions": 35 },
     { "name": "ARK risk score",      "minAssertions": 550 },

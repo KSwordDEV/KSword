@@ -170,10 +170,14 @@ namespace
     // 输入落地文件记录，返回线上的动作标签；复制与写入分开显示。
     QString PropagationFileOperationText(const Ksword::BehaviorAnalysis::FileArtifact& artifact)
     {
-        const auto& operation = artifact.observation.operation; // write-file、copy-file 或 etw-file-complete。
+        const auto& operation = artifact.observation.operation; // write-file、copy-file、rename-file 或 etw-file-complete。
         if (operation == "copy-file")
         {
             return sourceText(QStringLiteral("文件复制"));
+        }
+        if (operation == "rename-file")
+        {
+            return sourceText(QStringLiteral("文件改名"));
         }
         if (artifact.observation.selectedReference)
         {

@@ -1,6 +1,7 @@
 #include "../Framework.h"
 #include "BehaviorReportCollector.h"
 #include "BehaviorReportFileFacts.h"
+#include "BehaviorReportFiles.h"
 #include "BehaviorReportIoc.h"
 #include "BehaviorReportPackets.h"
 #include "BehaviorReportRefine.h"
@@ -642,7 +643,8 @@ namespace
         }
     }
 
-    // AddSnapshotIocs：读完才知道的 IOC：全部进程映像、落地文件及其采集时哈希（来源键分别为 process-image 与 file-artifact）。
+    // AddSnapshotIocs：读完才知道的 IOC：全部进程映像与落地文件路径（来源键分别为 process-image 与 file-artifact）。
+    // 落地文件的哈希由 CollectReportFiles 加入，只取最后写成的内容，不含中间状态。
     // 进程映像的首次时间取进程创建时间。
     void AddSnapshotIocs(const SegmentSnapshot& snapshot, ReportIocCollector& collector)
     {
@@ -663,12 +665,6 @@ namespace
             const auto operation = QStringLiteral("file-artifact-") + QString::fromStdString(artifact.observation.operation); // 操作键。
             collector.addIoc(ReportIocKind::File, path, operation, ReportOperationClass(operation),
                 QStringLiteral("file-artifact"), source.pid, false, when);
-            if (artifact.complete && !artifact.contentSha256.empty())
-            {
-                collector.addIoc(ReportIocKind::Hash, QString::fromStdString(artifact.contentSha256),
-                    QStringLiteral("file-artifact-sha256"), QStringLiteral("other"), QStringLiteral("file-artifact"),
-                    source.pid, false, when, path);
-            }
         }
     }
 }
@@ -797,8 +793,13 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
         return data;
     }
 
-    // 7) 目标映像：导出时现算哈希与签名（只对本地盘符路径）。
+    // 7) 落地文件与目标映像：目标在导出时现算哈希与签名（只对本地盘符路径）。
     notify(ReportStage::HashFiles, 0);
+    if (!CollectReportFiles(request, snapshot, isCanceled, collector, data))
+    {
+        data.canceled = true;
+        return data;
+    }
     if (request.hashTargetFiles)
     {
         data.target.file = ComputeReportFileFacts(data.target.imagePath, isCanceled);
@@ -833,6 +834,7 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
 
     // 9) 合并同一路径的不同写法、生成行为要点、总体判定、行为签名与 ATT&CK、行为概览主线。
     RefineReportPaths(data);
+    MarkExecutedFiles(data); // 设备路径已能换成盘符，可以和进程树对照。
     BuildReportHighlights(data);
     ComputeReportVerdict(data);
     BuildReportSignatures(data);

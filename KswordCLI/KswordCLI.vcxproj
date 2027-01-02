@@ -628,6 +628,14 @@
     <ClCompile Include="BehaviorAnalysis\Project\NetworkTrafficSummary.cpp" />
     <ClInclude Include="BehaviorAnalysis\Project\NetworkTrafficSummary.h" />
     <ClCompile Include="BehaviorAnalysis\Project\TlsFingerprint.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\StaticFileFacts.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\StaticFileFacts.h" />
+    <ClCompile Include="BehaviorAnalysis\Project\DroppedFiles.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\DroppedFiles.h" />
+    <ClCompile Include="..\shared\evidence\FileType.cpp" />
+    <ClInclude Include="..\shared\evidence\FileType.h" />
+    <ClCompile Include="..\shared\evidence\ImportOrdinalNames.cpp" />
+    <ClInclude Include="..\shared\evidence\ImportOrdinalNames.h" />
     <ClInclude Include="BehaviorAnalysis\Project\TlsFingerprint.h" />
     <ClCompile Include="BehaviorAnalysis\Cli\NetworkSummaryCommand.cpp" />
     <ClInclude Include="BehaviorAnalysis\Cli\NetworkSummaryCommand.h" />

@@ -1,0 +1,113 @@
+#include "DroppedFiles.h"
+
+#include "FileArtifactInternal.h"
+
+#include <algorithm>
+#include <map>
+#include <utility>
+
+namespace Ksword::BehaviorAnalysis {
+namespace {
+
+// PlainPath：去掉长路径前缀。写入记录的路径来自文件句柄，带这个前缀；改名记录来自调用参数，不带。
+std::string PlainPath(const std::string& path)
+{
+    constexpr std::string_view local = "\\\\?\\", share = "\\\\?\\UNC\\"; // 本地与网络路径的前缀。
+    if (path.starts_with(share))
+    {
+        return "\\\\" + path.substr(share.size());
+    }
+    return path.starts_with(local) ? path.substr(local.size()) : path;
+}
+
+// Key：同一进程写的同一路径归为一项；路径未知的记录各自单列。
+std::pair<std::uint32_t, std::string> Key(const FileArtifact& artifact)
+{
+    auto path = PlainPath(artifact.observation.path); // 比较用的小写路径。
+    std::transform(path.begin(), path.end(), path.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+    return {artifact.observation.source.pid, path.empty() ? '#' + std::to_string(artifact.ordinal) : path};
+}
+
+// TimeOf：写入时间；API 来源是事件时间，其它来源用读取内容的时间。
+std::uint64_t TimeOf(const FileArtifact& artifact)
+{
+    const auto& source = artifact.observation.source; // 来源。
+    return source.stream == "raw" && source.timestamp100ns ? source.timestamp100ns : artifact.readBegin100ns;
+}
+
+// Analyze：从归档读出内容并分析；内容不随结果返回。
+void Analyze(FileArtifactDetail::HistoryReader& history, DroppedFile& file)
+{
+    if (!file.artifact.complete)
+    {
+        file.skipped = "incomplete";
+        return;
+    }
+    if (file.artifact.sampledBytes > kStaticFileLimit)
+    {
+        file.skipped = "too-large";
+        return;
+    }
+    FileArtifact content; // 重新核验后读出的完整内容。
+    if (!history.Read(file.artifact.ordinal, content) || !content.complete)
+    {
+        file.skipped = "read-failed";
+        return;
+    }
+    file.facts = AnalyzeStaticFile(std::vector<std::uint8_t>(content.bytes.begin(), content.bytes.end()));
+}
+
+} // namespace
+
+DroppedFileList CollectDroppedFiles(const ProjectDocument& project, std::string_view sampleId,
+    const std::vector<FileArtifact>* artifacts, const std::function<bool()>& isCanceled)
+{
+    DroppedFileList out;             // 输出。
+    std::vector<FileArtifact> owned; // 调用方没有提供清单时在这里读取。
+    if (!artifacts)
+    {
+        out.status = ListFileArtifacts(project, sampleId, owned);
+        artifacts = &owned;
+    }
+    // 1) 合并同一文件的多份内容：优先最后一份完整的，没有完整的就用最后一份。
+    std::map<std::pair<std::uint32_t, std::string>, std::size_t> index; // 归并键 → 下标。
+    for (const auto& artifact : *artifacts)
+    {
+        if (artifact.observation.selectedReference)
+        {
+            continue; // 用户手动选择的参考文件不是目标写出来的。
+        }
+        const auto [found, inserted] = index.try_emplace(Key(artifact), out.files.size());
+        if (inserted)
+        {
+            DroppedFile file; // 新的一项。
+            file.artifact = artifact;
+            file.path = PlainPath(artifact.observation.path);
+            file.first = TimeOf(artifact);
+            out.files.push_back(std::move(file));
+            continue;
+        }
+        auto& file = out.files[found->second]; // 已有的一项。
+        ++file.versions;
+        file.first = (std::min)(file.first, TimeOf(artifact));
+        if (artifact.complete || !file.artifact.complete)
+        {
+            file.artifact = artifact;
+        }
+    }
+    std::stable_sort(out.files.begin(), out.files.end(), [](const DroppedFile& left, const DroppedFile& right) { return left.first < right.first; });
+    // 2) 逐个读出内容分析；同一个读取器只核验一次前面的段。
+    FileArtifactDetail::HistoryReader history(project, sampleId); // 归档读取器。
+    for (auto& file : out.files)
+    {
+        if (isCanceled && isCanceled())
+        {
+            out.canceled = true;
+            return out;
+        }
+        Analyze(history, file);
+    }
+    return out;
+}
+
+} // namespace Ksword::BehaviorAnalysis
