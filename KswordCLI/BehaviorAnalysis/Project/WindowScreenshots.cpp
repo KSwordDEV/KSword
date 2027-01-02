@@ -73,11 +73,25 @@ std::uint64_t ProcessCreation(DWORD pid)
     return std::uint64_t{created.dwHighDateTime} << 32 | created.dwLowDateTime;
 }
 
+// IsTranslucent：窗口是否会透出后面的画面。从屏幕复制时，透出的其它程序内容会一起进入截图。
+bool IsTranslucent(HWND window)
+{
+    if (!(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_LAYERED))
+    {
+        return false;
+    }
+    COLORREF key = 0; // 透明色。
+    BYTE alpha = 0;   // 整体不透明度。
+    DWORD flags = 0;  // 哪些设置有效。
+    // 取不到设置的分层窗口逐个像素指定透明度，无法确认它不透明。
+    return !GetLayeredWindowAttributes(window, &key, &alpha, &flags) || (flags & LWA_COLORKEY) != 0 || ((flags & LWA_ALPHA) != 0 && alpha != 255);
+}
+
 // VisibleRect：窗口在屏幕上的可见范围，不含阴影，裁到屏幕内；不适合截图时返回空。
 std::optional<RECT> VisibleRect(HWND window)
 {
     DWORD cloaked = 0; // 被系统隐藏的窗口（例如其它虚拟桌面上的）。
-    if (!IsWindowVisible(window) || IsIconic(window) ||
+    if (!IsWindowVisible(window) || IsIconic(window) || IsTranslucent(window) ||
         (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked))
     {
         return std::nullopt;
