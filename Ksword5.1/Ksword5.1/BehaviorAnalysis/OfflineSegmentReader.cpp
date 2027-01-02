@@ -401,6 +401,8 @@ namespace
             row.processImagePath = QString::fromStdString(clue.processImage->imagePath);
             row.processCreationFileTime = clue.processImage->creationFileTime;
         }
+        const auto processDetails = clue.processImage ? clue.processImage->details
+            : Ksword::Evidence::CapturedProcessDetailsPtr(); // 同一记录保存的进程详情，多数记录没有。
         const auto name = Ksword::Evidence::ApiMonitorPacketText(clue.packet.apiName); // 精确名称直接来自原包。
         const auto* displayClue = clue.clue ? clue.clue : Ksword::Evidence::ClassifyApiMonitorCall(clue.packet); // 展示回退不改变归档线索计数。
         row.archivedApi = SegmentApiClue{QString::fromWCharArray(name.data(), static_cast<qsizetype>(name.size())),
@@ -418,6 +420,7 @@ namespace
         api.resultBits = clue.packet.hookAddress;
         api.sessionIdentity = clue.packet.sessionIdentity;
         api.targetProcessImage = clue.targetProcessImage; // 同包子目标名称不覆盖父进程行名。
+        api.processDetails = processDetails;
         api.apiTransfer = Ksword::Evidence::ReadApiInjectionFields(clue.packet);
         if (api.apiTransfer) {
             api.apiTransferOutcome = Ksword::Evidence::ApiInjectionCallOutcome(clue.packet, *api.apiTransfer);

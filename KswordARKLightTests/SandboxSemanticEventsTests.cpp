@@ -184,6 +184,37 @@ void TestRegistry(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRu
     suite.expect(!Match(rules, handleOnly).contains("registry-run-key-persistence"), L"键路径未知时不判自启动");
 }
 
+// TestRegistryKeys：新建键、删除键值与写入数据的完整性。
+void TestRegistryKeys(KswordTests::Suite& suite)
+{
+    Call create{{{"api.family", "registry-create"}, {"api.name", "RegCreateKeyExW"}, {"registry.path", "hklm\\SOFTWARE\\A"}}, {{"registry.disposition", 1}}}; // 新建。
+    suite.expect(TypeOf(create) == "registry.create", L"确实新建了键");
+    create.number.front().second = 2;
+    suite.expect(TypeOf(create).empty(), L"打开已有键不算新建");
+    const Call remove{{{"api.family", "registry-delete"}, {"api.name", "RegDeleteValueW"}, {"registry.path", "hkcu\\Software\\A"}, {"registry.valueName", "V"}}, {}}; // 删除值。
+    suite.expect(TypeOf(remove) == "registry.delete", L"删除键值");
+
+    Call write{{{"api.family", "registry-write"}, {"api.name", "RegSetValueExW"}, {"registry.path", "hkcu\\Software\\A"}, {"registry.valueName", "V"},
+                   {"registry.valueData", "powershell"}}, {{"registry.valueDataCut", 1}}}; // 数据只保存了前一部分。
+    const auto source = write.event();
+    suite.expect(DeriveSandboxSemanticEvents(source.View()).front().data.at("valueData").quality == Quality::Truncated, L"不完整的数据标成截断");
+}
+
+// TestConnections：套接字连接与按网址下载。
+void TestConnections(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRulePtr>& rules)
+{
+    Call connect{{{"api.family", "network-connect"}, {"api.name", "connect"}, {"network.remoteAddress", "203.0.113.5"}}, {{"network.remotePort", 9050}, {"result.status", 10035}}}; // 非阻塞连接。
+    connect.succeeded = false;
+    suite.expect(TypeOf(connect) == "network.tcp", L"非阻塞连接也表示已经发起");
+    suite.expect(Match(rules, connect).contains("tor-or-proxy-port-observed"), L"Tor 端口要命中");
+    connect.number.back().second = 10061; // 对端拒绝：控制端已经关闭时最常见。
+    suite.expect(TypeOf(connect) == "network.tcp", L"被对端拒绝的连接已经发了出去");
+    connect.number.back().second = 10022; // 参数错误，系统没有发出任何数据。
+    suite.expect(TypeOf(connect).empty(), L"本机直接拒绝的连接不换算");
+    const Call download{{{"api.family", "network-download"}, {"api.name", "URLDownloadToFileW"}, {"network.url", "http://a.test/gate"}, {"file.path", "C:\\t\\a.exe"}}, {}}; // 按网址下载。
+    suite.expect(Match(rules, download).contains("http-post-or-checkin-beacon"), L"下载地址参与网址规则");
+}
+
 // TestFiles：落地文件类规则。
 void TestFiles(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRulePtr>& rules)
 {
@@ -193,6 +224,14 @@ void TestFiles(KswordTests::Suite& suite, const std::vector<SandboxBehaviorRuleP
     suite.expect(dropped.contains("executable-file-write"), L"落地 EXE 要命中");
     suite.expect(Match(rules, FileCall(startup, kGenericWrite, 1)).contains("persistence-startup-folder-lnk-or-script"), L"写启动文件夹要命中");
     suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericRead, 3)).empty(), L"读取已有文件不是落地");
+    const auto renameCall = [](const std::string& from, const std::string& to) // 成功的改名。
+    {
+        return Call{{{"api.family", "file-rename"}, {"api.name", "MoveFileExW"}, {"file.sourcePath", from}, {"file.path", to}}, {{"actor.pid", 100}}};
+    };
+    const auto armed = renameCall("C:\\Users\\u\\AppData\\Local\\Temp\\p.tmp", "C:\\Users\\u\\AppData\\Local\\Temp\\p.EXE"); // 先写 .tmp 再改成 .exe。
+    suite.expect(TypeOf(armed) == "file.renamed", L"改名换算成 file.renamed");
+    suite.expect(Match(rules, armed).contains("executable-file-write"), L"改名成 EXE 等同落地 EXE");
+    suite.expect(!Match(rules, renameCall("C:\\old\\a.exe", "C:\\new\\a.exe")).contains("executable-file-write"), L"扩展名没变的改名不算新落地文件");
     suite.expect(TypeOf(FileCall("C:\\a.exe", kGenericWrite, 3)).empty(), L"只以写权限打开已有文件，不算已经改动");
     suite.expect(TypeOf(FileCall("C:\\a.txt", kGenericWrite, 5)) == "file.modified", L"截断已有文件是改动");
     suite.expect(TypeOf(FileCall("\\\\.\\PhysicalDrive0", kGenericWrite, 2)).empty(), L"设备路径不是落地文件");
@@ -242,6 +281,8 @@ int RunSandboxSemanticEventsTests()
     TestCreatedImage(suite);
     TestProcessStart(suite, rules);
     TestRegistry(suite, rules);
+    TestRegistryKeys(suite);
+    TestConnections(suite, rules);
     TestFiles(suite, rules);
     TestNetwork(suite, rules);
     TestInjection(suite, rules);

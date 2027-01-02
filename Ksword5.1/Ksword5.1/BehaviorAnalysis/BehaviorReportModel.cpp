@@ -354,6 +354,7 @@ QString ReportIocKindKey(ReportIocKind kind)
     case ReportIocKind::CommandLine: return QStringLiteral("command_lines");
     case ReportIocKind::Service: return QStringLiteral("services");
     case ReportIocKind::Module: return QStringLiteral("modules");
+    case ReportIocKind::Mutex: return QStringLiteral("mutexes");
     case ReportIocKind::Count: break;
     }
     return QStringLiteral("other");

@@ -1184,6 +1184,7 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Cli\ExecutionGroupProtocol.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -3532,6 +3533,8 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawContinuation.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessDetailsQuery.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\CapturedProcessDetails.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiRuleReplay.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferencePresentation.h"><Filter>Header Files</Filter></ClInclude>

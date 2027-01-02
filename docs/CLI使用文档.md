@@ -213,7 +213,7 @@ IOCTL 失败的 `error:` 原因和其后的 `unsupported / unavailable:` 审计�
 | `analyze api-evidence replay` | `KswordCLI.exe analyze api-evidence replay --project PATH --sample UUID [--after SEQUENCE] [--limit N] [--packet 1] [--coverage 1] [--json]` | 重开采样并核对原始段与收尾记录。按原始序号分页并可选返回原包。 |
 | `analyze api-rule-catalog` | `KswordCLI.exe analyze api-rule-catalog [--rules PATH] [--json]` | 只读校验并列出指定 JSON 或正式 `profiles/behavior_analysis_api_rules.json` 中的 API 行为预置、条件、字段及证据口径，给出实际解析原字节的 `sourceSha256`。 |
 | `analyze condition-fields` | `KswordCLI.exe analyze condition-fields [--context stop\|api] [--json]` | 列出三端共用条件变量、规范字段、声明类型、当前来源的可绑定性和定义；默认 `stop`，不读取目标或采样。 |
-| `analyze replay-api-rules` | `KswordCLI.exe analyze replay-api-rules --project PATH --sample UUID [--profile grouped\|by-category] [--offset N] [--limit N] [--json]` | 对指定项目和采样的已核验 API 线索应用外置规则文件中的预置，返回规则 ID 和原包坐标；`sourceSha256` 为当前规则字节摘要，`recordedSourceSha256` 为采集计划摘要，`matchesRecordedRules` 表明两者是否一致，旧档没有记录摘要时为 `null`。规则配置或求值失败时仍返回已核验 `coverage` 与可知的当前/采集规则身份，不发布部分匹配结果；当前规则加载失败时当前 preset/SHA 与比较结果为 `null`，诊断在 `configError` 和 `error` 中保留。 |
+| `analyze replay-api-rules` | `KswordCLI.exe analyze replay-api-rules --project PATH --sample UUID [--profile grouped\|by-category] [--rows clues\|calls] [--offset N] [--limit N] [--json]` | 对指定项目和采样的已核验 API 线索应用外置规则文件中的预置，返回规则 ID 和原包坐标；`sourceSha256` 为当前规则字节摘要，`recordedSourceSha256` 为采集计划摘要，`matchesRecordedRules` 表明两者是否一致，旧档没有记录摘要时为 `null`。规则配置或求值失败时仍返回已核验 `coverage` 与可知的当前/采集规则身份，不发布部分匹配结果；当前规则加载失败时当前 preset/SHA 与比较结果为 `null`，诊断在 `configError` 和 `error` 中保留。 |
 | `analyze network-capture` | `KswordCLI.exe analyze network-capture --project PATH --pid PID --create-time FILETIME --duration-ms MS --authorize-loopback yes [--json]` | 采集一个授权进程的回环网络元数据，写入项目的新采样并回查记录坐标。 |
 | `analyze network-traffic` | `KswordCLI.exe analyze network-traffic --project PATH --sample UUID --pid PID --create-time FILETIME --duration-ms MS --source raw-socket\|existing-wfp --json` | 复用现有流量监控后端，将真实报文字节追加到原采样的 `raw-network`。 |
 | `analyze network-read` | `KswordCLI.exe analyze network-read --project PATH --sample UUID --ordinal N [--record-sequence N] --json` | 核验网络检查点与原段；默认逐条预览64字节，指定记录时返回实际保留的完整正文。 |
@@ -473,7 +473,7 @@ v4 规则按 `all-known-true` 求值：`matches[].behaviors`、原包 `rows[].ru
 
 文件为 UTF-8 JSON。每套分类须为一条已核验 API 观测给出唯一命中；返回释义按文件顺序取第一条匹配。修改条件时更新 `presetSet`，新版在下一次采集或回放生效。正在进行的采集继续使用启动时读入的版本。规则配置加载失败时，合作采集和 JSONL 跟随仍归档原包，并在 `rules.configError` 报告诊断。源码构建会将发布配置复制到目标目录。
 
-`replay-api-rules` 支持单段导入及最多 128 个连续已提交的 API 跟随段。默认使用 `grouped` 两组预置，可用 `by-category` 切为五类细分。`--offset` 是从零开始的线索偏移，`--limit` 默认为 25，范围 1–100。使用上一页的 `nextOffset` 继续。返回段号、块号、原始序号、记录及原包偏移。后续段无法核验时返回 `verified-prefix-only` 和退出码 `6`。报告将采集覆盖标为 `unknown`。
+`replay-api-rules` 支持单段导入及最多 128 个连续已提交的 API 跟随段。默认使用 `grouped` 两组预置，可用 `by-category` 切为五类细分。`--rows` 默认为 `clues`，只评估归档线索；`calls` 另外评估业务目录能识别的其它调用，包括文件删除与改名、注册表键创建与删除、网络连接、互斥体和 COM 创建，返回的 `rows` 字段标明本页范围。`--offset` 是所选范围内从零开始的偏移，`--limit` 默认为 25，范围 1–100。使用上一页的 `nextOffset` 继续。返回段号、块号、原始序号、记录及原包偏移。后续段无法核验时返回 `verified-prefix-only` 和退出码 `6`。报告将采集覆盖标为 `unknown`。
 
 匹配行可附带 `behavior`（规则 ID、证据级别和释义），沿用该行原包坐标。例如明确记录 `WriteProcessMemory` 返回失败且状态为 `ERROR_ACCESS_DENIED` 时，证据级别为 `reported-api-return`，仅解释 API 报告的访问拒绝，不确认目标实例、写入量或调用意图。缺返回字段或状态不匹配时省略 `behavior`。
 
@@ -2399,7 +2399,7 @@ controller.shutdown、EOF或Ctrl+Break沿原worker停止/清退后才join和释�
 
 ## 长记录API规则回放与逐段会话分页（2026-12-09）
 
-`analyze replay-api-rules --project PATH --sample UUID [--profile grouped|by-category] [--offset N] [--limit N] [--max-segments N] --json` 是无状态兼容入口。`--max-segments` 默认1024、范围1..65536；每个offset请求仍从第1段严格核验，`--limit`只限制返回线索（1..100），不会限制总I/O。每段原有限制512KiB/256包保持，内存不保存全历史。`coverage.scanBudget`返回配置段数、实际已验证段数及字节；预算耗尽仍exit6/verified-prefix-only，保留firstUnverifiedSegment和真实limitExceeded。pageVerified/pageComplete说明本页，historyComplete说明档案是否确实核到终段；规则只对返回页求值，nextOffset=null不能单独证明历史完整。此改动不是分页I/O优化。
+`analyze replay-api-rules --project PATH --sample UUID [--profile grouped|by-category] [--rows clues|calls] [--offset N] [--limit N] [--max-segments N] --json` 是无状态兼容入口。`--max-segments` 默认1024、范围1..65536；每个offset请求仍从第1段严格核验，`--limit`只限制返回线索（1..100），不会限制总I/O。每段原有限制512KiB/256包保持，内存不保存全历史。`coverage.scanBudget`返回配置段数、实际已验证段数及字节；预算耗尽仍exit6/verified-prefix-only，保留firstUnverifiedSegment和真实limitExceeded。pageVerified/pageComplete说明本页，historyComplete说明档案是否确实核到终段；规则只对返回页求值，nextOffset=null不能单独证明历史完整。此改动不是分页I/O优化。
 
 长记录主路径为同一只读`analyze session --input jsonl --output jsonl --backend offline`中的`archive.inspect`：`view:"rule-history"、archiveKind:"api-follow"、stream:"raw"、details:"api-behaviors"、profile:"by-category"|"grouped"`。保留既有projectId/sampleId、ordinal、throughOrdinal、expectedSha256、afterSequence、limit。首请求ordinal1/afterSequence0、不带cursor；throughOrdinal取冻结原档终段号，各段expectedSha256来自该原档checkpoint。marker是预期值，不直接授verified；正文、SHA、原链和终段全部由正式reader核验。严格原包坐标、behaviors、ruleDiagnostics（包括typed资格）及当前/录制规则身份随matches返回。没有分类的包仍在coordinates/counts中推进，不伪造规则命中。
 

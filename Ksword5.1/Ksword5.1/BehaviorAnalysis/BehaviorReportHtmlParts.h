@@ -132,6 +132,7 @@ namespace ks::behavior_analysis::report::html
         {"registry-read", u"注册表读取"},
         {"unresolved-key", u"未能解析的键路径"},
         {"service-query", u"打开或查询服务"},
+        {"system-mutex", u"系统组件的互斥体"},
         {"module-query", u"查询已加载模块"},
         {"local-address", u"本机地址"},
         {"special-address", u"组播或自动配置地址"},
@@ -169,6 +170,16 @@ namespace ks::behavior_analysis::report::html
         {"running", u"监控结束时仍在运行"},
         {"unknown", u"没有记录"}};
 
+    // kIntegrityTexts：进程完整性级别。
+    inline constexpr KeyText kIntegrityTexts[] = {
+        {"untrusted", u"不受信任"},
+        {"low", u"低"},
+        {"medium", u"中"},
+        {"medium-plus", u"中高"},
+        {"high", u"高"},
+        {"system", u"系统"},
+        {"protected", u"受保护"}};
+
     // kHostSourceTexts：网络请求的主机从哪里来。
     inline constexpr KeyText kHostSourceTexts[] = {
         {"same-call", u"同一次调用"},
@@ -194,7 +205,8 @@ namespace ks::behavior_analysis::report::html
         {"processes", u"进程映像"},
         {"command_lines", u"命令行"},
         {"services", u"服务"},
-        {"modules", u"模块"}};
+        {"modules", u"模块"},
+        {"mutexes", u"互斥体"}};
 
     // kRuleSourceTexts：规则来源（空键表示 KSword 自带）。
     inline constexpr KeyText kRuleSourceTexts[] = {
@@ -326,6 +338,10 @@ namespace ks::behavior_analysis::report::html
     void AppendAttackSection(Writer& writer, const ReportData& data);
     // SignatureChips：某个进程触发的行为签名标签（已转义，带跳转）；没有时为空串。
     QString SignatureChips(const Writer& writer, const ReportData& data, quint32 pid);
+    // ProcessDetailParts：进程身份信息（用户、完整性级别、管理员权限、会话、位数），每项已转义；没采到的不列。
+    QStringList ProcessDetailParts(const Writer& writer, const ReportProcessDetails& details);
+    // ParentText：启动者的名称、PID 与路径（已转义）；没有记录时为空串。
+    QString ParentText(const Writer& writer, const ReportData& data, const ReportProcessDetails& details);
     // ActionCell：事件的“动作”单元格内容（操作类 + API 或事件名，已转义）。
     QString ActionCell(const Writer& writer, const ReportEventRef& event);
     // ObjectCell：事件的“对象”单元格内容（路径、端点或目标进程，已转义）。

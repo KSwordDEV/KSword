@@ -296,6 +296,14 @@ namespace
         {
             writer.row(writer.label(QStringLiteral("命令行")), writer.value(target.commandLine), true);
         }
+        if (const auto identity = ProcessDetailParts(writer, target.details); !identity.isEmpty())
+        {
+            writer.row(writer.label(QStringLiteral("运行身份")), identity.join(QStringLiteral(" · ")));
+        }
+        if (const auto parent = ParentText(writer, data, target.details); !parent.isEmpty())
+        {
+            writer.row(writer.label(QStringLiteral("父进程")), parent);
+        }
         // 2) 哈希与签名：导出时现算，没有计算时写明原因。
         const auto& file = target.file; // 文件事实。
         writer.row(writer.text(QStringLiteral("SHA-256")),

@@ -341,14 +341,14 @@ void AppendNetworkSection(Writer& writer, const ReportData& data)
     writer.raw(QStringLiteral("</section>\n"));
 }
 
-// 文件与系统活动：文件 → 注册表 → 模块 → 服务。
+// 文件与系统活动：文件 → 注册表 → 模块 → 服务 → 互斥体。
 void AppendObjectsSection(Writer& writer, const ReportData& data)
 {
     writer.raw(QStringLiteral("<section id=\"objects\"><h2>") + writer.label(QStringLiteral("文件与系统活动")) + QStringLiteral("</h2>\n"));
     writer.raw(QStringLiteral("<p class=\"small\">") + writer.label(QStringLiteral(
         "值得关注的条目直接列出；读取系统模块、查询注册表这类常见系统活动按原因折叠，展开即可查看。")) + QStringLiteral("</p>\n"));
     AppendWindowOnlyNote(writer, data);
-    for (const auto kind : {ReportIocKind::File, ReportIocKind::Registry, ReportIocKind::Module, ReportIocKind::Service})
+    for (const auto kind : {ReportIocKind::File, ReportIocKind::Registry, ReportIocKind::Module, ReportIocKind::Service, ReportIocKind::Mutex})
     {
         AppendObjectKind(writer, data, kind);
     }
@@ -384,6 +384,7 @@ void AppendIocSection(Writer& writer, const ReportData& data)
     rows += AppendIocKind(writer, data, ReportIocKind::Registry, writer.label(QStringLiteral("自启动或服务位置")),
         [](const ReportIocEntry& entry) { return entry.persistence; },
         [&writer](const ReportIocEntry& entry) { return writer.operationList(entry.operationClasses); });
+    rows += AppendIocKind(writer, data, ReportIocKind::Mutex, writer.label(QStringLiteral("互斥体")), all, sources);
     rows += AppendIocKind(writer, data, ReportIocKind::Service, writer.label(QStringLiteral("服务")), all,
         [&writer](const ReportIocEntry& entry) { return writer.operationList(entry.operationClasses); });
     writer.raw(QStringLiteral("</tbody></table>\n"));

@@ -49,7 +49,9 @@ namespace
     // 模块加载不进时间线：LoadLibrary 大多只给文件名，非系统目录的模块在模块清单与行为要点里列出。
     bool IsKeyApiFamily(const QString& family)
     {
-        static const std::array<const char*, 16> keys{"file-write", "file-copy", "file-open", "registry-write",
+        static const std::array<const char*, 27> keys{"file-write", "file-copy", "file-open", "registry-write",
+            "file-delete", "file-rename", "registry-create", "registry-delete", "network-connect", "network-download",
+            "process-shell-execute", "mutex-create", "credential-decrypt", "com-create", "driver-load",
             "network-request", "network-name-query", "network-session", "process-start", "service-control",
             "memory-write", "section-map", "thread-create", "thread-context", "context-restore-request",
             "apc-queue", "window-hook"}; // 关键分类。
@@ -185,6 +187,15 @@ namespace
             network.port = params.networkPort ? static_cast<quint32>(*params.networkPort) : 0;
             network.handle = DetailHexField(api.detailText, QLatin1String("handle="));
         }
+        else if (family == QLatin1String("network-connect"))
+        {
+            // 套接字连接：对端地址与端口来自调用参数，直接作为网络对端。
+            network.kind = params.remoteAddress.isEmpty() ? ReportNetworkFactKind::None : ReportNetworkFactKind::Endpoint;
+            network.host = params.remoteAddress;
+            network.port = static_cast<quint32>(params.remotePort.value_or(0));
+            network.protocol = QStringLiteral("tcp");
+            network.direction = QStringLiteral("outbound");
+        }
         else if (openRequest)
         {
             network.kind = ReportNetworkFactKind::OpenRequest;
@@ -234,12 +245,15 @@ namespace
         }
         // 2) IOC：注册表、网络、服务。
         const auto registry = ApiRegistryText(params); // 注册表对象。
-        AddIoc(facts, ReportIocKind::Registry, registry, family, operationClass, pid);
+        AddIoc(facts, ReportIocKind::Registry, registry, family, operationClass, pid, params.registryData);
         const auto port = params.networkPort ? QString::number(*params.networkPort) : QString(); // 端口文本。
         AddHostIoc(facts, params.networkHost, family, operationClass, pid, port);
         AddIoc(facts, ReportIocKind::Domain, params.networkDomain, family, operationClass, pid, port);
         const auto url = ApiUrlText(params); // 请求地址。
-        AddIoc(facts, ReportIocKind::Url, url, family, operationClass, pid);
+        AddIoc(facts, ReportIocKind::Url, params.url.isEmpty() ? url : params.url, family, operationClass, pid);
+        AddIoc(facts, ReportIocKind::Ip, params.remoteAddress, family, operationClass, pid,
+            params.remotePort ? QString::number(*params.remotePort) : QString());
+        AddIoc(facts, ReportIocKind::Mutex, params.mutexName, family, operationClass, pid);
         AddIoc(facts, ReportIocKind::Service, params.serviceName, family, operationClass, pid, params.serviceBinary);
         AddIoc(facts, ReportIocKind::File, params.serviceBinary, QStringLiteral("service-binary"), operationClass, pid);
         // 3) 创建子进程：子进程映像与命令行归到子进程。
@@ -258,7 +272,17 @@ namespace
         // 4) 对象：按文件、进程映像、注册表、服务、URL、主机、模块、子进程顺序取第一个非空值；协议记录不作为对象。
         const auto hostText = port.isEmpty() || params.networkHost.isEmpty()
             ? params.networkHost : params.networkHost + QLatin1Char(':') + port; // 主机与端口。
-        QString target = !params.filePath.isEmpty() ? params.filePath
+        const auto remoteText = params.remoteAddress.isEmpty() || !params.remotePort ? params.remoteAddress
+            : params.remoteAddress + QLatin1Char(':') + QString::number(*params.remotePort); // 套接字对端。
+        const auto shellText = (params.shellVerb.isEmpty() ? QString() : params.shellVerb + QLatin1Char(' ')) + params.shellFile
+            + (params.shellParameters.isEmpty() ? QString() : QLatin1Char(' ') + params.shellParameters); // 外壳启动：动作、文件与参数。
+        QString target = !params.url.isEmpty() ? params.url
+            : !remoteText.isEmpty() ? remoteText
+            : !params.shellFile.isEmpty() ? shellText
+            : !params.mutexName.isEmpty() ? params.mutexName
+            : family == QLatin1String("file-rename") && !params.fileSourcePath.isEmpty()
+                ? params.fileSourcePath + QStringLiteral(" → ") + params.filePath
+            : !params.filePath.isEmpty() ? params.filePath
             : !params.application.isEmpty() ? params.application
             : !registry.isEmpty() ? registry
             : !params.serviceName.isEmpty() ? params.serviceName
@@ -269,6 +293,10 @@ namespace
         if (target.isEmpty() && !IsEncodedProtocol(api.detailText))
         {
             target = api.detailText.trimmed().left(kDetailTextLimit);
+        }
+        if (family == QLatin1String("registry-write") && !registry.isEmpty() && !params.registryData.isEmpty())
+        {
+            target = registry + QStringLiteral(" = ") + params.registryData; // 写入的数据直接跟在值名后面。
         }
         facts.event.target = target;
 
@@ -288,6 +316,15 @@ namespace
         else if (family == QLatin1String("service-control"))
         {
             TakeRelevanceFrom(facts, ReportIocKind::Service, ReportRelevanceLevel::Routine, QStringLiteral("service-query"));
+        }
+        else if (family == QLatin1String("mutex-create"))
+        {
+            TakeRelevanceFrom(facts, ReportIocKind::Mutex, ReportRelevanceLevel::Routine, QStringLiteral("empty"));
+        }
+        else if (family == QLatin1String("token-privilege") || family == QLatin1String("com-create"))
+        {
+            // 启用特权、创建 COM 对象本身很常见；敏感的特权与组件由规则单独命中。
+            MarkRoutine(facts, QStringLiteral("other-event"));
         }
         else if (family == QLatin1String("process-query") || family == QLatin1String("process-enumeration")
             || family == QLatin1String("system-query"))

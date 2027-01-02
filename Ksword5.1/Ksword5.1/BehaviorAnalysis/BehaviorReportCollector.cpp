@@ -288,6 +288,29 @@ namespace
         return found;
     }
 
+    // DetailsFrom：归档的进程详情转成报告字段；没有详情时返回 known 为 false 的空值。
+    ReportProcessDetails DetailsFrom(const Ksword::Evidence::CapturedProcessDetailsPtr& source)
+    {
+        ReportProcessDetails details; // 报告字段。
+        if (!source)
+        {
+            return details;
+        }
+        details.known = true;
+        details.commandLineKnown = source->commandLine.has_value();
+        details.commandLine = QString::fromStdString(source->commandLine.value_or(std::string()));
+        details.commandLineTruncated = source->commandLineTruncated;
+        details.parentPid = source->parentPid;
+        details.parentCreation = source->parentCreation;
+        details.parentImagePath = QString::fromStdString(source->parentImagePath);
+        details.user = QString::fromStdString(source->user.empty() ? source->userSid : source->user); // 名称查不到时用 SID。
+        details.integrity = QString::fromStdString(source->integrity);
+        details.elevated = source->elevated;
+        details.sessionId = source->sessionId;
+        details.architecture = QString::fromStdString(source->architecture);
+        return details;
+    }
+
     // FillTarget：目标来自 API 计划 → ETW 计划 → 启动回执 → 进程树最早的根。
     void FillTarget(const SegmentSnapshot& snapshot, const json::JsonValue& apiPlan, const json::JsonValue& etwPlan,
         const json::JsonValue& startup, ReportTarget& target)
@@ -302,6 +325,7 @@ namespace
                 target.pid = Pid32(U64(*image, "pid").value_or(0));
                 target.creation = U64(*image, "creationFileTime").value_or(0);
                 target.imagePath = ReportMetadataText(*image, "imagePath");
+                target.details = DetailsFrom(Ksword::Evidence::ReadCapturedProcessDetails(image->find("details")));
                 target.source = QStringLiteral("api-plan");
             }
             else if (ReportMetadataText(apiPlan, "archiveSource") == QLatin1String("cooperative-pipe")
@@ -365,6 +389,13 @@ namespace
             if (const auto* image = FindImage(snapshot.processImages, target.pid, target.creation))
             {
                 target.imagePath = QString::fromStdString(image->imagePath);
+            }
+        }
+        if (!target.details.known && target.pid != 0)
+        {
+            if (const auto* image = FindImage(snapshot.processImages, target.pid, target.creation))
+            {
+                target.details = DetailsFrom(image->details); // 计划里没有时用记录里保存的详情。
             }
         }
         target.name = QString::fromStdString(Ksword::Evidence::CapturedImageName(target.imagePath.toStdString()));
@@ -557,6 +588,10 @@ namespace
                 node.name = QString::fromStdString(entry.image->name.empty()
                     ? Ksword::Evidence::CapturedImageName(entry.image->imagePath) : entry.image->name);
             }
+            if (entry.image)
+            {
+                node.details = DetailsFrom(entry.image->details);
+            }
             if (!entry.creations.empty())
             {
                 const auto& creation = entry.creations.begin()->second; // 第一条创建记录。
@@ -567,6 +602,23 @@ namespace
             }
             node.isTarget = data.target.pid != 0 && node.pid == data.target.pid
                 && (data.target.creation == 0 || node.creation == data.target.creation);
+            if (node.isTarget && !node.details.known)
+            {
+                node.details = data.target.details; // 监控目标的详情保存在采集计划里。
+            }
+            // 没有创建记录的进程，用详情里的创建者补父子关系（例如监控目标由同一采样里的进程启动）。
+            if (!node.hasParent && node.details.parentPid != 0 && node.details.parentCreation != 0)
+            {
+                node.hasParent = true;
+                node.parentPid = node.details.parentPid;
+                node.parentCreation = node.details.parentCreation;
+            }
+            // 创建记录里的命令行作为后备：子进程很快退出时查不到它自己的命令行。
+            if (!node.details.commandLineKnown)
+            {
+                node.details.commandLine = collector.commandLineFor(node.pid, node.creation);
+                node.details.commandLineKnown = !node.details.commandLine.isEmpty();
+            }
             const bool uniquePid = instancesPerPid[node.pid] == 1; // PID 是否唯一。
             node.events = collector.eventsFor(node.pid, node.creation, uniquePid);
             const auto exact = hitsPerInstance.find({node.pid, node.creation}); // 精确实例命中。
@@ -703,7 +755,8 @@ ReportData CollectBehaviorReport(const ReportRequest& request, const CancelCheck
     const auto startup = ParseObject(snapshot.apiStartupJson); // 启动回执。
     FillCapture(snapshot, request, apiPlan, etwPlan, startup, collector.firstEventUtc(), data.capture);
     FillTarget(snapshot, apiPlan, etwPlan, startup, data.target);
-    data.target.commandLine = collector.commandLineFor(data.target.pid, data.target.creation);
+    data.target.commandLine = data.target.details.commandLineKnown ? data.target.details.commandLine
+        : collector.commandLineFor(data.target.pid, data.target.creation);
 
     // 5) 规则命中：本次快照的命中，不够时继续读更早的命中页。
     HitAccumulator accumulator; // 命中累积器。

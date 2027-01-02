@@ -56704,6 +56704,20 @@
       "return": {"success": "handler", "error_source": "handler"},
       "binding": {"type_alias": "Wow64SetThreadContextFn", "record": "g_wow64SetThreadContextHook", "original": "g_wow64SetThreadContextOriginal", "hook": "HookedWow64SetThreadContext", "scope": "targets"},
       "wrapper": {"kind": "special", "handler": "HookedWow64SetThreadContext"}
+    },
+    {
+      "id": 1049, "module": "KernelBase.dll", "export": "MoveFileWithProgressW", "category": "File",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "existingFileNamePointer", "type": "LPCWSTR", "direction": "in", "encoding": "utf16", "capture": "handler", "length": null},
+        {"name": "newFileNamePointer", "type": "LPCWSTR", "direction": "in", "encoding": "utf16", "capture": "handler", "length": null},
+        {"name": "progressRoutinePointer", "type": "LPPROGRESS_ROUTINE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "dataPointer", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flagsValue", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "MoveFileWithProgressWFn", "record": "g_moveFileWithProgressWHook", "original": "g_moveFileWithProgressWOriginal", "hook": "HookedMoveFileWithProgressW", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedMoveFileWithProgressW"}
     }
   ]
 }

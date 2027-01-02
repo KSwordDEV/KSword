@@ -146,6 +146,24 @@ std::string ReadPresets(const Evidence::JsonValue* value, bool behavior,
             }
             text.sourceMetadata = *source; // 原摘要、事件选择和未支持分支随目录及每条命中一同保留。
         }
+        else if (row.find("severity") || row.find("mitreTechniqueId"))
+        {
+            // 自有规则的级别与 ATT&CK 编号：与导入规则放在同一位置，界面和报告用同一段代码读取。
+            std::string severity; // 级别原文：high / medium / low / info。
+            std::string technique; // ATT&CK 技术编号，可以没有。
+            if (!behavior || !ReadText(row, "severity", severity) ||
+                (severity != "high" && severity != "medium" && severity != "low" && severity != "info")) {
+                return EntryError("rules-profile-invalid-entry", group, position, "severity");
+            }
+            if (row.find("mitreTechniqueId") && (!ReadText(row, "mitreTechniqueId", technique) || technique.size() < 5 || technique.front() != 'T')) {
+                return EntryError("rules-profile-invalid-entry", group, position, "mitreTechniqueId");
+            }
+            Evidence::JsonObject original{{"severity", Evidence::JsonValue::makeString(severity)}}; // 规则原文里的说明字段。
+            if (!technique.empty()) {
+                original.emplace_back("mitreTechniqueId", Evidence::JsonValue::makeString(technique));
+            }
+            text.sourceMetadata = Evidence::JsonValue::makeObject({{"originalRule", Evidence::JsonValue::makeObject(std::move(original))}});
+        }
         text.evidence = behavior ? "reported-api-return" : "classified-api-observation";
         if (row.find("evidence")) {
             // 外置数据只可选择已登记的证据层级，不开放“注入成功”等效果声明。
@@ -241,7 +259,7 @@ std::string ReadOriginalRules(const Evidence::JsonValue& group, ApiPresetDatabas
     }
     for (const auto& [key, value] : *members)
     {
-        if (key != "document" && key != "displayText")
+        if (key != "document" && key != "displayText" && key != "severityOverrides")
         {
             source.emplace_back(key, value);
         }
@@ -292,7 +310,43 @@ std::string ReadOriginalRules(const Evidence::JsonValue& group, ApiPresetDatabas
             database.sandboxDisplayText.emplace(id, std::move(text));
         }
     }
+    // 产品级别：只接受已有规则与四个级别原文，写错编号时明确报错，不静默失效。
+    if (const auto* overrides = group.find("severityOverrides"))
+    {
+        if (!overrides->asObject())
+        {
+            return "rules-profile-invalid-sandbox-severity";
+        }
+        for (const auto& [id, value] : *overrides->asObject())
+        {
+            std::string severity; // 产品采用的级别。
+            if (!database.sandboxOriginalRuleIds.contains(id) || !value.tryGetString(severity) ||
+                (severity != "high" && severity != "medium" && severity != "low" && severity != "info"))
+            {
+                return "rules-profile-invalid-sandbox-severity/" + id;
+            }
+            database.sandboxSeverity.emplace(id, std::move(severity));
+        }
+    }
     return {};
+}
+
+// RuleWithProductSeverity：返回命中说明里的规则原文；规则文件调整过级别时写入产品级别，原级别另存为 sourceSeverity。
+Evidence::JsonValue RuleWithProductSeverity(const ApiPresetDatabase& database, const SandboxBehaviorRule& rule)
+{
+    const auto found = database.sandboxSeverity.find(rule.identity().id); // 产品级别。
+    const auto* fields = rule.originalRule().asObject(); // 原规则全部字段。
+    if (found == database.sandboxSeverity.end() || !fields)
+    {
+        return rule.originalRule();
+    }
+    Evidence::JsonObject adjusted; // 改过级别的副本，其余字段逐项保留。
+    for (const auto& [key, value] : *fields)
+    {
+        adjusted.emplace_back(key, key == "severity" ? Evidence::JsonValue::makeString(found->second) : value);
+    }
+    adjusted.emplace_back("sourceSeverity", Evidence::JsonValue::makeString(rule.identity().severity));
+    return Evidence::JsonValue::makeObject(std::move(adjusted));
 }
 
 // 只有True才构造行为说明，原名称/释义/条件依据与source沿共享文档发布，Unknown不进入命中列表。
@@ -317,7 +371,7 @@ ApiPresetBehavior OriginalBehavior(const ApiPresetDatabase& database, const Sand
     source.emplace_back("id", V::makeString(behavior.sourceId));
     source.emplace_back("ruleId", V::makeString(identity.id));
     source.emplace_back("scope", V::makeString(behavior.sourceScope));
-    source.emplace_back("originalRule", match.rule->originalRule());
+    source.emplace_back("originalRule", RuleWithProductSeverity(database, *match.rule));
     behavior.sourceMetadata = V::makeObject(std::move(source));
     Evidence::JsonArray basis;
     basis.reserve(match.basis.size());
@@ -402,12 +456,73 @@ bool NeedsTypedQualification(const std::string_view id)
         id == "rwx-memory-protection-change";
 }
 
+// QualifyCrossProcess：注入类规则的资格核对。
+// 传入 event：api.call 事件。传出：以进程、线程、内存为目标的调用返回核对结论；其它调用返回空，按原规则发布。
+std::optional<ApiTypedQualification> QualifyCrossProcess(const SandboxRuleEvent& event)
+{
+    ApiTypedInput input(event); // 读取字段并记录依据。
+    const auto family = input.Text("api.family").value_or(""); // API 分类。
+    if (family == "module-load")
+    {
+        // LoadLibrary 只能加载到调用方自己的进程，单凭它不能说明 DLL 注入。
+        return ApiTypedQualification{Truth::False, "module-load-into-own-process", std::move(input.basis)};
+    }
+    const bool targeted = family.starts_with("memory-") || family.starts_with("thread-") || family == "section-map" ||
+        family == "apc-queue" || family == "context-read" || family == "context-restore-request"; // 以进程或线程为目标。
+    if (!targeted)
+    {
+        return std::nullopt;
+    }
+    const auto actorPid = input.Integer("actor.pid"); // 调用方。
+    const auto actorCreation = input.Integer("actor.creationFileTime");
+    const auto targetPid = input.Integer("target.pid"); // 目标。
+    const auto targetCreation = input.Integer("target.creationFileTime");
+    if (!actorPid || !actorCreation || !targetPid || !targetCreation)
+    {
+        return ApiTypedQualification{Truth::Unknown, "caller-and-target-instances-not-collected", std::move(input.basis)};
+    }
+    const bool other = *actorPid != *targetPid; // PID 相同而创建时间不同说明身份矛盾，同样不发布。
+    return ApiTypedQualification{other ? Truth::True : Truth::False,
+        other ? "distinct-caller-and-target-processes" : "same-process-or-inconsistent-identity", std::move(input.basis)};
+}
+
+// QualifyDebugRegisterRead：调试寄存器检查规则的资格核对。
+// 传入 event：api.call 事件。传出：读取线程上下文的调用按请求标志给出结论；其它调用返回空，按原规则发布。
+std::optional<ApiTypedQualification> QualifyDebugRegisterRead(const SandboxRuleEvent& event)
+{
+    ApiTypedInput input(event); // 读取字段并记录依据。
+    if (input.Text("api.family").value_or("") != "context-read")
+    {
+        return std::nullopt;
+    }
+    // .NET 等运行时会用控制寄存器标志反复读取自身线程，只有请求 DR0–DR7 才属于断点检查。
+    constexpr std::uint64_t debugRegisters = 0x10; // CONTEXT_DEBUG_REGISTERS 去掉架构位后的标志，x86 与 x64 相同。
+    const auto flags = input.Integer("context.requestedFlags"); // 调用前读到的请求标志。
+    if (!flags)
+    {
+        return ApiTypedQualification{Truth::Unknown, "requested-context-flags-not-collected", std::move(input.basis)};
+    }
+    const bool requested = (*flags & debugRegisters) != 0; // 是否请求调试寄存器。
+    return ApiTypedQualification{requested ? Truth::True : Truth::False,
+        requested ? "debug-registers-requested" : "debug-registers-not-requested", std::move(input.basis)};
+}
+
 std::optional<ApiTypedQualification> QualifyApiSourceMatch(const SandboxRuleMatch& match,
     const SandboxRuleEvent& event)
 {
     if (event.sourceQuality != Quality::Known || event.source != "ksword-api-call-v1" ||
         event.eventTypeQuality != Quality::Known || event.eventType != "api.call") return std::nullopt;
     const auto& id = match.rule->identity().id;
+    // 注入类规则（T1055 及子技术）多按 API 名字匹配，而系统加载器和线程库会对自身进程做同样的调用：
+    // 映射、解除映射、建线程、恢复上下文。只有确认目标是另一个进程实例才发布。
+    if (match.rule->identity().mitreTechniqueId.starts_with("T1055") && !NeedsTypedQualification(id))
+    {
+        return QualifyCrossProcess(event);
+    }
+    if (id == "anti-analysis-debug-register-check-api")
+    {
+        return QualifyDebugRegisterRead(event);
+    }
     const bool memory = id == "process-injection-memory-primitive";
     const bool manualMap = id == "portable-executable-manual-map-injection";
     if (!NeedsTypedQualification(id)) return std::nullopt;
@@ -489,6 +604,10 @@ void ApplyApiTypedQualification(ApiPresetBehavior& behavior, const ApiTypedQuali
         behavior.titleZh = "已报告可写执行保护修改";
         behavior.summary = "The same typed API packet reports a successful protection change with PAGE_EXECUTE_READWRITE or PAGE_EXECUTE_WRITECOPY as the new base protection.";
         behavior.summaryZh = "同一强类型 API 包报告保护修改成功，新基础保护为 PAGE_EXECUTE_READWRITE 或 PAGE_EXECUTE_WRITECOPY。";
+    } else if (behavior.sourceRuleId == "anti-analysis-debug-register-check-api") {
+        behavior.evidence = "reported-api-return"; // 标题沿用来源规则，依据为同包请求标志。
+    } else if (!NeedsTypedQualification(behavior.sourceRuleId)) {
+        behavior.evidence = "reported-cross-process-request"; // 其它注入类规则保留自己的标题，只提升依据级别。
     } else {
         behavior.evidence = "reported-cross-process-request";
         behavior.title = "Cross-process memory API request";
@@ -616,8 +735,9 @@ ApiPresetReport AnalyzePresetRows(const ApiPresetDatabase& database, std::span<c
                 ruleId = preset.description.ruleId;
             }
         }
-        if (ruleId.empty()) { // 新分类需显式登记后才能进入预置包。
-            return {ApiPresetError::InvalidInput, verifiedClueRows, 0, {}};
+        if (ruleId.empty()) {
+            // 用户保留的旧规则文件可能没有登记新增的 API 分类；归入通用分类，行为规则照常求值，不让整页失败。
+            ruleId = "ksword.api.unlisted-category.v1";
         }
         std::optional<ApiPresetBehavior> behavior;
         std::vector<ApiPresetBehavior> behaviors; // 每条观察的独立全命中列表，不改变原包行数和顺序。

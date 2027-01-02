@@ -261,7 +261,44 @@ inline const ApiMonitorClue* ClassifyApiMonitorCall(const ks::winapi_monitor::Ap
         {L"LoadLibraryW", "module-load", C::Loader, false},
         {L"LoadLibraryExA", "module-load", C::Loader, false},
         {L"LoadLibraryExW", "module-load", C::Loader, false},
-        {L"LdrLoadDll", "module-load", C::Loader, true}
+        {L"LdrLoadDll", "module-load", C::Loader, true},
+        // 文件删除与改名。
+        {L"DeleteFileW", "file-delete", C::File, false},
+        {L"DeleteFileA", "file-delete", C::File, false},
+        {L"MoveFileExW", "file-rename", C::File, false},
+        {L"MoveFileExA", "file-rename", C::File, false},
+        {L"MoveFileWithProgressW", "file-rename", C::File, false},
+        // 注册表新建键、删除键与删除值。
+        {L"RegCreateKeyExW", "registry-create", C::Registry, false, L"advapi32"},
+        {L"RegCreateKeyExA", "registry-create", C::Registry, false, L"advapi32"},
+        {L"RegCreateKeyW", "registry-create", C::Registry, false, L"advapi32"},
+        {L"RegCreateKeyA", "registry-create", C::Registry, false, L"advapi32"},
+        {L"RegDeleteValueW", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteValueA", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteKeyW", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteKeyA", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteKeyExW", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteKeyExA", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteTreeW", "registry-delete", C::Registry, false, L"advapi32"},
+        {L"RegDeleteTreeA", "registry-delete", C::Registry, false, L"advapi32"},
+        // 套接字连接与按地址下载文件。
+        {L"connect", "network-connect", C::Network, false, L"ws2_32"},
+        {L"WSAConnect", "network-connect", C::Network, false, L"ws2_32"},
+        {L"URLDownloadToFileW", "network-download", C::Network, false, L"urlmon"},
+        {L"URLDownloadToFileA", "network-download", C::Network, false, L"urlmon"},
+        // 由外壳启动程序或打开文件。
+        {L"ShellExecuteExW", "process-shell-execute", C::Process, false, L"shell32"},
+        {L"ShellExecuteExA", "process-shell-execute", C::Process, false, L"shell32"},
+        {L"ShellExecuteW", "process-shell-execute", C::Process, false, L"shell32"},
+        {L"ShellExecuteA", "process-shell-execute", C::Process, false, L"shell32"},
+        {L"WinExec", "process-shell-execute", C::Process, false},
+        // 互斥体、DPAPI 解密、令牌特权、COM 类与驱动加载。
+        {L"CreateMutexW", "mutex-create", C::Thread, false},
+        {L"CreateMutexA", "mutex-create", C::Thread, false},
+        {L"CryptUnprotectData", "credential-decrypt", C::Crypto, false, L"crypt32"},
+        {L"AdjustTokenPrivileges", "token-privilege", C::Security, false, L"advapi32"},
+        {L"CoCreateInstance", "com-create", C::Com, false, L"ole32"},
+        {L"NtLoadDriver", "driver-load", C::Registry, true}
     };
     return MatchApiMonitorClue(packet, calls);
 }

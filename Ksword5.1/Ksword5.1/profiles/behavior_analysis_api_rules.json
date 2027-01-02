@@ -18,7 +18,7 @@
       },
       {
         "ruleId": "ksword.api.registry-operation-observed.v1",
-        "predicate": "api.family == \"registry-query\" || api.family == \"registry-write\"",
+        "predicate": "api.family == \"registry-query\" || api.family == \"registry-write\" || api.family == \"registry-create\" || api.family == \"registry-delete\"",
         "summary": "Observed a registry query or value write API.",
         "summaryZh": "观察到注册表查询或值写入 API"
       },
@@ -36,7 +36,7 @@
       },
       {
         "ruleId": "ksword.api.process-start-observed.v1",
-        "predicate": "api.family == \"process-start\"",
+        "predicate": "api.family == \"process-start\" || api.family == \"process-shell-execute\"",
         "summary": "Observed a process creation API.",
         "summaryZh": "观察到进程创建 API"
       },
@@ -48,7 +48,7 @@
       },
       {
         "ruleId": "ksword.api.file-operation-observed.v1",
-        "predicate": "api.family == \"file-open\" || api.family == \"file-copy\" || api.family == \"file-write\"",
+        "predicate": "api.family == \"file-open\" || api.family == \"file-copy\" || api.family == \"file-write\" || api.family == \"file-delete\" || api.family == \"file-rename\"",
         "summary": "Observed a file open, copy or write API.",
         "summaryZh": "观察到文件打开、复制或写入 API"
       },
@@ -60,7 +60,7 @@
       },
       {
         "ruleId": "ksword.api.network-operation-observed.v1",
-        "predicate": "api.family == \"network-name-query\" || api.family == \"network-session\" || api.family == \"network-request\"",
+        "predicate": "api.family == \"network-name-query\" || api.family == \"network-session\" || api.family == \"network-request\" || api.family == \"network-connect\" || api.family == \"network-download\"",
         "summary": "Observed a name resolution, network session or HTTP request API.",
         "summaryZh": "观察到名称解析、网络会话或 HTTP 请求 API"
       },
@@ -75,6 +75,12 @@
         "predicate": "api.family == \"window-hook\" || api.family == \"window-hook-remove\"",
         "summary": "Observed a window hook registration or removal API.",
         "summaryZh": "观察到窗口 Hook 注册或移除 API"
+      },
+      {
+        "ruleId": "ksword.api.system-resource-operation-observed.v1",
+        "predicate": "api.family == \"mutex-create\" || api.family == \"credential-decrypt\" || api.family == \"token-privilege\" || api.family == \"com-create\" || api.family == \"driver-load\"",
+        "summary": "Observed a mutex, credential, privilege, COM or driver API.",
+        "summaryZh": "观察到互斥体、凭据、特权、COM 或驱动 API"
       }
     ],
     "by-category": [
@@ -269,18 +275,94 @@
         "predicate": "api.family == \"window-hook-remove\"",
         "summary": "Observed a window hook removal API.",
         "summaryZh": "观察到窗口 Hook 移除 API"
+      },
+      {
+        "ruleId": "ksword.api.file-delete-observed.v1",
+        "predicate": "api.family == \"file-delete\"",
+        "summary": "Observed a file delete API.",
+        "summaryZh": "观察到文件删除 API"
+      },
+      {
+        "ruleId": "ksword.api.file-rename-observed.v1",
+        "predicate": "api.family == \"file-rename\"",
+        "summary": "Observed a file rename or move API.",
+        "summaryZh": "观察到文件改名或移动 API"
+      },
+      {
+        "ruleId": "ksword.api.registry-create-observed.v1",
+        "predicate": "api.family == \"registry-create\"",
+        "summary": "Observed a registry key create API.",
+        "summaryZh": "观察到注册表键新建或打开 API"
+      },
+      {
+        "ruleId": "ksword.api.registry-delete-observed.v1",
+        "predicate": "api.family == \"registry-delete\"",
+        "summary": "Observed a registry key or value delete API.",
+        "summaryZh": "观察到注册表键或值删除 API"
+      },
+      {
+        "ruleId": "ksword.api.network-connect-observed.v1",
+        "predicate": "api.family == \"network-connect\"",
+        "summary": "Observed a socket connect API.",
+        "summaryZh": "观察到套接字连接 API"
+      },
+      {
+        "ruleId": "ksword.api.network-download-observed.v1",
+        "predicate": "api.family == \"network-download\"",
+        "summary": "Observed a URL download API.",
+        "summaryZh": "观察到按网址下载文件 API"
+      },
+      {
+        "ruleId": "ksword.api.process-shell-execute-observed.v1",
+        "predicate": "api.family == \"process-shell-execute\"",
+        "summary": "Observed a shell execute API.",
+        "summaryZh": "观察到外壳启动 API"
+      },
+      {
+        "ruleId": "ksword.api.mutex-create-observed.v1",
+        "predicate": "api.family == \"mutex-create\"",
+        "summary": "Observed a mutex create API.",
+        "summaryZh": "观察到互斥体创建 API"
+      },
+      {
+        "ruleId": "ksword.api.credential-decrypt-observed.v1",
+        "predicate": "api.family == \"credential-decrypt\"",
+        "summary": "Observed a DPAPI decrypt API.",
+        "summaryZh": "观察到DPAPI 解密 API"
+      },
+      {
+        "ruleId": "ksword.api.token-privilege-observed.v1",
+        "predicate": "api.family == \"token-privilege\"",
+        "summary": "Observed a token privilege adjustment API.",
+        "summaryZh": "观察到令牌特权调整 API"
+      },
+      {
+        "ruleId": "ksword.api.com-create-observed.v1",
+        "predicate": "api.family == \"com-create\"",
+        "summary": "Observed a COM object create API.",
+        "summaryZh": "观察到COM 对象创建 API"
+      },
+      {
+        "ruleId": "ksword.api.driver-load-observed.v1",
+        "predicate": "api.family == \"driver-load\"",
+        "summary": "Observed a driver load API.",
+        "summaryZh": "观察到驱动加载 API"
       }
     ]
   },
   "behaviorRules": [
     {
       "ruleId": "ksword.behavior.win32-debugger-present.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "(api.name == \"IsDebuggerPresent\" || api.name == \"CheckRemoteDebuggerPresent\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && process.debuggerPresent == 1u64",
       "summary": "The debugger query reports a debugger attached to the queried process.",
       "summaryZh": "调试器状态查询返回：所查询进程有调试器附加"
     },
     {
       "ruleId": "ksword.behavior.win32-debugger-absent.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "(api.name == \"IsDebuggerPresent\" || api.name == \"CheckRemoteDebuggerPresent\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && process.debuggerPresent == 0u64",
       "summary": "The debugger query reports no debugger attached to the queried process.",
       "summaryZh": "调试器状态查询返回：所查询进程无调试器附加"
@@ -305,36 +387,48 @@
     },
     {
       "ruleId": "ksword.behavior.process-debug-port-zero.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQueryInformationProcess\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.statusDomain == \"ntstatus\" && result.succeeded && process.informationClass == 7u64 && process.debugQueryOutputValid == 1u64 && (process.debugQueryOutputBits == 32u64 || process.debugQueryOutputBits == 64u64) && process.debugQueryOutput == 0u64",
       "summary": "ProcessDebugPort returned a captured zero pointer-sized value.",
       "summaryZh": "ProcessDebugPort 返回了已采集的指针宽度零值"
     },
     {
       "ruleId": "ksword.behavior.process-debug-port-nonzero.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQueryInformationProcess\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.statusDomain == \"ntstatus\" && result.succeeded && process.informationClass == 7u64 && process.debugQueryOutputValid == 1u64 && (process.debugQueryOutputBits == 32u64 || process.debugQueryOutputBits == 64u64) && process.debugQueryOutput != 0u64",
       "summary": "ProcessDebugPort returned a captured nonzero pointer-sized value.",
       "summaryZh": "ProcessDebugPort 返回了已采集的指针宽度非零值"
     },
     {
       "ruleId": "ksword.behavior.process-debug-object-zero.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQueryInformationProcess\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.statusDomain == \"ntstatus\" && result.succeeded && process.informationClass == 30u64 && process.debugQueryOutputValid == 1u64 && (process.debugQueryOutputBits == 32u64 || process.debugQueryOutputBits == 64u64) && process.debugQueryOutput == 0u64",
       "summary": "ProcessDebugObjectHandle returned a captured zero pointer-sized value.",
       "summaryZh": "ProcessDebugObjectHandle 返回了已采集的指针宽度零值"
     },
     {
       "ruleId": "ksword.behavior.process-debug-object-nonzero.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQueryInformationProcess\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.statusDomain == \"ntstatus\" && result.succeeded && process.informationClass == 30u64 && process.debugQueryOutputValid == 1u64 && (process.debugQueryOutputBits == 32u64 || process.debugQueryOutputBits == 64u64) && process.debugQueryOutput != 0u64",
       "summary": "ProcessDebugObjectHandle returned a captured nonzero pointer-sized value.",
       "summaryZh": "ProcessDebugObjectHandle 返回了已采集的指针宽度非零值"
     },
     {
       "ruleId": "ksword.behavior.process-debug-flags-zero.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQueryInformationProcess\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.statusDomain == \"ntstatus\" && result.succeeded && process.informationClass == 31u64 && process.debugQueryOutputValid == 1u64 && process.debugQueryOutputBits == 32u64 && process.debugQueryOutput == 0u64",
       "summary": "ProcessDebugFlags returned ULONG zero with the NoDebugInherit bit clear.",
       "summaryZh": "ProcessDebugFlags 返回 ULONG 零值，NoDebugInherit 位未置位"
     },
     {
       "ruleId": "ksword.behavior.process-debug-flags-nonzero.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQueryInformationProcess\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.statusDomain == \"ntstatus\" && result.succeeded && process.informationClass == 31u64 && process.debugQueryOutputValid == 1u64 && process.debugQueryOutputBits == 32u64 && process.debugQueryOutput != 0u64",
       "summary": "ProcessDebugFlags returned a nonzero ULONG.",
       "summaryZh": "ProcessDebugFlags 返回非零 ULONG"
@@ -413,66 +507,88 @@
     },
     {
       "ruleId": "ksword.behavior.vm-software-registry-query-returned.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.family == \"registry-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (registry.pathLower == @\"hklm\\software\\vmware, inc.\\vmware tools\" || registry.pathLower == @\"hklm\\software\\oracle\\virtualbox guest additions\" || registry.pathLower == @\"hklm\\software\\microsoft\\virtual machine\\guest\\parameters\")",
       "summary": "A query/open of a virtualization guest software registry key reported success.",
       "summaryZh": "虚拟化来宾软件相关注册表项查询或打开报告成功"
     },
     {
       "ruleId": "ksword.behavior.vm-software-registry-query-rejected.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.family == \"registry-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && !result.succeeded && result.statusDomain == \"lstatus\" && result.status != 0u64 && (registry.pathLower == @\"hklm\\software\\vmware, inc.\\vmware tools\" || registry.pathLower == @\"hklm\\software\\oracle\\virtualbox guest additions\" || registry.pathLower == @\"hklm\\software\\microsoft\\virtual machine\\guest\\parameters\")",
       "summary": "A query/open targeting a virtualization guest software registry key reported a nonzero status.",
       "summaryZh": "针对虚拟化来宾软件注册表项的查询或打开报告非零状态"
     },
     {
       "ruleId": "ksword.behavior.vm-service-registry-query-returned.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.family == \"registry-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vmtools\" || registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vmmouse\" || registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vboxguest\" || registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vboxservice\")",
       "summary": "A query/open of a virtualization related service registry key reported success.",
       "summaryZh": "虚拟化相关服务注册表项查询或打开报告成功"
     },
     {
       "ruleId": "ksword.behavior.vm-service-registry-query-rejected.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.family == \"registry-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && !result.succeeded && result.statusDomain == \"lstatus\" && result.status != 0u64 && (registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vmtools\" || registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vmmouse\" || registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vboxguest\" || registry.pathLower == @\"hklm\\system\\currentcontrolset\\services\\vboxservice\")",
       "summary": "A virtualization related service registry query/open reported failure.",
       "summaryZh": "虚拟化相关服务注册表项查询或打开报告失败"
     },
     {
       "ruleId": "ksword.behavior.vm-acpi-registry-query-returned.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.family == \"registry-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (registry.pathLower == @\"hklm\\hardware\\acpi\\dsdt\\vbox__\" || registry.pathLower == @\"hklm\\hardware\\acpi\\fadt\\vbox__\" || registry.pathLower == @\"hklm\\hardware\\acpi\\rsdt\\vbox__\")",
       "summary": "An open/query of an ACPI registry key associated with a virtualization vendor reported success.",
       "summaryZh": "虚拟化厂商相关 ACPI 注册表项打开或查询报告成功"
     },
     {
       "ruleId": "ksword.behavior.vm-acpi-registry-query-rejected.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.family == \"registry-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && !result.succeeded && result.statusDomain == \"lstatus\" && result.status != 0u64 && (registry.pathLower == @\"hklm\\hardware\\acpi\\dsdt\\vbox__\" || registry.pathLower == @\"hklm\\hardware\\acpi\\fadt\\vbox__\" || registry.pathLower == @\"hklm\\hardware\\acpi\\rsdt\\vbox__\")",
       "summary": "An open/query targeting a virtualization associated ACPI registry key reported failure.",
       "summaryZh": "针对虚拟化相关 ACPI 注册表项的打开或查询报告失败"
     },
     {
       "ruleId": "ksword.behavior.instrumentation-module-query-present.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "(api.name == \"GetModuleHandleW\" || api.name == \"GetModuleHandleA\") && api.family == \"module-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (module.nameLower == \"sbiedll.dll\" || module.nameLower == \"vboxhook.dll\")",
       "summary": "An exact query for an instrumentation/virtualization related module name returned a module handle.",
       "summaryZh": "按精确名称查询隔离或虚拟化相关模块并返回模块句柄"
     },
     {
       "ruleId": "ksword.behavior.instrumentation-module-query-null.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "(api.name == \"GetModuleHandleW\" || api.name == \"GetModuleHandleA\") && api.family == \"module-query\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && !result.succeeded && (module.nameLower == \"sbiedll.dll\" || module.nameLower == \"vboxhook.dll\")",
       "summary": "An exact query for an instrumentation/virtualization related module name returned null.",
       "summaryZh": "按精确名称查询隔离或虚拟化相关模块并返回空句柄"
     },
     {
       "ruleId": "ksword.behavior.virtualization-service-open-returned.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "(api.name == \"OpenServiceW\" || api.name == \"OpenServiceA\") && api.family == \"service-control\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (service.nameLower == \"vmtools\" || service.nameLower == \"vboxservice\")",
       "summary": "An open of an exact virtualization guest service name returned a service handle.",
       "summaryZh": "打开精确虚拟化来宾服务名并返回服务句柄"
     },
     {
       "ruleId": "ksword.behavior.virtualization-service-open-rejected.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "(api.name == \"OpenServiceW\" || api.name == \"OpenServiceA\") && api.family == \"service-control\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && !result.succeeded && result.status != 0u64 && (service.nameLower == \"vmtools\" || service.nameLower == \"vboxservice\")",
       "summary": "An open of an exact virtualization guest service name failed.",
       "summaryZh": "打开精确虚拟化来宾服务名失败"
     },
     {
       "ruleId": "ksword.behavior.process-enumeration-returned.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1057",
       "predicate": "api.family == \"process-enumeration\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded",
       "summary": "A process enumeration step reported success.",
       "summaryZh": "一次进程枚举步骤报告成功"
@@ -491,126 +607,168 @@
     },
     {
       "ruleId": "ksword.behavior.system-process-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1057",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && system.informationClass == 5u64",
       "summary": "A SystemProcessInformation query reported NT success.",
       "summaryZh": "SystemProcessInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-module-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1082",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && system.informationClass == 11u64",
       "summary": "A SystemModuleInformation query reported NT success.",
       "summaryZh": "SystemModuleInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-firmware-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && system.informationClass == 76u64",
       "summary": "A SystemFirmwareTableInformation query reported NT success.",
       "summaryZh": "SystemFirmwareTableInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-kernel-debugger-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1622",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && result.statusDomain == \"ntstatus\" && system.informationClass == 35u64",
       "summary": "A SystemKernelDebuggerInformation query reported NT success.",
       "summaryZh": "SystemKernelDebuggerInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-hypervisor-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && result.statusDomain == \"ntstatus\" && system.informationClass == 91u64",
       "summary": "A SystemHypervisorInformation query reported NT success.",
       "summaryZh": "SystemHypervisorInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-code-integrity-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1082",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && result.statusDomain == \"ntstatus\" && system.informationClass == 103u64",
       "summary": "A SystemCodeIntegrityInformation query reported NT success.",
       "summaryZh": "SystemCodeIntegrityInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-hypervisor-detail-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1497.001",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && result.statusDomain == \"ntstatus\" && system.informationClass == 159u64",
       "summary": "A SystemHypervisorDetailInformation query reported NT success.",
       "summaryZh": "SystemHypervisorDetailInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.system-isolated-user-mode-information-query.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1082",
       "predicate": "api.name == \"NtQuerySystemInformation\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && result.statusDomain == \"ntstatus\" && system.informationClass == 165u64",
       "summary": "A SystemIsolatedUserModeInformation query reported NT success.",
       "summaryZh": "SystemIsolatedUserModeInformation 查询报告 NT 成功"
     },
     {
       "ruleId": "ksword.behavior.autorun-registry-write-returned.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1547.001",
       "predicate": "(api.name == \"RegSetKeyValueW\" || api.name == \"RegSetKeyValueA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (registry.pathLower == @\"hkcu\\software\\microsoft\\windows\\currentversion\\run\" || registry.pathLower == @\"hklm\\software\\microsoft\\windows\\currentversion\\run\" || registry.pathLower == @\"hkcu\\software\\microsoft\\windows\\currentversion\\runonce\" || registry.pathLower == @\"hklm\\software\\microsoft\\windows\\currentversion\\runonce\") && registry.valueName != \"\"",
       "summary": "A value write to an exact Run/RunOnce key reported success.",
       "summaryZh": "向精确 Run／RunOnce 键写值报告成功"
     },
     {
       "ruleId": "ksword.behavior.autorun-registry-write-rejected.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1547.001",
       "predicate": "(api.name == \"RegSetKeyValueW\" || api.name == \"RegSetKeyValueA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && !result.succeeded && result.status != 0u64 && (registry.pathLower == @\"hkcu\\software\\microsoft\\windows\\currentversion\\run\" || registry.pathLower == @\"hklm\\software\\microsoft\\windows\\currentversion\\run\" || registry.pathLower == @\"hkcu\\software\\microsoft\\windows\\currentversion\\runonce\" || registry.pathLower == @\"hklm\\software\\microsoft\\windows\\currentversion\\runonce\") && registry.valueName != \"\"",
       "summary": "A value write targeting an exact Run/RunOnce key reported failure.",
       "summaryZh": "针对精确 Run／RunOnce 键的值写入报告失败"
     },
     {
       "ruleId": "ksword.behavior.winlogon-startup-value-write.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1547.004",
       "predicate": "(api.name == \"RegSetKeyValueW\" || api.name == \"RegSetKeyValueA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (registry.pathLower == @\"hklm\\software\\microsoft\\windows nt\\currentversion\\winlogon\" || registry.pathLower == @\"hkcu\\software\\microsoft\\windows nt\\currentversion\\winlogon\") && (registry.valueNameLower == \"shell\" || registry.valueNameLower == \"userinit\")",
       "summary": "A write to the Winlogon Shell/Userinit value reported success.",
       "summaryZh": "写入 Winlogon Shell／Userinit 值报告成功"
     },
     {
       "ruleId": "ksword.behavior.appinit-value-write.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1546.010",
       "predicate": "(api.name == \"RegSetKeyValueW\" || api.name == \"RegSetKeyValueA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && registry.pathLower == @\"hklm\\software\\microsoft\\windows nt\\currentversion\\windows\" && (registry.valueNameLower == \"appinit_dlls\" || registry.valueNameLower == \"loadappinit_dlls\")",
       "summary": "An AppInit DLL configuration value write reported success.",
       "summaryZh": "AppInit DLL 配置值写入报告成功"
     },
     {
       "ruleId": "ksword.behavior.service-image-registry-write.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1543.003",
       "predicate": "(api.name == \"RegSetKeyValueW\" || api.name == \"RegSetKeyValueA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && Text.StartsWith(registry.pathLower, @\"hklm\\system\\currentcontrolset\\services\\\") && registry.valueNameLower == \"imagepath\"",
       "summary": "An ImagePath value write below the services registry branch reported success.",
       "summaryZh": "服务注册表分支下的 ImagePath 值写入报告成功"
     },
     {
       "ruleId": "ksword.behavior.taskcache-registry-write.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1053.005",
       "predicate": "(api.name == \"RegSetKeyValueW\" || api.name == \"RegSetKeyValueA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (Text.StartsWith(registry.pathLower, @\"hklm\\software\\microsoft\\windows nt\\currentversion\\schedule\\taskcache\\tree\\\") || Text.StartsWith(registry.pathLower, @\"hklm\\software\\microsoft\\windows nt\\currentversion\\schedule\\taskcache\\tasks\\\")) && registry.valueName != \"\"",
       "summary": "A write below a TaskCache registry branch reported success.",
       "summaryZh": "TaskCache 注册表分支下的值写入报告成功"
     },
     {
       "ruleId": "ksword.behavior.automatic-service-create-returned.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1543.003",
       "predicate": "(api.name == \"CreateServiceW\" || api.name == \"CreateServiceA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && service.startType == 2u64 && service.name != \"\" && service.binaryPath != \"\"",
       "summary": "Creation of an automatically started service returned a service handle with a decoded name and binary path.",
       "summaryZh": "创建自动启动服务返回服务句柄，并解码到名称和二进制路径"
     },
     {
       "ruleId": "ksword.behavior.service-create-returned.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1543.003",
       "predicate": "(api.name == \"CreateServiceW\" || api.name == \"CreateServiceA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && service.name != \"\" && service.binaryPath != \"\"",
       "summary": "Service creation returned a service handle with a decoded name and binary path.",
       "summaryZh": "创建服务返回服务句柄，并解码到名称和二进制路径"
     },
     {
       "ruleId": "ksword.behavior.service-start-request-returned.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1569.002",
       "predicate": "(api.name == \"StartServiceW\" || api.name == \"StartServiceA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded",
       "summary": "A service start request reported success.",
       "summaryZh": "服务启动请求报告成功"
     },
     {
       "ruleId": "ksword.behavior.service-delete-request-returned.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1489",
       "predicate": "api.name == \"DeleteService\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded",
       "summary": "DeleteService reported successful marking for deletion.",
       "summaryZh": "DeleteService 报告成功标记删除"
     },
     {
       "ruleId": "ksword.behavior.service-config-change-returned.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1543.003",
       "predicate": "(api.name == \"ChangeServiceConfigW\" || api.name == \"ChangeServiceConfigA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded",
       "summary": "A service configuration change reported success.",
       "summaryZh": "服务配置修改报告成功"
     },
     {
       "ruleId": "ksword.behavior.task-tool-process-created.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1053.005",
       "predicate": "api.family == \"process-start\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && process.applicationBaseLower == \"schtasks.exe\"",
       "summary": "CreateProcess reported success for an application argument named schtasks.exe.",
       "summaryZh": "CreateProcess 对应用参数名为 schtasks.exe 的请求报告成功"
     },
     {
       "ruleId": "ksword.behavior.script-host-process-created.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1059",
       "predicate": "api.family == \"process-start\" && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded && (process.applicationBaseLower == \"powershell.exe\" || process.applicationBaseLower == \"pwsh.exe\" || process.applicationBaseLower == \"wscript.exe\" || process.applicationBaseLower == \"cscript.exe\")",
       "summary": "CreateProcess reported success for an application argument named as a script host.",
       "summaryZh": "CreateProcess 对应用参数名为脚本宿主的请求报告成功"
@@ -689,6 +847,8 @@
     },
     {
       "ruleId": "ksword.behavior.http-send-returned.v1",
+      "severity": "info",
+      "mitreTechniqueId": "T1071.001",
       "predicate": "(api.name == \"WinHttpSendRequest\" || api.name == \"HttpSendRequestW\" || api.name == \"HttpSendRequestA\") && evidence.format == \"api-typed-return-v1\" && evidence.phase == \"return\" && result.succeeded",
       "summary": "An HTTP send API returned true.",
       "summaryZh": "HTTP 发送 API 返回真"
@@ -707,6 +867,8 @@
     },
     {
       "ruleId": "ksword.behavior.self-image-write-prefix.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1055",
       "predicate": "api.family == \"memory-write\" && evidence.format == \"AAIP1\" && result.succeeded && target.sameProcess && target.stable && memory.completedBytes > 0u64 && memory.mappingPrefixBytes > 0u64 && memory.type == 0x1000000u64 && isKnown(memory.allocationBase)",
       "summary": "A successful write reported a nonempty completed prefix whose post-call mapping is MEM_IMAGE in the same process.",
       "summaryZh": "成功写入的实际完成前缀在原调用后查询为自身 MEM_IMAGE 映射"
@@ -727,6 +889,8 @@
     },
     {
       "ruleId": "ksword.behavior.cross-process-apc-accepted-request.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1055.004",
       "evidence": "reported-cross-process-request",
       "predicate": "api.family == \"apc-queue\" && evidence.format == \"AAAP1\" && evidence.phase == \"return\" && result.succeeded && target.stable && isKnown(actor.creationFileTime) && isKnown(target.creationFileTime) && isKnown(target.threadCreationFileTime) && actor.pid != target.pid && apc.requestedRoutine != 0u64",
       "summary": "Reported acceptance of an APC request for a stable, separately identified process and thread.",
@@ -734,6 +898,8 @@
     },
     {
       "ruleId": "ksword.behavior.cross-process-context-accepted-request.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1055.003",
       "evidence": "reported-cross-process-request",
       "predicate": "api.family == \"thread-context\" && evidence.format == \"AACT1\" && evidence.phase == \"return\" && result.succeeded && target.stable && isKnown(actor.creationFileTime) && isKnown(target.creationFileTime) && isKnown(target.threadCreationFileTime) && actor.pid != target.pid && context.requestedIp != 0u64",
       "summary": "Reported acceptance of another process thread's context request with a collected requested IP.",
@@ -741,10 +907,92 @@
     },
     {
       "ruleId": "ksword.behavior.cross-process-executable-map-return-candidate.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1055",
       "evidence": "reported-cross-process-request",
       "predicate": "api.family == \"section-map\" && evidence.format == \"AASM1\" && evidence.phase == \"return\" && result.succeeded && target.stable && isKnown(actor.creationFileTime) && isKnown(target.creationFileTime) && actor.pid != target.pid && isKnown(map.outputBase) && map.outputBytes > 0u64 && ((map.requestedProtection & 0xffu64) == 0x10u64 || (map.requestedProtection & 0xffu64) == 0x20u64 || (map.requestedProtection & 0xffu64) == 0x40u64 || (map.requestedProtection & 0xffu64) == 0x80u64)",
       "summary": "Reported successful mapping into another stable process with requested executable protection and a collected mapped range.",
       "summaryZh": "原包报告向另一稳定进程按可执行保护请求映射成功且采到范围"
+    },
+    {
+      "ruleId": "ksword.behavior.debug-privilege-enabled.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1134",
+      "predicate": "api.family == \"token-privilege\" && evidence.phase == \"return\" && result.succeeded && Text.Contains(token.enabledPrivileges, \"20\")",
+      "summary": "Enabled SeDebugPrivilege, which allows opening other processes for reading and writing.",
+      "summaryZh": "启用 SeDebugPrivilege，可以读写其他进程"
+    },
+    {
+      "ruleId": "ksword.behavior.load-driver-privilege-enabled.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1543.003",
+      "predicate": "api.family == \"token-privilege\" && evidence.phase == \"return\" && result.succeeded && Text.Contains(token.enabledPrivileges, \"10\")",
+      "summary": "Enabled SeLoadDriverPrivilege, which allows loading kernel drivers.",
+      "summaryZh": "启用 SeLoadDriverPrivilege，可以加载内核驱动"
+    },
+    {
+      "ruleId": "ksword.behavior.native-driver-loaded.v1",
+      "severity": "high",
+      "mitreTechniqueId": "T1543.003",
+      "predicate": "api.family == \"driver-load\" && evidence.phase == \"return\" && result.succeeded",
+      "summary": "Loaded a kernel driver with NtLoadDriver.",
+      "summaryZh": "用 NtLoadDriver 加载了内核驱动"
+    },
+    {
+      "ruleId": "ksword.behavior.dpapi-data-decrypted.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1555",
+      "predicate": "api.family == \"credential-decrypt\" && evidence.phase == \"return\" && result.succeeded",
+      "summary": "Decrypted DPAPI-protected data. Browsers and system components also use this API.",
+      "summaryZh": "解密了 DPAPI 保护的数据；浏览器和系统组件也会用到这个接口"
+    },
+    {
+      "ruleId": "ksword.behavior.task-scheduler-com-created.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1053.005",
+      "predicate": "api.family == \"com-create\" && evidence.phase == \"return\" && result.succeeded && com.classId == \"{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}\"",
+      "summary": "Created the Task Scheduler COM object.",
+      "summaryZh": "创建了计划任务 COM 对象"
+    },
+    {
+      "ruleId": "ksword.behavior.wmi-locator-created.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1047",
+      "predicate": "api.family == \"com-create\" && evidence.phase == \"return\" && result.succeeded && (com.classId == \"{4590F811-1D3A-11D0-891F-00AA004B2E24}\" || com.classId == \"{76A64158-CB41-11D1-8B02-00600806D9B6}\")",
+      "summary": "Created the WMI locator COM object.",
+      "summaryZh": "创建了 WMI 连接对象"
+    },
+    {
+      "ruleId": "ksword.behavior.url-downloaded-to-file.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1105",
+      "predicate": "api.family == \"network-download\" && evidence.phase == \"return\" && result.succeeded",
+      "summary": "Downloaded a URL directly to a file.",
+      "summaryZh": "把网址内容直接下载成文件"
+    },
+    {
+      "ruleId": "ksword.behavior.elevation-requested-through-shell.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1548.002",
+      "predicate": "api.family == \"process-shell-execute\" && evidence.phase == \"return\" && result.succeeded && Text.Equals(process.shellVerb, \"runas\")",
+      "summary": "Started a program through the shell with an elevation request.",
+      "summaryZh": "通过外壳以管理员身份启动程序"
+    },
+    {
+      "ruleId": "ksword.behavior.script-started-through-shell.v1",
+      "severity": "medium",
+      "mitreTechniqueId": "T1059",
+      "predicate": "api.family == \"process-shell-execute\" && evidence.phase == \"return\" && result.succeeded && (Text.EndsWith(process.shellFile, \"powershell.exe\") || Text.EndsWith(process.shellFile, \"powershell\") || Text.EndsWith(process.shellFile, \"cmd.exe\") || Text.EndsWith(process.shellFile, \"cmd\") || Text.EndsWith(process.shellFile, \"mshta.exe\") || Text.EndsWith(process.shellFile, \"wscript.exe\") || Text.EndsWith(process.shellFile, \"cscript.exe\") || Text.EndsWith(process.shellFile, \".ps1\") || Text.EndsWith(process.shellFile, \".vbs\") || Text.EndsWith(process.shellFile, \".js\") || Text.EndsWith(process.shellFile, \".hta\") || Text.EndsWith(process.shellFile, \".bat\"))",
+      "summary": "Started a script interpreter or script file through the shell.",
+      "summaryZh": "通过外壳启动脚本解释器或脚本文件"
+    },
+    {
+      "ruleId": "ksword.behavior.run-key-value-deleted.v1",
+      "severity": "low",
+      "mitreTechniqueId": "T1112",
+      "predicate": "api.family == \"registry-delete\" && evidence.phase == \"return\" && result.succeeded && Text.Contains(registry.pathLower, \"currentversion\\\\run\") && isKnown(registry.valueName)",
+      "summary": "Deleted a value under a Run autostart key.",
+      "summaryZh": "删除了 Run 自启动键下的值"
     }
   ],
   "sandboxRules": [
@@ -1178,6 +1426,32 @@
     }
   ],
   "sandboxOriginalRules": {
+    "severityOverrides": {
+      "anti-analysis-cpuid-api-observed": "info",
+      "anti-analysis-delay-api-observed": "info",
+      "anti-analysis-input-idle-api-observed": "low",
+      "anti-analysis-parent-process-check-api": "low",
+      "anti-analysis-window-or-tool-check-api": "low",
+      "browser-download-cache-write": "info",
+      "certificate-root-store-registry-change": "medium",
+      "clipboard-collection-api-observed": "low",
+      "com-hijack-persistence": "medium",
+      "dns-query-observed": "info",
+      "download-archive-or-script-stage": "low",
+      "downloaded-file-zone-identifier": "info",
+      "execution-from-downloads-or-staging-path": "medium",
+      "execution-from-user-writable-tree-path": "low",
+      "http-network-activity": "info",
+      "http-proxy-or-tunnel-method": "low",
+      "network-connection": "info",
+      "pcap-dns-query-observed": "info",
+      "pcap-http-request-observed": "info",
+      "registry-change": "info",
+      "screenshot-api-observed": "low",
+      "script-file-drop": "low",
+      "script-interpreter": "low",
+      "tls-or-https-network-activity": "info"
+    },
     "displayText": {
       "static-pe-signature-metadata-present": {
         "title": "PE signature or certificate-table metadata present",

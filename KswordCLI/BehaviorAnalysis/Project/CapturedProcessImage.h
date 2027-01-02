@@ -3,6 +3,7 @@
 #include "../../../shared/evidence/CapturedProcessImage.h"
 #include "../../../shared/evidence/ApiProcessCreateFields.h"
 #include "../../../shared/evidence/ApiNativeProcessCreateFields.h"
+#include "CapturedProcessDetailsQuery.h"
 #include <Windows.h>
 #include <memory>
 
@@ -59,6 +60,7 @@ inline std::optional<Evidence::CapturedProcessImage> CaptureVerifiedProcessImage
         return std::nullopt;
     }
     image.name = Evidence::CapturedImageName(image.imagePath);
+    image.details = QueryCapturedProcessDetails(process, creation); // 同一已核验句柄；查不到的项留空。
     return image.name.empty() ? std::nullopt : std::optional(std::move(image));
 }
 

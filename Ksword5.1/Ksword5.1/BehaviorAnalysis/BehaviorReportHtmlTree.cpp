@@ -386,6 +386,7 @@ namespace
         AppendIocCategory(writer, data, pid, ReportIocKind::Registry, QStringLiteral("registry"), QStringLiteral("c-reg"), QStringLiteral("注册表"));
         AppendIocCategory(writer, data, pid, ReportIocKind::Module, QStringLiteral("modules"), QStringLiteral("c-proc"), QStringLiteral("模块"));
         AppendIocCategory(writer, data, pid, ReportIocKind::Service, QStringLiteral("services"), QStringLiteral("c-svc"), QStringLiteral("服务"));
+        AppendIocCategory(writer, data, pid, ReportIocKind::Mutex, QStringLiteral("mutexes"), QStringLiteral("c-proc"), QStringLiteral("互斥体"));
         AppendRuleCategory(writer, data, pid);
         AppendSelfCategory(writer, data, pid);
     }

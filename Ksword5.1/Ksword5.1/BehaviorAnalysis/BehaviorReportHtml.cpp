@@ -141,6 +141,7 @@ ul.bt-tree li.sev3>details>summary,ul.bt-tree li.sev3>.bt-leaf{color:#a11616}
 ul.bt-tree li.sev2>details>summary,ul.bt-tree li.sev2>.bt-leaf{color:#8a4b00}
 ul.bt-tree li:target>details>summary,ul.bt-tree li:target>.bt-leaf{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .bt-leaf{font-size:13px;overflow-wrap:anywhere}
+code.cmd{display:inline-block;margin:2px 0;padding:2px 8px;border-radius:4px;background:var(--soft);font:12.5px Consolas,"Courier New",monospace;overflow-wrap:anywhere}
 .score{float:right;font-size:30px;line-height:1.1;font-weight:700}
 .score small{font-size:13px;font-weight:400}
 details.sig{border:1px solid var(--grid);border-left:4px solid #9aa3b5;border-radius:6px;padding:8px 12px;margin:8px 0;break-inside:avoid}

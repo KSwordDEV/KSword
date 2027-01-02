@@ -42,6 +42,14 @@ namespace ks::behavior_analysis::report::rowparts
         QString serviceName;     // service.name。
         QString serviceBinary;   // service.binaryPath。
         QString moduleName;      // module.name。
+        QString registryData;    // registry.valueData（写入的数据，可能只有前一部分）。
+        QString remoteAddress;   // network.remoteAddress（套接字连接的对端地址）。
+        std::optional<quint64> remotePort; // network.remotePort。
+        QString url;             // network.url（URLDownloadToFile 的完整网址）。
+        QString shellFile;       // process.shellFile（外壳启动的文件）。
+        QString shellVerb;       // process.shellVerb（外壳启动的动作，如 runas）。
+        QString shellParameters; // process.shellParameters。
+        QString mutexName;       // mutex.name。
     };
 
     // ReadApiParams：从行为观察的参数表读取报告关心的字段；没有观察时全部为空。

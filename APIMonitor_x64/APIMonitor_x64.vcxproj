@@ -188,6 +188,7 @@
     <ClInclude Include="..\shared\evidence\ApiContextRestoreFields.h" />
     <ClInclude Include="hook\ApiSectionMapObservation.h" />
     <ClInclude Include="hook\ApiMemoryLifecycleObservation.h" />
+    <ClInclude Include="hook\RegistryKeyPath.h" />
     <ClInclude Include="hook\ApiMemoryReadObservation.h" />
     <ClInclude Include="hook\ApiContextReadObservation.h" />
     <ClInclude Include="hook\ApiThreadSuspendObservation.h" />
@@ -241,6 +242,7 @@
     <ClCompile Include="hook\ApiCallbackEntryDispatch.cpp" />
     <ClCompile Include="hook\ApiSectionMapObservation.cpp" />
     <ClCompile Include="hook\ApiMemoryLifecycleObservation.cpp" />
+    <ClCompile Include="hook\RegistryKeyPath.cpp" />
     <ClCompile Include="hook\ClipboardGuardCommon.cpp" />
     <ClCompile Include="hook\ClipboardGuardHook.cpp" />
     <ClCompile Include="hook\ClipboardGuardVTableHook.cpp" />

@@ -87,6 +87,11 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
             params.networkPort = *number;
             continue;
         }
+        if (number && parameter.id == "network.remotePort")
+        {
+            params.remotePort = *number;
+            continue;
+        }
         if (!text)
         {
             continue;
@@ -112,7 +117,14 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
             {"process.commandLine", &ApiParams::commandLine},
             {"service.name", &ApiParams::serviceName},
             {"service.binaryPath", &ApiParams::serviceBinary},
-            {"module.name", &ApiParams::moduleName}};
+            {"module.name", &ApiParams::moduleName},
+            {"registry.valueData", &ApiParams::registryData},
+            {"network.remoteAddress", &ApiParams::remoteAddress},
+            {"network.url", &ApiParams::url},
+            {"process.shellFile", &ApiParams::shellFile},
+            {"process.shellVerb", &ApiParams::shellVerb},
+            {"process.shellParameters", &ApiParams::shellParameters},
+            {"mutex.name", &ApiParams::mutexName}};
         const std::string_view id = parameter.id; // 参数稳定 ID。
         for (const auto& binding : kBindings)
         {
@@ -354,6 +366,9 @@ void ClassifyObservation(ReportIocObservation& observation)
         break;
     case ReportIocKind::Service:
         Apply(observation, classify::ClassifyServiceActivity(operation));
+        break;
+    case ReportIocKind::Mutex:
+        Apply(observation, classify::ClassifyMutexActivity(value));
         break;
     case ReportIocKind::Process:
         if (classify::IsInstrumentationPath(value))

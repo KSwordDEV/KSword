@@ -802,6 +802,7 @@
   "HookedMapViewOfFileFromApp",
   "HookedMoveFileExA",
   "HookedMoveFileExW",
+  "HookedMoveFileWithProgressW",
   "HookedNtAllocateVirtualMemory",
   "HookedNtContinue",
   "HookedNtCreateFile",

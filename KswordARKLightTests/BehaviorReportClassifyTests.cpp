@@ -209,6 +209,16 @@ void TestRegistryAndService(KswordTests::Suite& suite)
         L"report classify: service key is persistence");
     suite.expect(!IsPersistenceRegistryKey("hkcu\\Software\\App\\Settings"), L"report classify: app settings are not persistence");
     suite.expect(ClassifyServiceActivity(OperationClass::Open).reason == "service-query", L"report classify: opening a service is routine");
+    // 互斥体：样本自己起的名字要列出来，系统组件给每个进程建的折叠掉。
+    suite.expect(ClassifyMutexActivity("Global\\XGfEPir1NREV").relevance == Relevance::Notable, L"report classify: a custom mutex is notable");
+    suite.expect(ClassifyMutexActivity("Local\\SM0:1234:304:WilStaging_02").reason == "system-mutex", L"report classify: WIL staging mutex is routine");
+    suite.expect(ClassifyMutexActivity("").reason == "empty", L"report classify: an unnamed mutex is routine");
+    // 新接入的 API 分类按动作归类。
+    suite.expect(ClassifyOperation("file-delete", "DeleteFileW") == OperationClass::Delete
+        && ClassifyOperation("registry-create", "RegCreateKeyExW") == OperationClass::Create
+        && ClassifyOperation("registry-delete", "RegDeleteValueW") == OperationClass::Delete, L"report classify: delete and create families");
+    suite.expect(ClassifyOperation("network-connect", "connect") == OperationClass::Connect
+        && ClassifyOperation("process-shell-execute", "ShellExecuteExW") == OperationClass::Start, L"report classify: connect and shell execute families");
     suite.expect(ClassifyServiceActivity(OperationClass::Create).relevance == Relevance::Notable,
         L"report classify: creating a service is notable");
 }

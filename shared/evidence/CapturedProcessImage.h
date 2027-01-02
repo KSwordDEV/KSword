@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CapturedProcessDetails.h"
 #include "EvidenceJson.h"
 #include <cstdint>
 #include <optional>
@@ -15,6 +16,7 @@ struct CapturedProcessImage {
     std::uint64_t creationFileTime = 0; // 与PID成对保存的原进程创建时间。
     std::string imagePath; // 采集时已查询的UTF-8映像路径，读侧禁止现场补全。
     std::string name; // 仅由已采路径提取的文件名，不参与实例合并。
+    CapturedProcessDetailsPtr details; // 同次查询冻结的命令行、父进程与用户等；旧档和多数逐包资料没有。
 };
 
 // 输入已采路径，返回末段名称；不规范化路径、不访问磁盘或当前进程。
@@ -25,15 +27,21 @@ inline std::string CapturedImageName(std::string_view path)
 }
 
 // 输入冻结值，输出现有计划/原生文档可嵌入的同一资料对象；无资料时保持null。
-inline JsonValue CapturedProcessImageDocument(const std::optional<CapturedProcessImage>& image)
+// includeDetails 为真时附上进程详情：只用于计划和每个进程的首条记录，逐包重复写会让采样无谓变大。
+inline JsonValue CapturedProcessImageDocument(const std::optional<CapturedProcessImage>& image, bool includeDetails = false)
 {
     if (!image)
     {
         return JsonValue::makeNull();
     }
-    return JsonValue::makeObject({{"pid", JsonValue::makeUInt(image->pid)},
+    JsonObject fields{{"pid", JsonValue::makeUInt(image->pid)},
         {"creationFileTime", JsonValue::makeString(std::to_string(image->creationFileTime))},
-        {"imagePath", JsonValue::makeString(image->imagePath)}});
+        {"imagePath", JsonValue::makeString(image->imagePath)}};
+    if (includeDetails && image->details)
+    {
+        fields.emplace_back("details", CapturedProcessDetailsDocument(*image->details));
+    }
+    return JsonValue::makeObject(std::move(fields));
 }
 
 // 输入单个映像对象及要求的强实例，返回匹配资料；旧档缺失或错实例均保持未知。
@@ -57,6 +65,7 @@ inline std::optional<CapturedProcessImage> ReadCapturedProcessImage(const JsonVa
     image.pid = pid;
     image.creationFileTime = creation;
     image.name = CapturedImageName(image.imagePath);
+    image.details = ReadCapturedProcessDetails(value.find("details")); // 可选；格式不符时视为没有采集，不影响映像身份。
     return image.name.empty() ? std::nullopt : std::optional(std::move(image));
 }
 

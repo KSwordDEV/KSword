@@ -85,6 +85,9 @@ struct ApiPresetDatabase {
     std::set<std::string> sandboxOriginalRuleIds; // 同来源原ID优先，兼容转换不能重复发布或回退未知结果。
     std::shared_ptr<const SourceRuleDatabase> sourceRules; // Sigma/YARA source IR, frozen beside the legacy profile.
     std::map<std::string, SandboxRuleDisplayText, std::less<>> sandboxDisplayText; // 以原ID索引的显示文案，随数据库冻结。
+    // 以原ID索引的产品级别：来源规则为专用沙箱编写，把普通联网、查询系统信息也标成中高级别；
+    // 桌面机器上这些只是观察，由规则文件下调，条件与来源身份不变。
+    std::map<std::string, std::string, std::less<>> sandboxSeverity;
 };
 
 // 输入冻结数据库及原身份，返回产品显示文本；未配置覆盖时逐字段沿用来源原文，不改身份或条件。

@@ -21,11 +21,18 @@ struct Part {
 // 有界转换 UTF-16，不使用本机代码页解释归档。ANSI 只接受无损的 ASCII 子集。
 std::optional<std::string> Utf8(std::wstring_view text, bool ansi)
 {
+    // 采集端读不到参数时写的标记；出现在文本里说明值不完整，整段不采用。
+    for (const std::wstring_view marker : {std::wstring_view(L"<unreadable>"), std::wstring_view(L"<null>"),
+             std::wstring_view(L"<unknown>"), std::wstring_view(L"<possibly-truncated>")}) {
+        if (text.find(marker) != text.npos) {
+            return std::nullopt;
+        }
+    }
     std::string result; // 本次字符串的拥有型 UTF-8 数据。
     for (std::size_t index = 0; index < text.size(); ++index) {
         std::uint32_t code = static_cast<std::uint16_t>(text[index]); // 当前 Unicode 码点。
-        if (code < 0x20 || code == 0x7f || code == L'=' || code == L'<' || code == L'>') {
-            return std::nullopt; // 不接受不可读标记、控制字符或可伪造布局的字段分隔。
+        if (code < 0x20 || code == 0x7f) {
+            return std::nullopt; // 不接受控制字符。带“=”“<”“>”的命令行与网址是正常内容，字段边界由 Layout 核对唯一性。
         }
         if (ansi && code >= 0x80) {
             return std::nullopt; // 旧 ANSI formatter 逐字节扩展，未归档 ACP，不能恢复中文。
@@ -142,6 +149,11 @@ bool Layout(ApiBehaviorObservation& result, std::wstring_view detail, bool ansi,
         if (end == detail.npos || (last && part->encoding == Encoding::Text)) {
             return false;
         }
+        // 文本里可能恰好含有后继字段的前缀：同一前缀出现两次就无法确定边界，整条不采用。
+        if (!last && part->encoding == Encoding::Text &&
+            detail.find((part + 1)->prefix, end + (part + 1)->prefix.size()) != detail.npos) {
+            return false;
+        }
         const auto value = detail.substr(0, end); // 本字段的完整有界片段。
         if (part->encoding == Encoding::Text) {
             const auto text = Utf8(value, ansi); // 拒绝歧义分隔、非法代理和不可读标记。
@@ -177,13 +189,16 @@ void RegistryPath(ApiBehaviorObservation& result)
 {
     std::string root; // 只有预定义根键才可恢复绝对键路径。
     std::string subkey; // 原包采集的精确子键文本。
+    std::string base; // 采集端还原出的父键路径（不含根键），与独立子键拼接使用。
     for (const auto& field : result.parameters) {
         if (field.id == "registry.key") {
             const auto& key = std::get<std::string>(field.value); // RegOpenKey 的 HKxx\path。
             const auto slash = key.find('\\'); // 显式根键与原子键的分界。
             if (slash != key.npos) {
                 root = Lower(key.substr(0, slash));
-                subkey = key.substr(slash + 1);
+                base = key.substr(slash + 1);
+            } else if (root.empty()) {
+                root = Lower(key); // 句柄就是根键本身，例如 HKCU。
             }
         } else if (field.id == "registry.rootHandle") {
             const auto handle = std::get<std::uint64_t>(field.value); // x86 或符号扩展的 x64 预定义 HKEY。
@@ -196,13 +211,41 @@ void RegistryPath(ApiBehaviorObservation& result)
             subkey = std::get<std::string>(field.value);
         }
     }
-    if ((root != "hklm" && root != "hkcu") || subkey.empty()) {
+    // SetKeyValue 的子键相对于句柄对应的父键；父键已还原时拼成完整路径，没有子键表示直接操作父键。
+    if (!base.empty()) {
+        subkey = subkey.empty() ? base : base + "\\" + subkey;
+    }
+    if ((root != "hklm" && root != "hkcu" && root != "hku" && root != "hkcr") || subkey.empty()) {
         return;
     }
     // 不折叠 ..、斜杠、重复分隔或尾空白；只对实际明确的 Windows 键名做 ASCII 大小写折叠。
     const auto path = root + "\\" + subkey; // 保留原子键大小写的显示值。
     result.parameters.push_back({"registry.path", path});
     result.parameters.push_back({"registry.pathLower", Lower(path)});
+}
+
+// SplitEndpoint：把“地址:端口”拆成 network.remoteAddress 与 network.remotePort；地址不可读或没有端口时返回 false。
+bool SplitEndpoint(ApiBehaviorObservation& result)
+{
+    for (const auto& field : result.parameters) {
+        if (field.id != "network.remote") {
+            continue;
+        }
+        const auto& text = std::get<std::string>(field.value); // 采集端用 GetNameInfo 得到的数字地址与端口。
+        const auto colon = text.rfind(':'); // 最后一个冒号之后是端口。
+        if (colon == text.npos || colon == 0 || text.front() == '<') {
+            return false;
+        }
+        const auto port = Number(std::wstring(text.begin() + static_cast<std::ptrdiff_t>(colon) + 1, text.end()), Encoding::Decimal); // 端口。
+        if (!port || *port > 65535) {
+            return false;
+        }
+        const auto address = text.substr(0, colon); // 先复制，追加参数会使 text 失效。
+        result.parameters.push_back({"network.remoteAddress", address});
+        result.parameters.push_back({"network.remotePort", *port});
+        return true;
+    }
+    return false;
 }
 
 // 文本投影额外发布有明确定义的比较字段，规则作者无需使用正则。
@@ -330,7 +373,41 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
         }
         result.succeeded = packet.hookAddress == 0;
         result.statusDomain = family == "network-name-query" ? "addrinfo-return" : "lstatus";
-    } else if (family == "system-query" || api == L"NtQueryInformationProcess" || api == L"NtResumeThread" || api == L"LdrLoadDll") {
+    } else if (family == "registry-create" || family == "registry-delete") {
+        // LSTATUS 返回，与既有注册表调用一致。
+        if (packet.hookAddress > UINT32_MAX) {
+            return std::nullopt;
+        }
+        result.succeeded = packet.hookAddress == 0;
+        result.statusDomain = "lstatus";
+    } else if (family == "network-download" || family == "com-create") {
+        // HRESULT 返回：低 32 位的最高位为 0 表示成功。
+        if (packet.hookAddress > UINT32_MAX) {
+            return std::nullopt;
+        }
+        result.succeeded = (static_cast<std::uint32_t>(packet.hookAddress) & 0x80000000u) == 0;
+        result.statusDomain = "hresult";
+    } else if (family == "network-connect") {
+        // connect 返回 0 表示已连接；非阻塞套接字返回 -1，状态为“正在连接”，由规则按状态区分。
+        if (packet.hookAddress > UINT32_MAX) {
+            return std::nullopt;
+        }
+        result.succeeded = packet.hookAddress == 0;
+    } else if (family == "process-shell-execute") {
+        // ShellExecuteEx 是 BOOL；ShellExecute 与 WinExec 大于 32（31）才表示成功。
+        const bool extended = api == L"ShellExecuteExW" || api == L"ShellExecuteExA"; // BOOL 返回的两个导出。
+        if (extended && packet.hookAddress > UINT32_MAX) {
+            return std::nullopt;
+        }
+        result.succeeded = extended ? packet.hookAddress != 0 : packet.hookAddress > (api == L"WinExec" ? 31u : 32u);
+    } else if (family == "file-delete" || family == "file-rename" || family == "credential-decrypt" || family == "token-privilege" ||
+        family == "mutex-create") {
+        // BOOL 返回；互斥体返回句柄，保留完整指针宽度。
+        if (family != "mutex-create" && packet.hookAddress > UINT32_MAX) {
+            return std::nullopt;
+        }
+        result.succeeded = packet.hookAddress != 0;
+    } else if (family == "system-query" || family == "driver-load" || api == L"NtQueryInformationProcess" || api == L"NtResumeThread" || api == L"LdrLoadDll") {
         if (packet.hookAddress > UINT32_MAX) {
             return std::nullopt; // 此生产包装器将 32 位 NTSTATUS 零扩展存入返回槽。
         }
@@ -426,6 +503,20 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
         arguments = 7;
     } else if (api == L"HttpSendRequestW" || api == L"HttpSendRequestA") {
         arguments = 5;
+    } else if (family == "file-delete") {
+        arguments = 1;
+    } else if (family == "mutex-create") {
+        arguments = 3;
+    } else if (family == "credential-decrypt") {
+        arguments = 7;
+    } else if (family == "token-privilege" || family == "com-create") {
+        // 两者的摘要以 end=1 结束，后面是生成包装器追加的入口槽；没有完整标记的旧记录不解码参数。
+        constexpr std::wstring_view complete = L" end=1"; // 完整标记。
+        const auto end = detail.find(complete);
+        if (end == detail.npos) {
+            return result;
+        }
+        detail = detail.substr(0, end + complete.size());
     }
     if (arguments) {
         constexpr std::wstring_view failed = L" call_failed=1 error=unavailable"; // 无错误源接口的生成尾注。
@@ -446,11 +537,59 @@ std::optional<ApiBehaviorObservation> ReadApiBehaviorObservation(
     } else if (api == L"RegGetValueW" || api == L"RegGetValueA" || api == L"RegSetKeyValueW" || api == L"RegSetKeyValueA") {
         // GetValue/SetKeyValue 共享的真实格式包含子键；普通句柄仍不足以生成绝对路径。
         decoded = Layout(result, detail, ansi, {{L"hkey=", E::Hex, "registry.rootHandle"},
-            {L" subkey=", E::Text, "registry.subkey"}, {L" value=", E::Text, "registry.valueName"},
-            {L" flags=", E::Hex}, {L" type=", E::Decimal}, {L" size=", E::Decimal}});
-    } else if (api == L"RegQueryValueExW" || api == L"RegQueryValueExA" || api == L"RegSetValueExW" || api == L"RegSetValueExA") {
+                {L" subkey=", E::Text, "registry.subkey"}, {L" value=", E::Text, "registry.valueName"},
+                {L" flags=", E::Hex}, {L" type=", E::Decimal, "registry.valueType"}, {L" size=", E::Decimal},
+                {L" path=", E::Text, "registry.key"}, {L" cut=", E::Decimal, "registry.valueDataCut"},
+                {L" data=", E::Text, "registry.valueData"}, {L" end=", E::Decimal}}) ||
+            Layout(result, detail, ansi, {{L"hkey=", E::Hex, "registry.rootHandle"},
+                {L" subkey=", E::Text, "registry.subkey"}, {L" value=", E::Text, "registry.valueName"},
+                {L" flags=", E::Hex}, {L" type=", E::Decimal}, {L" size=", E::Decimal},
+                {L" path=", E::Text, "registry.key"}, {L" end=", E::Decimal}}) ||
+            Layout(result, detail, ansi, {{L"hkey=", E::Hex, "registry.rootHandle"},
+                {L" subkey=", E::Text, "registry.subkey"}, {L" value=", E::Text, "registry.valueName"},
+                {L" flags=", E::Hex}, {L" type=", E::Decimal}, {L" size=", E::Decimal}});
+    } else if (api == L"RegQueryValueExW" || api == L"RegQueryValueExA" || api == L"RegSetValueExW" || api == L"RegSetValueExA" ||
+        api == L"RegDeleteValueW" || api == L"RegDeleteValueA") {
+        // 新版采集端附上键路径与写入数据；旧记录只有句柄、值名、类型与长度。
         decoded = Layout(result, detail, ansi, {{L"hkey=", E::Hex, "registry.rootHandle"},
-            {L" value=", E::Text, "registry.valueName"}, {L" type=", E::Decimal}, {L" size=", E::Decimal}});
+                {L" value=", E::Text, "registry.valueName"}, {L" type=", E::Decimal, "registry.valueType"}, {L" size=", E::Decimal},
+                {L" path=", E::Text, "registry.key"}, {L" cut=", E::Decimal, "registry.valueDataCut"},
+                {L" data=", E::Text, "registry.valueData"}, {L" end=", E::Decimal}}) ||
+            Layout(result, detail, ansi, {{L"hkey=", E::Hex, "registry.rootHandle"},
+                {L" value=", E::Text, "registry.valueName"}, {L" type=", E::Decimal}, {L" size=", E::Decimal},
+                {L" path=", E::Text, "registry.key"}, {L" end=", E::Decimal}}) ||
+            Layout(result, detail, ansi, {{L"hkey=", E::Hex, "registry.rootHandle"},
+                {L" value=", E::Text, "registry.valueName"}, {L" type=", E::Decimal}, {L" size=", E::Decimal}});
+    } else if (family == "registry-create") {
+        decoded = Layout(result, detail, ansi, {{L"key=", E::Text, "registry.key"}, {L" options=", E::Hex},
+            {L" disposition=", E::Decimal, "registry.disposition"}});
+    } else if (family == "registry-delete") {
+        decoded = Layout(result, detail, ansi, {{L"key=", E::Text, "registry.key"}, {L" view=", E::Hex}});
+    } else if (family == "file-delete") {
+        decoded = Layout(result, detail, ansi, {{L"path=", E::Text, "file.path"}, {L" flags=", E::Hex}});
+    } else if (family == "file-rename") {
+        decoded = Layout(result, detail, ansi, {{L"src=", E::Text, "file.sourcePath"}, {L" dst=", E::Text, "file.path"}, {L" flags=", E::Hex}});
+    } else if (family == "mutex-create") {
+        decoded = Layout(result, detail, ansi, {{L"name=", E::Text, "mutex.name"}, {L" initialOwner=", E::Decimal}, {L" handle=", E::Hex}});
+    } else if (family == "token-privilege") {
+        decoded = Layout(result, detail, ansi, {{L"token=", E::Hex}, {L" disableAll=", E::Decimal}, {L" privilegeCount=", E::Decimal},
+            {L" returnLen=", E::Decimal}, {L" enable=", E::Text, "token.enabledPrivileges"}, {L" end=", E::Decimal}});
+    } else if (family == "com-create") {
+        decoded = Layout(result, detail, ansi, {{L"clsctx=", E::Hex}, {L" object=", E::Hex}, {L" clsid=", E::Text, "com.classId"}, {L" end=", E::Decimal}});
+    } else if (family == "network-connect") {
+        // 动作词固定为 connect；地址与端口在读侧拆开，IPv6 地址里的冒号不影响端口。
+        decoded = Layout(result, detail, ansi, {{L"socket=", E::Hex}, {L" connect request=", E::Decimal}, {L" transferred=", E::Decimal},
+            {L" flags=", E::Hex}, {L" remote=", E::Text, "network.remote"}, {L" end=", E::Decimal}}) && SplitEndpoint(result);
+    } else if (family == "network-download") {
+        decoded = Layout(result, detail, ansi, {{L"url=", E::Text, "network.url"}, {L" file=", E::Text, "file.path"}, {L" end=", E::Decimal}});
+    } else if (api == L"ShellExecuteExW" || api == L"ShellExecuteExA") {
+        decoded = Layout(result, detail, ansi, {{L"file=", E::Text, "process.shellFile"}, {L" verb=", E::Text, "process.shellVerb"},
+            {L" params=", E::Text, "process.shellParameters"}, {L" process=", E::Hex}});
+    } else if (api == L"ShellExecuteW" || api == L"ShellExecuteA") {
+        decoded = Layout(result, detail, ansi, {{L"op=", E::Text, "process.shellVerb"}, {L" file=", E::Text, "process.shellFile"},
+            {L" params=", E::Text, "process.shellParameters"}, {L" cwd=", E::Text}, {L" end=", E::Decimal}});
+    } else if (api == L"WinExec") {
+        decoded = Layout(result, detail, true, {{L"cmd=", E::Text, "process.commandLine"}, {L" show=", E::Decimal}});
     } else if (api == L"GetModuleHandleW" || api == L"GetModuleHandleA") {
         // 查询参数与枚举输出分开，枚举失败时不读取残留结构内的名字。
         decoded = Layout(result, detail, ansi, {{L"name=", E::Text, "module.name"}, {L" module=", E::Hex}});

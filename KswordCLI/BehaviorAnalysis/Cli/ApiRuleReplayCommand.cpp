@@ -65,6 +65,7 @@ struct LocatedClue {
 struct CluePage {
     std::uint64_t offset;
     std::uint64_t limit;
+    bool allCalls = false; // true 时同时评估归档线索以外、业务目录可识别的普通调用。
     std::uint64_t seen = 0;
     std::vector<LocatedClue> rows{};
 
@@ -72,6 +73,11 @@ struct CluePage {
         const archive::DecodedRecord& record, const archive::RawRecordV1& raw,
         const evidence::ArchivedApiMonitorClue& clue)
     {
+        // 归档分类优先；扩展范围只补充业务目录条目，不改写归档中的线索计数。
+        const auto* entry = clue.clue || !allCalls ? clue.clue : evidence::ClassifyApiMonitorCall(clue.packet);
+        if (!entry) {
+            return;
+        }
         const auto index = seen++;
         if (index < offset || rows.size() == limit) {
             return;
@@ -79,7 +85,7 @@ struct CluePage {
         const auto outcome = evidence::ReadApiMonitorMemoryWriteReturn(clue.packet); // 不从摘要推断返回结果。
         rows.push_back({segment.ordinal, block.ordinal, record.recordSequence, clue.sourceSequence,
             record.recordOffset, record.recordOffset + archive::kRecordHeaderBytes + raw.inlineRawOffsetInPayload,
-            raw.inlineRawBytes, NarrowAscii(clue.clue->api), clue.clue->family,
+            raw.inlineRawBytes, NarrowAscii(entry->api), entry->family,
             outcome ? std::optional{rules::ArchivedApiMemoryWriteReturn{outcome->returned, outcome->statusCode}} : std::nullopt,
             rules::ReadApiPresetEvidence(clue)}); // 同记录原包及已归档名称；旧档不查询当前同PID。
     }
@@ -166,7 +172,8 @@ ProjectResult ReadFollow(const project::ProjectDocument& document, std::string_v
     const archive::SegmentBodyVisitor visit = [&](const auto& identity, const auto& block, const auto& records) {
         for (const auto& record : records) {
             const auto& raw = std::get<archive::RawRecordV1>(record.body);
-            if (const auto clue = project::ReadCommittedApiClue(raw)) {
+            // 默认只取归档线索；扩展范围读取全部已提交原包，由 Add 按业务目录筛选。
+            if (const auto clue = page.allCalls ? project::ReadCommittedApiPacket(raw) : project::ReadCommittedApiClue(raw)) {
                 page.Add(identity, block, record, raw, *clue);
             }
         }
@@ -299,7 +306,11 @@ Result RunReplay(const Args& args)
         return Failure(1, L"invalid-profile", {}, sampleId, storage::Failure(ProjectError::InvalidArgument, "profile"));
     }
     const auto profile = profileName == L"grouped" ? rules::ApiPresetProfile::Grouped : rules::ApiPresetProfile::ByCategory;
-    CluePage page{args.integer(L"--offset", 0), args.integer(L"--limit", 25)};
+    const auto rowScope = args.get(L"--rows", L"clues"); // 默认保持原线索分页，calls 扩展到业务目录内的全部调用。
+    if (rowScope != L"clues" && rowScope != L"calls") {
+        return Failure(1, L"invalid-row-scope", {}, sampleId, storage::Failure(ProjectError::InvalidArgument, "rows"));
+    }
+    CluePage page{args.integer(L"--offset", 0), args.integer(L"--limit", 25), rowScope == L"calls"};
     const auto maxSegments = args.integer(L"--max-segments", kDefaultMaxSegments);
     if (!maxSegments || maxSegments > kMaxConfiguredSegments) {
         return Failure(1, L"invalid-scan-budget", {}, sampleId,
@@ -401,6 +412,7 @@ Result RunReplay(const Args& args)
     fields.insert(fields.end(), std::make_move_iterator(identities.begin()),
         std::make_move_iterator(identities.end()));
     fields.emplace_back(L"profile", Json::string(profileName));
+    fields.emplace_back(L"rows", Json::string(rowScope)); // 说明 offset 与各计数对应的行范围。
     fields.emplace_back(L"coverage", Coverage(read, stop));
     fields.emplace_back(L"offset", Json::count(page.offset));
     fields.emplace_back(L"evaluatedClueRows", Json::count(report.analyzedRows));
@@ -610,9 +622,9 @@ void RegisterApiRuleReplayCommand()
     Command replay;
     replay.path = L"analyze replay-api-rules";
     replay.syntax = L"KswordCLI.exe analyze replay-api-rules --project PATH --sample UUID "
-        L"[--profile grouped|by-category] [--offset N] [--limit N] [--max-segments N] [--json]";
+        L"[--profile grouped|by-category] [--rows clues|calls] [--offset N] [--limit N] [--max-segments N] [--json]";
     replay.summary = L"Replay configured API behavior presets on verified evidence from one project sample.";
-    replay.options = L"Required: --project and --sample. Default profile: grouped. Offset is zero-based. Limit: 1-100 (default 25). --max-segments: 1-65536 (default 1024).";
+    replay.options = L"Required: --project and --sample. Default profile: grouped. --rows clues (default) pages archived clue rows; calls also pages every other catalogued call, such as file delete or rename, registry key create or delete, network connect, mutex create and COM create. Offset is zero-based within the selected rows. Limit: 1-100 (default 25). --max-segments: 1-65536 (default 1024).";
     replay.notes = L"Use nextOffset for the next page. Collection coverage is unknown. sourceSha256 identifies the replay rule bytes; recordedSourceSha256 identifies the capture plan's rule bytes when present. matchesRecordedRules is null for older archives without a recorded hash. Matches refer to individual archived API observations.";
     replay.notes += L" Each row includes behaviors for all known-true matches, with the same original raw coordinate and individual source metadata. Imported sandbox rules apply only to the normalized same-call Strong API return; they do not assert injection, evasion, execution, sample attribution or support for the source's other event types.";
     replay.notes += L" This stateless compatibility command verifies from segment 1 on every offset page; --limit bounds returned clues, not total I/O. Each follow segment remains bounded to 512 KiB/256 packets. Budget exhaustion returns exit 6, verified-prefix-only and the first unverified segment, never complete history. pageVerified/pageComplete describe the returned page; historyComplete describes archive verification, not evaluation of every history row. nextOffset=null alone is not a completeness claim. For long histories use a read-only session archive.inspect view=rule-history with details=api-behaviors/profile and forward its nextCursor; the session keeps one verified segment and does not reread it for each page.";
