@@ -256,6 +256,12 @@ void TestNetworkAndText(KswordTests::Suite& suite)
     suite.expect(!LooksLikeHostName("127.0.0.1"), L"report classify: an IP literal is not a host name");
     suite.expect(!LooksLikeHostName(""), L"report classify: empty is not a host name");
     suite.expect(!LooksLikeHostName("a b.com"), L"report classify: spaces are rejected");
+    suite.expect(UrlHost("http://u:p@a.test:8080/x?y=http://b.test") == "a.test" && UrlHost("https://[fd00::1]:443/") == "fd00::1" &&
+        UrlHost("http://a.test?q@c.test") == "a.test" && UrlHost("a.test/x").empty(), L"report classify: the host is cut from a URL");
+    suite.expect(IsShareableHost("203.0.113.9") && IsShareableHost("dl.example.com") && IsShareableHost("XN--FIQS8S.CN."), L"report classify: public hosts can be shared");
+    suite.expect(!IsShareableHost("127.0.0.1") && !IsShareableHost("192.168.1.1") && !IsShareableHost("fd00::1") && !IsShareableHost("localhost") &&
+        !IsShareableHost("fileserver") && !IsShareableHost("printer.LOCAL.") && !IsShareableHost("1.1.168.192.in-addr.arpa") && !IsShareableHost(""),
+        L"report classify: local and private hosts are not shared");
     suite.expect(IsEncodedProtocolText("AACR1|0000000000000001|000000000000000f"), L"report classify: AACR1 record is encoded");
     suite.expect(IsEncodedProtocolText("AASM2|0000000000000001"), L"report classify: AASM2 record is encoded");
     suite.expect(IsEncodedProtocolText("APC1|01"), L"report classify: APC1 record is encoded");
