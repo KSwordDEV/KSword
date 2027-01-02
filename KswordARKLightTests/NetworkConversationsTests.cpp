@@ -229,6 +229,37 @@ void TestHttpStream(KswordTests::Suite& suite)
     suite.expect(gap.size() == 2 && gap[1].response && gap[1].response->status == 500, L"正文缺失时按长度找到下一条响应");
 }
 
+// TestReordering：乱序到达、确认没有抓到的缺口，以及没有传过数据的端口重用。
+void TestReordering(KswordTests::Suite& suite)
+{
+    const auto request = Text("GET /late HTTP/1.1\r\nHost: a.test\r\n\r\n"); // 完整请求。
+    const Data first(request.begin(), request.begin() + 10), second(request.begin() + 10, request.begin() + 20), third(request.begin() + 20, request.end()); // 三段。
+    ConversationBuilder builder; // 归并器。
+    Feed(builder, Tcp(true, 50040, 80, 1, kTcpSyn), true);
+    Feed(builder, Tcp(true, 50040, 80, 22, kTcpAck, third), true, kStart + 1);  // 第三段先到。
+    Feed(builder, Tcp(true, 50040, 80, 12, kTcpAck, second), true, kStart + 2); // 然后是第二段。
+    Feed(builder, Tcp(true, 50040, 80, 2, kTcpAck, first), true, kStart + 3);   // 第一段最后到。
+    Feed(builder, Tcp(false, 50040, 80, 1, kTcpAck, Text("HTTP/1.1 204 X\r\n\r\n"), static_cast<std::uint32_t>(2 + request.size())), false, kStart + 4);
+    const auto late = builder.Finish().conversations.at(0); // 结果。
+    suite.expect(late.http.size() == 1 && late.http[0].request.target == "/late" && late.http[0].response && late.bytesOut == request.size(), L"乱序到达的请求能接上，字节数不少算");
+
+    ConversationBuilder missing; // 请求中间一段确实没有抓到，对方已经确认收到全部。
+    Feed(missing, Tcp(true, 50041, 80, 1, kTcpAck, first), true);
+    Feed(missing, Tcp(true, 50041, 80, 21, kTcpAck, third), true, kStart + 1);
+    Feed(missing, Tcp(true, 50041, 80, static_cast<std::uint32_t>(1 + request.size()), kTcpAck, request), true, kStart + 2); // 后面又有一个完整请求。
+    Feed(missing, Tcp(false, 50041, 80, 1, kTcpAck, Text("HTTP/1.1 204 X\r\n\r\n"), static_cast<std::uint32_t>(1 + 2 * request.size())), false, kStart + 3);
+    const auto confirmed = missing.Finish().conversations.at(0).http; // 结果。
+    suite.expect(confirmed.size() == 1 && confirmed[0].response, L"对方确认过的缺口不再等待，后面的请求与响应照常配对");
+
+    ConversationBuilder reused; // 第一次被拒绝，第二次同一端口没有回应。
+    Feed(reused, Tcp(true, 50042, 81, 100, kTcpSyn), true);
+    Feed(reused, Tcp(false, 50042, 81, 0, kTcpReset | kTcpAck), false, kStart + 1);
+    Feed(reused, Tcp(true, 50042, 81, 900, kTcpSyn), true, kStart + 2);
+    Feed(reused, Tcp(true, 50042, 81, 900, kTcpSyn), true, kStart + 3); // 重传，不另算。
+    const auto attempts = reused.Finish().conversations; // 结果。
+    suite.expect(attempts.size() == 2 && attempts[0].state == ConnectState::Refused && attempts[1].state == ConnectState::NoAnswer, L"没有传过数据的端口重用也分开");
+}
+
 // TestDnsOwners：不同进程、不同服务器的解析分开列。
 void TestDnsOwners(KswordTests::Suite& suite)
 {
@@ -335,6 +366,7 @@ int RunNetworkConversationsTests()
     TestTls(suite);
     TestConversations(suite);
     TestHttpStream(suite);
+    TestReordering(suite);
     TestDnsOwners(suite);
     TestRules(suite);
     suite.report();

@@ -204,7 +204,11 @@ private:
             {
                 Fail(RegexCompileError::UnsupportedPattern, offset);
             }
-            condition.machine = Build();
+            condition.machine = Build(!caret);
+            if (!caret && position_ < pattern_.size() && pattern_[position_] == '|')
+            {
+                Fail(RegexCompileError::UnsupportedPattern, offset); // 后面的分支不一定以.*开头，只从行首判断会漏掉匹配。
+            }
             if (position_ == pattern_.size() || pattern_[position_] != ')')
             {
                 Fail(RegexCompileError::InvalidPattern, position_);
