@@ -321,6 +321,7 @@ namespace ks::behavior_analysis::report
         quint64 lastUtc = 0;              // 最后时间。
         QStringList attack;               // 规则写的 ATT&CK 编号或标签原文。
         std::set<quint32> pids;           // 涉及的发起进程。
+        std::set<std::pair<quint32, quint64>> instances; // 涉及的进程实例：PID 与创建时间，创建时间 0 表示未知。
         std::vector<std::size_t> evidence;// 前几条依据：rule 为 hits 下标，memory 为 memoryFindings 下标。
         int points = 0;                   // 对威胁分的贡献。
     };
