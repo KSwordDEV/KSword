@@ -184,8 +184,9 @@ std::optional<std::string> RegexInput(std::string_view value)
     {
         const auto character = (*wide)[index]; // 当前单元。
         const auto type = types[index];        // 它的类别。
-        // 零宽连接符只影响\b而不属于\w，替代符号表达不了，整段按未知处理。
-        if (character == 0x200C || character == 0x200D) return std::nullopt;
+        // 零宽连接符只影响\b而不属于\w；开尔文符号与长s不区分大小写时等同于k与s。替代符号都表达不了，整段按未知处理。
+        // 土耳其语的İ是否等同于i取决于区域设置，这里按普通字母处理，含它的路径仍可匹配。
+        if (character == 0x200C || character == 0x200D || character == 0x212A || character == 0x017F) return std::nullopt;
         const bool word = (type & C1_ALPHA) != 0 || (marks[index] & C3_NONSPACING) != 0 || connectors.find(character) != connectors.npos; // 字母、非间距附加符号与连接标点。
         const auto symbol = type & C1_DIGIT ? RegexSymbol::Digit : word ? RegexSymbol::Letter
             : type & C1_SPACE ? RegexSymbol::Space : RegexSymbol::Other; // 非ASCII字符的替代符号。

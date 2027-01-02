@@ -19,15 +19,6 @@ namespace {
 using Text = SandboxEventProjection::Text;
 using Events = std::vector<SandboxEventProjection>;
 
-// kCollectorOnlyFields：只有外部沙箱采集器才会写的字段。规则用它们排除采集器自身的噪声；
-// 语义事件由本机记录直接换算，明确没有这些字段。
-constexpr std::string_view kCollectorOnlyFields[] = {
-    "producer", "component", "status", "vtStatus", "healthStatus", "message",
-    "noise", "selfNoise", "collectorSelfNoise", "collectorNoise", "r0SelfNoise",
-    "selfNoiseClass", "collectorNoiseClass", "behaviorCounted", "nonbehavior", "verdict",
-    "sampleBehaviorCandidate", "pathTruncated", "filePathTruncated", "imagePathTruncated",
-    "normalBehaviorBoundary", "sampleCorrelationBoundary", "systemModeImage"};
-
 // Lower：单个 ASCII 字母转小写，其它字符原样返回。
 char Lower(const char value)
 {

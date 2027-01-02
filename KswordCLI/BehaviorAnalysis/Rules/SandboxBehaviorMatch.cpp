@@ -221,7 +221,7 @@ struct SandboxRuleEvaluator {
         const auto text = RegexInput(value); // 引擎的输入，非ASCII字符已换成替代符号。
         if (!text)
         {
-            Diagnose("unsupported-regex-input", condition, "Text is not valid bounded UTF-8 or contains zero-width joiners");
+            Diagnose("unsupported-regex-input", condition, "Text is not valid bounded UTF-8 or contains characters without an exact equivalent");
             return Truth::Unknown;
         }
         Truth result = Truth::False;

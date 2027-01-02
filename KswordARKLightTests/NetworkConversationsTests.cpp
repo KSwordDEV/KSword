@@ -346,6 +346,13 @@ void TestRules(KswordTests::Suite& suite)
     const auto plain = Hits(official, Web("GET /index.html HTTP/1.1\r\nHost: www.example.com\r\nUser-Agent: a\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!doctype"));
     suite.expect(!plain.contains("http-executable-download") && !plain.contains("http-direct-ip-or-nonstandard-port") &&
         !plain.contains("network-c2-indicator-fields") && !plain.contains("quic-http3-network-activity"), L"普通网页访问不误报");
+    const auto post = [](const char* length) // 一次指定长度的上传。
+    {
+        return Web(std::string("POST /u HTTP/1.1\r\nHost: up.test\r\nUser-Agent: a\r\nContent-Type: application/octet-stream\r\nContent-Length: ") + length + "\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n");
+    };
+    suite.expect(Hits(official, post("2097152")).contains("http-transfer-authenticated-upload-hints") &&
+        !Hits(official, post("2048")).contains("http-transfer-authenticated-upload-hints"), L"大量上传要命中，少量上传不命中");
     ConversationBuilder periodic; // 每分钟连接一次同一端点。
     for (int index = 0; index < 7; ++index)
     {
