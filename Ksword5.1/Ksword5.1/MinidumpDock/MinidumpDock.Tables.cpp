@@ -30,6 +30,7 @@
 #include "UI/InlineProgressStripHost.h" // 按登记名取回进度行。
 #include "UI/InlineProgressRun.h"       // 与全文报告生成共用进度行时按轮次与所有者区分。
 #include "UI/MemoryWorkbench/SnapshotWorkbenchWidget.h"
+#include "UI/PageTourDemo.h"            // 逐页引导里逐个演示 A/B/C 列组。
 #include "UI/PerfTrace.h"
 #include "UI/TableHeaderSortingSupport.h"
 #include "theme.h"
@@ -327,6 +328,10 @@ QWidget* MinidumpDock::createStructuredTablePage(
             }
             menu.exec(tableHeader->mapToGlobal(position));
         });
+
+    // 逐页引导讲到列组时直接按下 A、B、C 给用户看；引导结束后回到原来的列组，
+    // 原来是右键自定义的列布局时逐列还原显隐并取消字母按钮的选中，与上面的表头菜单一致。
+    ks::ui::RegisterColumnPresetTourDemo(table, segments, {table});
     return page;
 }
 
