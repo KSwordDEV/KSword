@@ -97,6 +97,7 @@ namespace Ksword::Evidence::Net
         std::string server;              // 应答或接收查询的服务器地址。
         std::string application;         // dns、mdns 或 llmnr。
         std::uint32_t pid = 0;           // 发出查询的进程。
+        std::uint64_t creation = 0;      // 它的创建时间。
         std::uint64_t first = 0;         // 第一次查询时间。
         PacketRef source;                // 第一次查询的报文。
         std::uint64_t queries = 0;       // 查询次数。
@@ -196,7 +197,7 @@ namespace Ksword::Evidence::Net
 
         std::map<std::tuple<std::uint8_t, std::string, std::uint16_t, std::string, std::uint16_t>, std::vector<std::size_t>> m_index; // 五元组 → 各会话的下标，按出现顺序。
         std::vector<Entry> m_entries;                                                     // 会话，按出现顺序。
-        std::map<std::tuple<std::string, std::string, std::string, std::string, std::uint32_t>, std::size_t> m_names; // （协议、域名、类型、服务器、进程）→ 下标。
+        std::map<std::tuple<std::string, std::string, std::string, std::string, std::uint32_t, std::uint64_t>, std::size_t> m_names; // （协议、域名、类型、服务器、进程、创建时间）→ 下标。
         NetworkConversations m_out;                                                       // 计数与域名清单。
     };
 }

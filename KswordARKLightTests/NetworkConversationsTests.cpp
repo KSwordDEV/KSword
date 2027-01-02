@@ -272,6 +272,21 @@ void TestDnsOwners(KswordTests::Suite& suite)
     const auto out = builder.Finish().dns; // 结果。
     suite.expect(out.size() == 3 && out[0].pid == 11 && !out[0].answered && out[1].pid == 22 && out[1].answered, L"两个进程解析同一域名分开列");
     suite.expect(out.size() == 3 && out[2].pid == 33 && out[2].queries == 1 && out[2].answered, L"应答时才知道归属的查询合并成一项");
+    // 同一个 PID 先后属于两个进程：分开列，后来才知道创建时间的并入原来那一项。
+    ConversationBuilder instances; // 归并器。
+    instances.Add({kStart, true, 44, 0, false, Udp(true, 50040, 53, Dns("f.test", 1, false))});
+    instances.Add({kStart + 1, true, 44, 100, false, Udp(true, 50040, 53, Dns("f.test", 1, false))});
+    instances.Add({kStart + 2, true, 44, 200, false, Udp(true, 50041, 53, Dns("f.test", 1, false))});
+    const auto split = instances.Finish(); // 结果。
+    suite.expect(split.dns.size() == 2 && split.dns[0].creation == 100 && split.dns[0].queries == 2 && split.dns[1].creation == 200, L"PID 相同的两个进程的域名查询分开列");
+    const auto events = rules::DeriveSandboxNetworkEvents(split, [](std::uint32_t pid, std::uint64_t creation)
+        { return pid == 44 && creation == 200 ? std::string("C:\\u\\b.exe") : std::string(); }); // 只认准确的进程实例。
+    suite.expect(std::any_of(events.begin(), events.end(), [](const auto& item)
+        { return item.event.eventType.value == "pcap.dns" && item.event.processName.value == "b.exe"; }), L"域名解析事件带上准确的进程名");
+    ConversationBuilder served; // 没有抓到连接请求，只看到对端发来的请求。
+    Feed(served, Tcp(false, 8080, 50050, 1, kTcpAck, Text("GET / HTTP/1.1\r\nHost: service.test\r\n\r\n")), false);
+    const auto incoming = served.Finish().conversations; // 结果。
+    suite.expect(incoming.size() == 1 && incoming[0].inbound && incoming[0].http.size() == 1, L"对端发来请求的会话算作对端连入");
     // 同一个 UDP 端口先后或同时属于两个进程：报文交替出现时各自归并，没有归属的应答接最近的会话。
     ConversationBuilder owners; // 归并器。
     owners.Add({kStart, true, 11, 100, false, Udp(true, 50030, 53, Dns("c.test", 1, false))});

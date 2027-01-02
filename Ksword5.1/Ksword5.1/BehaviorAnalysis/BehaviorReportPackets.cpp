@@ -92,6 +92,10 @@ namespace
         };
         for (const auto& item : network.conversations)
         {
+            if (item.inbound)
+            {
+                continue; // 对端访问本机时，主机名与网址指的是本机自己。
+            }
             for (const auto& exchange : item.http)
             {
                 const auto host = Text(exchange.request.host); // Host 头，可能带端口。
@@ -246,6 +250,10 @@ void MergePacketNames(ReportData& data)
     }
     for (const auto& item : packets.conversations)
     {
+        if (item.inbound)
+        {
+            continue; // 对端是客户端，报文里的域名不是它的名字。
+        }
         if (item.tls && !item.tls->serverName.empty())
         {
             names.try_emplace(Text(item.remote).toLower(), Text(item.tls->serverName));
