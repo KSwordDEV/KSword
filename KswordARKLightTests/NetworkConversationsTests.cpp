@@ -272,6 +272,21 @@ void TestDnsOwners(KswordTests::Suite& suite)
     const auto out = builder.Finish().dns; // 结果。
     suite.expect(out.size() == 3 && out[0].pid == 11 && !out[0].answered && out[1].pid == 22 && out[1].answered, L"两个进程解析同一域名分开列");
     suite.expect(out.size() == 3 && out[2].pid == 33 && out[2].queries == 1 && out[2].answered, L"应答时才知道归属的查询合并成一项");
+    // TCP 上的 DNS：长度字段单独到达，两条消息又挤在一起。
+    const auto framed = [](const Data& message) // 加上两字节长度。
+    {
+        Data bytes; // 输出。
+        Number(bytes, static_cast<std::uint32_t>(message.size()), 2);
+        Add(bytes, message);
+        return bytes;
+    };
+    auto stream = framed(Dns("one.test", 1, false)); // 两条查询连在一起。
+    Add(stream, framed(Dns("two.test", 1, false)));
+    ConversationBuilder tcp; // 归并器。
+    Feed(tcp, Tcp(true, 50025, 53, 1, kTcpAck, Data(stream.begin(), stream.begin() + 1)), true);
+    Feed(tcp, Tcp(true, 50025, 53, 2, kTcpAck, Data(stream.begin() + 1, stream.end())), true, kStart + 1);
+    const auto names = tcp.Finish().dns; // 结果。
+    suite.expect(names.size() == 2 && names[0].name == "one.test" && names[1].name == "two.test", L"TCP 上的域名解析不受报文边界影响");
 }
 
 // Hits：对一组会话换算出的事件求值，返回命中的规则 ID。

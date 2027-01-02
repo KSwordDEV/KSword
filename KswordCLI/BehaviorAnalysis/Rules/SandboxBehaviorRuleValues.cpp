@@ -174,15 +174,20 @@ std::optional<std::string> RegexInput(std::string_view value)
     if (Ascii(value)) return std::string(value);
     const auto wide = Wide(value); // 逐个UTF-16单元判断，与.NET对代理对的处理一致。
     if (!wide) return std::nullopt;
-    std::vector<WORD> types(wide->size()); // 每个单元的字符类别。
-    if (!::GetStringTypeW(CT_CTYPE1, wide->data(), static_cast<int>(wide->size()), types.data())) return std::nullopt;
+    std::vector<WORD> types(wide->size()), marks(wide->size()); // 每个单元的字符类别与附加符号类别。
+    if (!::GetStringTypeW(CT_CTYPE1, wide->data(), static_cast<int>(wide->size()), types.data()) ||
+        !::GetStringTypeW(CT_CTYPE3, wide->data(), static_cast<int>(wide->size()), marks.data())) return std::nullopt;
+    constexpr std::wstring_view connectors = L"\x203F\x2040\x2054\xFE33\xFE34\xFE4D\xFE4E\xFE4F\xFF3F"; // 非ASCII连接标点，.NET把它们算作\w。
     std::string out; // 输出。
     out.reserve(wide->size());
     for (std::size_t index = 0; index < wide->size(); ++index)
     {
         const auto character = (*wide)[index]; // 当前单元。
         const auto type = types[index];        // 它的类别。
-        const auto symbol = type & C1_DIGIT ? RegexSymbol::Digit : type & C1_ALPHA ? RegexSymbol::Letter
+        // 零宽连接符只影响\b而不属于\w，替代符号表达不了，整段按未知处理。
+        if (character == 0x200C || character == 0x200D) return std::nullopt;
+        const bool word = (type & C1_ALPHA) != 0 || (marks[index] & C3_NONSPACING) != 0 || connectors.find(character) != connectors.npos; // 字母、非间距附加符号与连接标点。
+        const auto symbol = type & C1_DIGIT ? RegexSymbol::Digit : word ? RegexSymbol::Letter
             : type & C1_SPACE ? RegexSymbol::Space : RegexSymbol::Other; // 非ASCII字符的替代符号。
         out.push_back(static_cast<char>(character < 128 ? static_cast<unsigned char>(character) : static_cast<unsigned char>(symbol)));
     }

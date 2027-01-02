@@ -58,6 +58,8 @@ void TestSyntax(KswordTests::Suite& suite)
     suite.expect(Match("A[b-d]", "aC", false) == RegexMatchResult::NotMatched && Yes("A[b-d]", "aC") && No("[^a]", "A"), L"忽略大小写时否定类排除两种写法");
     suite.expect(Yes("^C:\\\\Users\\\\[^\\\\]+\\\\a\\.exe$", "c:\\users\\\xE5\xBC\xA0\xE4\xB8\x89\\A.exe") && No("[a-z]", "\xE5\xBC\xA0") &&
         Yes("^\\w{2}$", "\xE5\xBC\xA0\xE4\xB8\x89"), L"中文路径逐个字符匹配");
+    suite.expect(No("\\bexe\\b", "exe\xE2\x80\xBF" "data") && Yes("^\\w+$", "exe\xE2\x80\xBF" "data") && Yes("\\bexe\\b", "exe\xE3\x80\x82") &&
+        Match("a", "a\xE2\x80\x8D") == RegexMatchResult::InvalidProgram, L"连接标点属于单词，句号不属于，零宽连接符不下结论");
     for (const auto* pattern : {"(a)\\1", "a(?=bc)", "(?<=ab)c", "a*+", "a{", "a{x}", "\\p{L}", "(?m)a", "(?=.*a)b", "(?=.*a|b).*b", "(?=.*a).*b|c", "^(?=.*a)b|c"})
     {
         suite.expect(rules::CompileRegex(pattern).error == RegexCompileError::UnsupportedPattern, L"不支持的写法要报错");

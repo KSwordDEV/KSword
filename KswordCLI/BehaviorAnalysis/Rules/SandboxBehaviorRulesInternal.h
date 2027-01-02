@@ -79,7 +79,7 @@ inline bool Spend(std::size_t& remaining, std::size_t amount = 1) noexcept
     Operation operation, std::size_t& remaining);
 [[nodiscard]] Pattern PreparePattern(std::string pattern, std::string_view condition);
 // 把UTF-8文本转成正则引擎的输入：ASCII保持原样，其它字符按字母、数字、空白、其它换成替代符号，
-// 路径里的中文等字符因此不影响匹配。不是有效UTF-8时返回空。
+// 路径里的中文等字符因此不影响匹配。不是有效UTF-8，或含有替代符号表达不了的零宽连接符时返回空。
 [[nodiscard]] std::optional<std::string> RegexInput(std::string_view value);
 
 } // namespace Ksword::BehaviorAnalysis::Rules::sandbox_behavior_detail
