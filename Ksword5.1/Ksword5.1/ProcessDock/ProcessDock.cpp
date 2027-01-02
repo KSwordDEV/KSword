@@ -157,6 +157,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <latch>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -199,6 +200,48 @@ namespace
     constexpr int kProcessListIdleRetryMs = 100;
     // kInjectionScreenApplyMaxWaitRounds：注入面筛选结果最多等待的轮数（约 60 秒），超时后照常写回。
     constexpr int kInjectionScreenApplyMaxWaitRounds = 600;
+
+    // 由刷新线程调用：按任务序号逐个执行回调，最多使用 wantedThreads 个线程，完成后返回。
+    // 调用线程也执行取任务函数；专用池与等待它的全局池隔离，避免互相等待。
+    template <class FillTask>
+    void runProcessDetailWorkers(QThreadPool& pool, const std::size_t taskCount,
+        const unsigned int wantedThreads, const FillTask& fillTask)
+    {
+        const std::size_t workerCount = std::min<std::size_t>(taskCount, wantedThreads); // 实际并行度含当前线程。
+        std::atomic<std::size_t> nextTask{0}; // 每个任务序号只分给一个线程。
+        // 工作线程循环领取任务序号并调用 fillTask，处理完本批后返回。
+        const auto drain = [&]()
+        {
+            for (;;)
+            {
+                const std::size_t task = nextTask.fetch_add(1, std::memory_order_relaxed); // 当前领取的序号。
+                if (task >= taskCount)
+                {
+                    break;
+                }
+                fillTask(task);
+            }
+        };
+        if (workerCount <= 1U)
+        {
+            drain();
+            return;
+        }
+
+        // 只等待额外工作线程，并使同步对象存活到最后一次 count_down 返回。
+        const auto remaining = std::make_shared<std::latch>(static_cast<std::ptrdiff_t>(workerCount - 1U));
+        for (std::size_t workerId = 1; workerId < workerCount; ++workerId)
+        {
+            // 每个额外工作线程领完任务后报告完成。
+            pool.start([drain, remaining]()
+            {
+                drain();
+                remaining->count_down();
+            });
+        }
+        drain();
+        remaining->wait();
+    }
 
     // runWhenProcessListIdle 作用：阻塞条件解除后在 UI 线程执行一次动作；仍被阻塞时按固定间隔重试。
     // 调用方式：UI 线程调用；context 销毁后计时器自动失效，动作不再执行。
@@ -7891,6 +7934,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
         detailDemandFlags,
         cpuCount,
         forceUiRefresh,
+        detailPool = m_processDetailWorkerPool, // 允许已启动的刷新晚于页面销毁完成。
         previousCache = std::move(previousCache),
         previousExitObservations = std::move(previousExitObservations),
         previousCounters = std::move(previousCounters),
@@ -7952,6 +7996,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
         process_progress_strips::StripProgressRelay refreshProgress(refreshStripRun, fast.empty() ? 0 : 2);
         refreshProgress.stage(0, QStringLiteral("正在枚举进程"));
         ProcessDock::RefreshResult refreshResult = ProcessDock::buildRefreshResult(
+            *detailPool,
             strategyIndex,
             detailModeEnabled,
             signatureCheckRequested,
@@ -8140,7 +8185,8 @@ void ProcessDock::applyRefreshResult(RefreshResult refreshResult, const bool for
     queueProcessIconExtractionsForCurrentProcesses();
 
     appendCurrentPerformanceSamplesToDetailWindows();
-    appendProcessActivitySample();
+    // 同次提交用同一份窗口归属，未采样时由需要归类的视图查询。
+    const auto sampledWindowPids = appendProcessActivitySample();
     if (!isProcessListPageVisibleForRecording() && !isProcessActivityTableSnapshotActive())
     {
         // 规范数据及历史照常推进；隐藏主表只记一次待展示状态。
@@ -8149,7 +8195,7 @@ void ProcessDock::applyRefreshResult(RefreshResult refreshResult, const bool for
     const bool processTableRebuilt = shouldRebuildProcessTableForRefresh(forceUiRefresh);
     if (processTableRebuilt)
     {
-        rebuildTable();
+        rebuildTable(sampledWindowPids ? &*sampledWindowPids : nullptr);
         m_lastProcessTableRebuildTime = nowTime;
     }
     else if (cpuCoreSnapshotChanged && isProcessListPageVisibleForRecording() &&
@@ -8202,10 +8248,6 @@ void ProcessDock::applyRefreshResult(RefreshResult refreshResult, const bool for
 
 void ProcessDock::restorePersistedAffinityForNewProcesses(RefreshResult& refreshResult)
 {
-    // currentIdentityKeys：用于清理已经退出进程的完成与退避记录。
-    std::unordered_set<std::string> currentIdentityKeys;
-    currentIdentityKeys.reserve(refreshResult.nextCache.size());
-
     // nowTime：整轮恢复共用单调时间，保证同一刷新中的退避判断一致。
     const std::chrono::steady_clock::time_point nowTime = std::chrono::steady_clock::now();
 
@@ -8222,7 +8264,6 @@ void ProcessDock::restorePersistedAffinityForNewProcesses(RefreshResult& refresh
 
         // cacheEntry：本轮刷新得到的进程缓存条目。
         const CacheEntry& cacheEntry = cachePair.second;
-        currentIdentityKeys.insert(identityKey);
         if (cacheEntry.isExitedInLatestRound || cacheEntry.isKernelOnlyInLatestRound ||
             cacheEntry.record.pid == 0U || cacheEntry.record.imagePath.empty() ||
             m_affinityRestoreCompletedIdentityKeys.find(identityKey) !=
@@ -8304,7 +8345,7 @@ void ProcessDock::restorePersistedAffinityForNewProcesses(RefreshResult& refresh
     for (auto it = m_affinityRestoreCompletedIdentityKeys.begin();
          it != m_affinityRestoreCompletedIdentityKeys.end();)
     {
-        if (currentIdentityKeys.find(*it) == currentIdentityKeys.end())
+        if (refreshResult.nextCache.find(*it) == refreshResult.nextCache.end())
         {
             it = m_affinityRestoreCompletedIdentityKeys.erase(it);
         }
@@ -8318,7 +8359,7 @@ void ProcessDock::restorePersistedAffinityForNewProcesses(RefreshResult& refresh
     for (auto it = m_affinityRestoreRetryByIdentity.begin();
          it != m_affinityRestoreRetryByIdentity.end();)
     {
-        if (currentIdentityKeys.find(it->first) == currentIdentityKeys.end())
+        if (refreshResult.nextCache.find(it->first) == refreshResult.nextCache.end())
         {
             it = m_affinityRestoreRetryByIdentity.erase(it);
         }
@@ -8513,6 +8554,7 @@ std::vector<ks::process::ProcessRecord> ProcessDock::enumerateProcessSnapshot(
 }
 
 ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
+    QThreadPool& detailPool,
     const int strategyIndex,
     const bool detailModeEnabled,
     const bool signatureCheckRequested,
@@ -8797,56 +8839,23 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
         const unsigned int wantedThreads = signatureCheckRequested
             ? std::max(4u, std::min(12u, hardwareThreads))
             : 2u;
-        const unsigned int workerCount = std::max(
-            1u,
-            std::min<unsigned int>(wantedThreads, static_cast<unsigned int>(staticFillIndices.size())));
-
-        std::atomic<std::size_t> nextTaskIndex{ 0 };
-        std::vector<std::thread> workerThreads;
-        workerThreads.reserve(workerCount);
-
-        // 每个线程循环领取 PID 任务并调用 FillProcessStaticDetails。
-        for (unsigned int workerId = 0; workerId < workerCount; ++workerId)
+        runProcessDetailWorkers(detailPool, staticFillIndices.size(), wantedThreads, [&](const std::size_t taskOrder)
         {
-            workerThreads.emplace_back([&]() {
-                for (;;)
-                {
-                    const std::size_t taskOrder = nextTaskIndex.fetch_add(1);
-                    if (taskOrder >= staticFillIndices.size())
-                    {
-                        break;
-                    }
+            const std::size_t recordIndex = staticFillIndices[taskOrder]; // 本线程补齐的进程记录。
+            ks::process::ProcessRecord& processRecord = latestProcessList[recordIndex];
+            const bool fillOk = ks::process::FillProcessStaticDetails(
+                processRecord, includeSignatureList[recordIndex]);
+            staticFillSucceeded[recordIndex] = fillOk ? 1 : 0;
 
-                    const std::size_t recordIndex = staticFillIndices[taskOrder];
-                    const bool fillOk = ks::process::FillProcessStaticDetails(
-                        latestProcessList[recordIndex],
-                        includeSignatureList[recordIndex]);
-                    staticFillSucceeded[recordIndex] = fillOk ? 1 : 0;
-
-                    // 失败降级策略：
-                    // - 避免签名列长期保持 Pending；
-                    // - 对权限受限场景直接标注 No Access。
-                    if (!fillOk && includeSignatureList[recordIndex])
-                    {
-                        ks::process::ProcessRecord& processRecord = latestProcessList[recordIndex];
-                        if (processRecord.signatureState.empty() || processRecord.signatureState == "Pending")
-                        {
-                            processRecord.signatureState = "No Access";
-                            processRecord.signaturePublisher.clear();
-                            processRecord.signatureTrusted = false;
-                        }
-                    }
-                }
-                });
-        }
-
-        for (std::thread& workerThread : workerThreads)
-        {
-            if (workerThread.joinable())
+            // 权限受限时沿用 No Access，保留已经取得的签名状态。
+            if (!fillOk && includeSignatureList[recordIndex] &&
+                (processRecord.signatureState.empty() || processRecord.signatureState == "Pending"))
             {
-                workerThread.join();
+                processRecord.signatureState = "No Access";
+                processRecord.signaturePublisher.clear();
+                processRecord.signatureTrusted = false;
             }
-        }
+        });
         refreshResult.staticFilledCount += staticFillIndices.size();
     }
 
@@ -8868,45 +8877,21 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
 
     if (!imagePathFillIndices.empty())
     {
-        // 独立路径补齐线程池：仅执行 QueryProcessPathByPid，避免 UI 线程兜底查询造成卡顿。
+        // 路径阶段仍独立于详情预算，沿用监视和详细模式各自的并行度。
         const unsigned int hardwareThreads = std::max(1u, std::thread::hardware_concurrency());
         const unsigned int wantedThreads = detailModeEnabled ? std::min(8u, hardwareThreads) : std::min(4u, hardwareThreads);
-        const unsigned int workerCount = std::max(
-            1u,
-            std::min<unsigned int>(wantedThreads, static_cast<unsigned int>(imagePathFillIndices.size())));
-        std::atomic<std::size_t> nextTaskIndex{ 0 };
-        std::atomic<std::size_t> filledCount{ 0 };
-        std::vector<std::thread> workerThreads;
-        workerThreads.reserve(workerCount);
-        for (unsigned int workerId = 0; workerId < workerCount; ++workerId)
+        std::atomic<std::size_t> filledCount{ 0 }; // 汇总实际补齐的路径数。
+        runProcessDetailWorkers(detailPool, imagePathFillIndices.size(), wantedThreads, [&](const std::size_t taskOrder)
         {
-            workerThreads.emplace_back([&]() {
-                for (;;)
-                {
-                    const std::size_t taskOrder = nextTaskIndex.fetch_add(1);
-                    if (taskOrder >= imagePathFillIndices.size())
-                    {
-                        break;
-                    }
-
-                    const std::size_t recordIndex = imagePathFillIndices[taskOrder];
-                    ks::process::ProcessRecord& processRecord = latestProcessList[recordIndex];
-                    const std::string pathText = ks::process::QueryProcessPathByPid(processRecord.pid);
-                    if (!pathText.empty())
-                    {
-                        processRecord.imagePath = pathText;
-                        filledCount.fetch_add(1);
-                    }
-                }
-                });
-        }
-        for (std::thread& workerThread : workerThreads)
-        {
-            if (workerThread.joinable())
+            const std::size_t recordIndex = imagePathFillIndices[taskOrder]; // 只有本线程写该记录。
+            ks::process::ProcessRecord& processRecord = latestProcessList[recordIndex];
+            std::string pathText = ks::process::QueryProcessPathByPid(processRecord.pid);
+            if (!pathText.empty())
             {
-                workerThread.join();
+                processRecord.imagePath = std::move(pathText);
+                filledCount.fetch_add(1, std::memory_order_relaxed);
             }
-        }
+        });
         refreshResult.imagePathFilledCount = filledCount.load();
     }
 
@@ -8969,45 +8954,16 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
             // 由于默认列布局不会触发本阶段，这里的成本只在用户主动开启相关列后才产生。
             const unsigned int hardwareThreads = std::max(1u, std::thread::hardware_concurrency());
             const unsigned int wantedThreads = std::min(8u, hardwareThreads);
-            const unsigned int workerCount = std::max(
-                1u,
-                std::min<unsigned int>(wantedThreads, static_cast<unsigned int>(onDemandIndices.size())));
-
-            std::atomic<std::size_t> nextTaskIndex{ 0 };
-            std::vector<std::thread> workerThreads;
-            workerThreads.reserve(workerCount);
-            for (unsigned int workerId = 0; workerId < workerCount; ++workerId)
+            runProcessDetailWorkers(detailPool, onDemandIndices.size(), wantedThreads, [&](const std::size_t taskOrder)
             {
-                workerThreads.emplace_back([&]() {
-                    for (;;)
-                    {
-                        const std::size_t taskOrder = nextTaskIndex.fetch_add(1);
-                        if (taskOrder >= onDemandIndices.size())
-                        {
-                            break;
-                        }
+                const std::size_t recordIndex = onDemandIndices[taskOrder]; // 本线程补齐的可见列记录。
+                std::uint32_t resolvedFlags = 0U; // 只接收查询成功的字段位。
+                (void)ks::process::FillProcessOnDemandDetails(latestProcessList[recordIndex],
+                    onDemandRoundFlagsByRecord[recordIndex], &resolvedFlags);
 
-                        const std::size_t recordIndex = onDemandIndices[taskOrder];
-                        std::uint32_t resolvedFlags = 0U;
-                        (void)ks::process::FillProcessOnDemandDetails(
-                            latestProcessList[recordIndex],
-                            onDemandRoundFlagsByRecord[recordIndex],
-                            &resolvedFlags);
-
-                        // 只把“确实成功”的静态位记为已完成：
-                        // 被拒绝访问的进程会在后续轮次继续重试，而不是永远显示占位符。
-                        onDemandResolvedFlagsByRecord[recordIndex] |=
-                            (resolvedFlags & ~DynamicDemandMask);
-                    }
-                    });
-            }
-            for (std::thread& workerThread : workerThreads)
-            {
-                if (workerThread.joinable())
-                {
-                    workerThread.join();
-                }
-            }
+                // 只保存实际成功的静态字段；失败的字段和动态计数仍在后续轮次查询。
+                onDemandResolvedFlagsByRecord[recordIndex] |= (resolvedFlags & ~DynamicDemandMask);
+            });
         }
     }
 
@@ -9146,7 +9102,8 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
     return refreshResult;
 }
 
-void ProcessDock::rebuildTable()
+// sampledWindowPids 只在同一轮提交中借用；单独重建时传空指针并按需采集。
+void ProcessDock::rebuildTable(const QSet<std::uint32_t>* const sampledWindowPids)
 {
     if (!isProcessListPageVisibleForRecording())
     {
@@ -9241,7 +9198,7 @@ void ProcessDock::rebuildTable()
     // 先按最新缓存与快速视图比对结果重算“部分视图看不到”的进程集合：
     // 下面的判定筛选（buildDisplayOrder）、检测行合并与末尾的标签计数都读这一份。
     refreshFastViewVerdictIndex();
-    const std::vector<DisplayRow> displayRows = buildDisplayOrder();
+    const std::vector<DisplayRow> displayRows = buildDisplayOrder(sampledWindowPids);
 
     // 预计算所有资源/工作量列的本轮最大幅值，供单元格强度染色共用。
     // CPU/GPU 是 0~100 的绝对百分比；其它指标按当前可见进程中的同列最大幅值归一化。
@@ -9280,7 +9237,7 @@ void ProcessDock::rebuildTable()
     std::unordered_map<std::uint32_t, FriendlyProcessGroupType> friendlyGroupTypeByPid;
     if (processTypeColumnVisible && !isFriendlyViewEnabled())
     {
-        friendlyGroupTypeByPid = buildFriendlyGroupTypeByPid();
+        friendlyGroupTypeByPid = buildFriendlyGroupTypeByPid(sampledWindowPids);
     }
 
     std::vector<ProcessTableRow> tableRows;
@@ -9977,13 +9934,14 @@ void ProcessDock::captureProcessActivityParentIdentities(ProcessActivitySample& 
     }
 }
 
-void ProcessDock::appendProcessActivitySample()
+// 返回本轮实时采样使用的窗口 PID；不记录时返回空值，区别于采到零个窗口。
+std::optional<QSet<std::uint32_t>> ProcessDock::appendProcessActivitySample()
 {
     if (!isProcessActivityRecordingAllowedNow())
     {
         updateProcessActivityStatusLabel();
         refreshProcessActivityChart();
-        return;
+        return std::nullopt;
     }
 
     if (m_activityRecordingStartTick100ns == 0 || m_activitySamples.empty())
@@ -9999,7 +9957,7 @@ void ProcessDock::appendProcessActivitySample()
         : 0ULL;
     sample.unixMilliseconds = QDateTime::currentMSecsSinceEpoch();
     sample.processes.reserve(m_cacheByIdentity.size());
-    const auto visibleWindowPids = collectVisibleWindowPidSet();
+    auto visibleWindowPids = collectVisibleWindowPidSet(); // 本轮实时窗口归属，也供同轮表格使用。
 
     for (const auto& cachePair : m_cacheByIdentity)
     {
@@ -10071,6 +10029,7 @@ void ProcessDock::appendProcessActivitySample()
     refreshProcessActivityTimeline(removedSampleCount);
     refreshProcessActivityChart();
     updateProcessActivityStatusLabel();
+    return visibleWindowPids;
 }
 
 void ProcessDock::synchronizeDetailWindowPerformanceHistory(
@@ -12020,7 +11979,9 @@ void ProcessDock::appendProcessActionTargetsFromTableRow(
     }
 }
 
-std::vector<ProcessDock::DisplayRow> ProcessDock::buildDisplayOrder() const
+// 按当前视图返回行顺序；实时归类可以复用本轮采样的窗口 PID。
+std::vector<ProcessDock::DisplayRow> ProcessDock::buildDisplayOrder(
+    const QSet<std::uint32_t>* const sampledWindowPids) const
 {
     if (isProcessActivityTableSnapshotActive())
     {
@@ -12043,7 +12004,7 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildDisplayOrder() const
 
     if (isFriendlyViewEnabled())
     {
-        return buildFriendlyDisplayOrder();
+        return buildFriendlyDisplayOrder(sampledWindowPids);
     }
 
     return isTreeModeEnabled() ? buildTreeDisplayOrder() : buildListDisplayOrder();
@@ -12056,7 +12017,7 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildActivitySnapshotDisplayOr
     // 判定筛选激活时与实时列表一样返回扁平结果：友好视图不套用判定筛选，
     // 不切扁平时表格会显示全部进程，与筛选标签上的计数对不上。
     if (isProcessVerdictFilterActive()) return buildListDisplayOrder();
-    if (isFriendlyViewEnabled()) return buildFriendlyDisplayOrder();
+    if (isFriendlyViewEnabled()) return buildFriendlyDisplayOrder(nullptr);
     return isTreeModeEnabled() ? buildTreeDisplayOrder() : buildListDisplayOrder();
 }
 
@@ -12065,9 +12026,14 @@ const std::unordered_map<std::string, ProcessDock::CacheEntry>& ProcessDock::dis
     return isProcessActivityTableSnapshotActive() ? m_activityTableSnapshotRecords : m_cacheByIdentity;
 }
 
-QSet<std::uint32_t> ProcessDock::displayVisibleWindowPidSet() const
+// 返回当前显示数据对应的窗口归属；历史快照只读取已保存的标记。
+QSet<std::uint32_t> ProcessDock::displayVisibleWindowPidSet(
+    const QSet<std::uint32_t>* const sampledWindowPids) const
 {
-    if (!isProcessActivityTableSnapshotActive()) return collectVisibleWindowPidSet();
+    if (!isProcessActivityTableSnapshotActive())
+    {
+        return sampledWindowPids != nullptr ? *sampledWindowPids : collectVisibleWindowPidSet();
+    }
     QSet<std::uint32_t> result;
     for (const auto& entry : m_activityTableSnapshotRecords)
     {
@@ -12244,7 +12210,7 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildProcessTreeDisplayOrder(
 }
 
 std::unordered_map<std::uint32_t, ProcessDock::FriendlyProcessGroupType>
-ProcessDock::buildFriendlyGroupTypeByPid() const
+ProcessDock::buildFriendlyGroupTypeByPid(const QSet<std::uint32_t>* const sampledWindowPids) const
 {
     const auto& processCache = displayProcessCache();
     // 输入：当前进程缓存。
@@ -12260,7 +12226,7 @@ ProcessDock::buildFriendlyGroupTypeByPid() const
         parentPidByPid[cachePair.second.record.pid] = displayParentPid(cachePair.second.record);
     }
 
-    const QSet<std::uint32_t> visibleWindowPidSet = displayVisibleWindowPidSet();
+    const QSet<std::uint32_t> visibleWindowPidSet = displayVisibleWindowPidSet(sampledWindowPids);
     wchar_t windowsDirectoryBuffer[MAX_PATH]{};
     QString windowsDirectoryPath;
     const UINT windowsDirectoryLength = ::GetWindowsDirectoryW(windowsDirectoryBuffer, MAX_PATH);
@@ -12287,7 +12253,8 @@ ProcessDock::buildFriendlyGroupTypeByPid() const
     return groupTypeByPid;
 }
 
-std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() const
+std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder(
+    const QSet<std::uint32_t>* const sampledWindowPids) const
 {
     const auto& processCache = displayProcessCache();
     // Inputs: the displayed live/historical cache, hidden-item switch, and matching window owners.
@@ -12323,7 +12290,7 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() co
         nodes.push_back(FriendlyNode{ &cachePair.first, &cachePair.second, 0U });
     }
 
-    const QSet<std::uint32_t> visibleWindowPidSet = displayVisibleWindowPidSet();
+    const QSet<std::uint32_t> visibleWindowPidSet = displayVisibleWindowPidSet(sampledWindowPids);
     wchar_t windowsDirectoryBuffer[MAX_PATH]{};
     QString windowsDirectoryPath;
     const UINT windowsDirectoryLength = ::GetWindowsDirectoryW(windowsDirectoryBuffer, MAX_PATH);

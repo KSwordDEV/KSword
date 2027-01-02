@@ -26,6 +26,7 @@ def main():
     header = (root / "Ksword5.1/Ksword5.1/ProcessDock/ProcessDock.h").read_text(encoding="utf-8-sig")
     types = "\n".join(declaration(header, signature) + ";" for signature in (
         "    enum class TableColumn", "    enum class ProcessTableRowKind", "    enum class FriendlyProcessGroupType",
+        "    enum class ProcessVerdictKind",
         "    struct DisplayRow", "    struct ProcessTableRow", "    struct CacheEntry", "    struct ProcessActivityProcessPoint", "    struct ProcessActivitySample"))
     methods = "\n".join(declaration(source, signature).replace("ProcessDock::", "") for signature in (
         "template <typename Destination, typename Source>\nvoid ProcessDock::copyProcessActivityDynamicFields",
@@ -35,11 +36,11 @@ def main():
         "std::vector<ProcessDock::DisplayRow> ProcessDock::buildProcessTreeDisplayOrder(",
         "std::vector<ProcessDock::DisplayRow> ProcessDock::buildActivitySnapshotDisplayOrder() const",
         "const std::unordered_map<std::string, ProcessDock::CacheEntry>& ProcessDock::displayProcessCache() const",
-        "QSet<std::uint32_t> ProcessDock::displayVisibleWindowPidSet() const",
+        "QSet<std::uint32_t> ProcessDock::displayVisibleWindowPidSet(",
         "std::uint32_t ProcessDock::displayParentPid(",
         "std::vector<ProcessDock::DisplayRow> ProcessDock::buildListDisplayOrder() const",
         "std::vector<ProcessDock::DisplayRow> ProcessDock::buildTreeDisplayOrder() const",
-        "std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() const",
+        "std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder(",
         "std::uint32_t ProcessDock::findFriendlyApplicationRootPid(",
         "bool ProcessDock::isFriendlyWindowsSystemProcess(",
         "QString ProcessDock::friendlyGroupTitle(",
@@ -74,7 +75,8 @@ def main():
     environment = dict(os.environ)
     environment["PATH"] = str(args.qt / "bin") + os.pathsep + environment.get("PATH", "")
     subprocess.run([str(exe)], check=True, env=environment)
-    append = declaration(source, "void ProcessDock::appendProcessActivitySample()")
+    # 检查记录仍在历史入队前保存父进程身份。
+    append = declaration(source, "ProcessDock::appendProcessActivitySample()")
     assert "processPoint.parentPid = processRecord.parentPid;" in append
     assert append.index("captureProcessActivityParentIdentities(sample);") < append.index("m_activitySamples.push_back")
     for signature in ("connect(m_friendlyViewCheck,", "connect(m_viewModeCombo,"):

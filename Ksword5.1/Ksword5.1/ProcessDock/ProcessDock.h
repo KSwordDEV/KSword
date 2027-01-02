@@ -748,7 +748,7 @@ private:
     // - 为本轮新发现或上次恢复失败的进程实例恢复用户保存的 CPU 亲和性规则；
     // - 成功或明确不存在规则后完成记账，暂时失败则按有上限的指数退避重试。
     void restorePersistedAffinityForNewProcesses(RefreshResult& refreshResult);
-    void rebuildTable();
+    void rebuildTable(const QSet<std::uint32_t>* sampledWindowPids = nullptr);
     bool shouldRebuildProcessTableForRefresh(bool forceUiRefresh) const;
     void requestAsyncThreadRefresh(bool forceRefresh);
     void rebuildThreadTable();
@@ -772,20 +772,21 @@ private:
     // - 参数 preferThreadTable 为 true 时优先读取线程表；
     // - 返回值：无。
     void showCrossViewDetailForCurrentRow(bool preferThreadTable);
-    std::vector<DisplayRow> buildDisplayOrder() const;
+    std::vector<DisplayRow> buildDisplayOrder(const QSet<std::uint32_t>* sampledWindowPids) const;
     std::vector<DisplayRow> buildTreeDisplayOrder() const;
     static std::vector<DisplayRow> buildProcessTreeDisplayOrder(std::vector<DisplayRow> rows, bool requireParentIdentity);
     std::vector<DisplayRow> buildListDisplayOrder() const;
-    std::vector<DisplayRow> buildFriendlyDisplayOrder() const;
+    std::vector<DisplayRow> buildFriendlyDisplayOrder(const QSet<std::uint32_t>* sampledWindowPids) const;
     // buildFriendlyGroupTypeByPid 作用：
     // - 在任意视图模式下算出每个 PID 的“应用 / 后台进程 / Windows 进程”归类；
     // - 供任务管理器对齐的“类型”列在树状与列表视图下也能给出正确取值；
     // - 只有该列可见时才会被调用，避免为不显示的列做窗口枚举。
     // 返回：PID 到分组类型的映射。
-    std::unordered_map<std::uint32_t, FriendlyProcessGroupType> buildFriendlyGroupTypeByPid() const;
+    std::unordered_map<std::uint32_t, FriendlyProcessGroupType> buildFriendlyGroupTypeByPid(
+        const QSet<std::uint32_t>* sampledWindowPids) const;
     std::vector<DisplayRow> buildActivitySnapshotDisplayOrder() const;
     const std::unordered_map<std::string, CacheEntry>& displayProcessCache() const;
-    QSet<std::uint32_t> displayVisibleWindowPidSet() const;
+    QSet<std::uint32_t> displayVisibleWindowPidSet(const QSet<std::uint32_t>* sampledWindowPids) const;
     std::uint32_t displayParentPid(const ks::process::ProcessRecord& record) const;
     void applyR0ColumnAvailability(const std::vector<DisplayRow>& displayRows);
 
@@ -973,7 +974,7 @@ private:
     bool isProcessListPageVisibleForRecording() const;
     template <typename Destination, typename Source>
     static void copyProcessActivityDynamicFields(Destination& destination, const Source& source);
-    void appendProcessActivitySample();
+    std::optional<QSet<std::uint32_t>> appendProcessActivitySample();
     static void captureProcessActivityParentIdentities(ProcessActivitySample& sample);
     void synchronizeDetailWindowPerformanceHistory(
         ProcessDetailWindow* detailWindow,
@@ -1385,9 +1386,11 @@ private:
         std::unordered_map<std::uint32_t, ksword::ark::ProcessEntry>& kernelProcessByPid,
         const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations,
         const std::function<void(const std::vector<ks::process::ProcessRecord>&)>& userListReady = {});
-    // buildRefreshResult 入参 signatureCheckRequested：本轮是否校验数字签名（详细列可见，
+    // 后台线程根据上轮快照和当前设置构造本轮结果；detailPool 供详情阶段共用。
+    // signatureCheckRequested：本轮是否校验数字签名（详细列可见，
     // 或当前判定筛选需要签名结论）；为 false 时新进程签名保持“待校验”。
     static RefreshResult buildRefreshResult(
+        QThreadPool& detailPool,
         int strategyIndex,
         bool detailModeEnabled,
         bool signatureCheckRequested,
@@ -1614,6 +1617,8 @@ private:
     QSet<QString> m_processIconPathsInFlight; // 已投递后台线程池、尚未回传结果的 EXE 路径集合。
     std::uint64_t m_processIconExtractionGeneration = 0; // 图标任务代次，暂停后使旧任务回传结果失效。
     QThreadPool m_processIconExtractionPool; // 专属图标线程池，避免大量 Shell 查询占满通用后台任务池。
+    // 专属详情线程池，刷新任务保留所有权；空闲线程按 Qt 默认时限过期。
+    std::shared_ptr<QThreadPool> m_processDetailWorkerPool = std::make_shared<QThreadPool>();
     std::unordered_map<std::string, QPointer<ProcessDetailWindow>> m_detailWindowByIdentity; // 详情窗口缓存（同进程复用窗口）。
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_detailWindowLastSyncTimeByIdentity; // 详情窗口最近一次同步时间，避免每轮刷新都触发重型解析。
     std::string m_trackedSelectedIdentityKey; // 稳定选择键：真实进程 identityKey 或 aggregate:展开键，仅用于 UI 恢复。

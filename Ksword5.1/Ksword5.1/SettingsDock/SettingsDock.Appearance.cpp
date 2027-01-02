@@ -10,6 +10,7 @@
 #include "../UI/VerdictGuidanceStrip.h"
 #include "../theme.h"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -17,12 +18,43 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QToolButton>
+
+namespace
+{
+    // 字体选择器的下拉预览：布局使用标准字体，仅在实际绘制某项时解析其预览字体。
+    class FontFamilyPreviewDelegate final : public QStyledItemDelegate
+    {
+    public:
+        using QStyledItemDelegate::QStyledItemDelegate; // 由字体选择器持有委托。
+
+        // 由 Qt 视图调用；输入画笔、布局和模型项，使用当前样式绘制这一行。
+        void paint(QPainter* painter, const QStyleOptionViewItem& option,
+            const QModelIndex& index) const override
+        {
+            QStyleOptionViewItem preview(option); // 保留原布局、选中状态和主题配色。
+            initStyleOption(&preview, index);
+            const QString family = index.data(Qt::UserRole).toString(); // 第 0 项为空，表示系统默认。
+            if (!family.isEmpty())
+            {
+                preview.font.setFamily(family);
+                preview.fontMetrics = QFontMetrics(preview.font, painter->device());
+            }
+
+            // 沿用视图样式，使用控件所属的选中、悬停和禁用配色。
+            QStyle* const style = preview.widget ? preview.widget->style() : QApplication::style();
+            style->drawControl(QStyle::CE_ItemViewItem, &preview, painter, preview.widget);
+        }
+    };
+}
 
 void SettingsDock::initializeAppearanceTab()
 {
@@ -149,6 +181,7 @@ void SettingsDock::initializeAppearanceTab()
     fontLayout->addWidget(fontLabel, 0);
     m_fontCombo = new QComboBox(themeGroupBox);
     m_fontCombo->setMaximumWidth(300); // 字体选择不拉成整列长条，保留明确的控件边界。
+    m_fontCombo->setItemDelegate(new FontFamilyPreviewDelegate(m_fontCombo));
     // 第 0 项 itemData 固定为空字符串；显示文字通过独立刷新函数本地化。
     m_fontCombo->addItem(QString(), QString());
     updateSystemDefaultFontItemText();
@@ -156,11 +189,7 @@ void SettingsDock::initializeAppearanceTab()
     const QStringList fontFamilies = QFontDatabase::families();
     for (const QString& fontFamily : fontFamilies)
     {
-        const int fontIndex = m_fontCombo->count();
         m_fontCombo->addItem(fontFamily, fontFamily);
-        QFont familyPreview = m_fontCombo->font(); // 字体预览沿用正文大小与抗锯齿，只改变家族。
-        familyPreview.setFamily(fontFamily);
-        m_fontCombo->setItemData(fontIndex, familyPreview, Qt::FontRole);
     }
     m_fontCombo->setToolTip(QStringLiteral("选择系统中已安装的字体；点击“应用”后立即生效"));
     languageManager.bindToolTip(
