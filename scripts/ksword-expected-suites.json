@@ -38,7 +38,7 @@
     { "name": "BA semantic events",  "minAssertions": 58 },
     { "name": "BA process details",  "minAssertions": 16 },
     { "name": "BA api decode",       "minAssertions": 34 },
-    { "name": "BA network decode",   "minAssertions": 48 },
+    { "name": "BA network decode",   "minAssertions": 51 },
     { "name": "BA network archive",  "minAssertions": 13 },
     { "name": "BA rule selection",   "minAssertions": 20 },
     { "name": "T memory tamper cross-view", "minAssertions": 40 },

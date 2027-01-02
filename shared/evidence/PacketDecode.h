@@ -32,6 +32,7 @@ namespace Ksword::Evidence::Net
         std::uint16_t sourcePort = 0;       // 源端口。
         std::uint16_t destinationPort = 0;  // 目的端口。
         std::uint32_t sequence = 0;         // TCP 序号；UDP 为 0。
+        std::uint32_t acknowledgment = 0;   // TCP 确认号，只在带 ACK 标志时有意义；UDP 为 0。
         std::uint8_t flags = 0;             // TCP 标志字节；UDP 为 0。
         std::uint32_t payloadLength = 0;    // 按头部声明计算的正文长度，抓包截断时大于 payload 的字节数。
         Bytes payload;                      // 实际保存下来的正文。

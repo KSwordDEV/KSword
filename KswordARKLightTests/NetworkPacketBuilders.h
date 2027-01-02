@@ -45,13 +45,14 @@ inline Data Ipv4(std::uint8_t protocol, bool outbound, const Data& body)
 }
 
 // Tcp：一个 TCP 报文；local、remote 为端口。
-inline Data Tcp(bool outbound, std::uint16_t local, std::uint16_t remote, std::uint32_t sequence, std::uint8_t flags, const Data& payload = {})
+inline Data Tcp(bool outbound, std::uint16_t local, std::uint16_t remote, std::uint32_t sequence, std::uint8_t flags, const Data& payload = {},
+    std::uint32_t acknowledgment = 0)
 {
     Data body; // TCP 头与正文。
     Number(body, outbound ? local : remote, 2);
     Number(body, outbound ? remote : local, 2);
     Number(body, sequence, 4);
-    Number(body, 0, 4);
+    Number(body, acknowledgment, 4);
     Add(body, {0x50, flags, 0xFF, 0xFF, 0, 0, 0, 0});
     Add(body, payload);
     return Ipv4(6, outbound, body);

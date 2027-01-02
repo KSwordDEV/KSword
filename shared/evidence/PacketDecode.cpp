@@ -132,7 +132,7 @@ namespace
         if (out.protocol == 6)
         {
             out.sequence = reader.u32();
-            reader.u32(); // 确认号。
+            out.acknowledgment = reader.u32();
             header = (reader.u8() >> 4) * 4u;
             out.flags = static_cast<std::uint8_t>(reader.u8());
             if (header < 20)
