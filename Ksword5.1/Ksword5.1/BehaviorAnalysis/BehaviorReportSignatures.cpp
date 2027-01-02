@@ -65,6 +65,7 @@ namespace
             }
             auto& signature = data.signatures[found->second];
             signature.pids.insert(hit.event.pid);
+            signature.instances.emplace(hit.event.pid, hit.event.creation);
             if (signature.evidence.size() < kReportSignatureEvidence)
             {
                 signature.evidence.push_back(index);
@@ -91,6 +92,7 @@ namespace
             signature.severity = (std::max)(signature.severity, finding.severity);
             ++signature.count;
             signature.pids.insert(finding.pid);
+            signature.instances.emplace(finding.pid, finding.creation);
             Extend(signature, finding.firstUtc, finding.lastUtc);
             if (!finding.attack.isEmpty() && !signature.attack.contains(finding.attack))
             {

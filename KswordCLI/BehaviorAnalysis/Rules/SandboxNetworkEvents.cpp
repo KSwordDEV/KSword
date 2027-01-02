@@ -32,6 +32,16 @@ void Put(SandboxEventProjection& event, std::initializer_list<std::string_view> 
     }
 }
 
+// PutOrAbsent：与 Put 相同，但值为空时写成“确认不存在”。只用于已经完整读出的消息，没抓全的内容保持未采集。
+void PutOrAbsent(SandboxEventProjection& event, std::initializer_list<std::string_view> names, const std::string& value)
+{
+    Put(event, names, value);
+    for (const auto name : names)
+    {
+        event.data.try_emplace(std::string(name), Text{{}, Quality::Null});
+    }
+}
+
 // FileName：路径最后一段。
 std::string FileName(const std::string& path)
 {
@@ -121,11 +131,13 @@ SandboxNetworkEvent HttpEvent(const Net::Conversation& item, const Net::HttpExch
     Put(event, {"protocol"}, "http");
     Put(event, {"method", "httpMethod"}, request.method);
     Put(event, {"uri", "requestUri"}, request.target);
-    Put(event, {"host"}, request.host);
+    // 头部收完整时，没有出现的头就是确实没有；规则据此判断“直接访问 IP 且没有 User-Agent”。
+    const auto header = request.headBytes != 0 ? &PutOrAbsent : &Put; // 写头字段的方式。
+    header(event, {"host"}, request.host);
     // 网址不带 “http://”：规则库用是否出现协议前缀判断“直接访问 IP”，写上会让每个请求都命中。
     Put(event, {"url"}, request.target.starts_with('/') ? host + request.target : request.target);
-    Put(event, {"userAgent"}, request.userAgent);
-    Put(event, {"requestContentType"}, request.contentType);
+    header(event, {"userAgent"}, request.userAgent);
+    header(event, {"requestContentType"}, request.contentType);
     if (request.contentLength)
     {
         Put(event, {"uploadBytes", "requestBytes", "bodyBytes", "requestBodyBytes"}, std::to_string(*request.contentLength));
@@ -153,8 +165,8 @@ SandboxNetworkEvent TlsEvent(const Net::Conversation& item, const ImageLookup& i
     }
     PutEndpoints(event, item);
     Put(event, {"protocol"}, "tls");
-    Put(event, {"sni", "serverName"}, item.tls->serverName);
-    Put(event, {"alpn"}, alpn);
+    PutOrAbsent(event, {"sni", "serverName"}, item.tls->serverName); // ClientHello 只有完整收到才会解析。
+    PutOrAbsent(event, {"alpn"}, alpn);
     Put(event, {"ja3"}, item.tls->ja3);
     Put(event, {"ja4"}, item.tls->ja4);
     Put(event, {"tlsVersion"}, std::string(Net::TlsVersionText(item.tls->version)));

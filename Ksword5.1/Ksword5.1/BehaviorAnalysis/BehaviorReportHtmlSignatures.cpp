@@ -358,7 +358,7 @@ QString StatTitle(const Writer& writer, const ReportRuleStat& stat)
     return title.isEmpty() ? stat.ruleId : title;
 }
 
-QString SignatureChips(const Writer& writer, const ReportData& data, const quint32 pid)
+QString SignatureChips(const Writer& writer, const ReportData& data, const quint32 pid, const quint64 creation)
 {
     QString chips; // 标签。
     std::size_t shown = 0; // 已输出的标签数。
@@ -366,7 +366,10 @@ QString SignatureChips(const Writer& writer, const ReportData& data, const quint
     for (std::size_t index = 0; index < data.signatures.size(); ++index)
     {
         const auto& signature = data.signatures[index]; // 签名（已按级别排序）。
-        if (!signature.pids.contains(pid))
+        // PID 会被系统重新分配：创建时间都知道时必须一致，否则会把签名算到另一个进程上。
+        const bool involved = creation == 0 ? signature.pids.contains(pid)
+            : signature.instances.contains({pid, creation}) || signature.instances.contains({pid, 0}); // 是否涉及这个进程实例。
+        if (!involved)
         {
             continue;
         }

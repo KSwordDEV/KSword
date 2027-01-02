@@ -55934,6 +55934,7 @@
     "受保护": "受保护",
     "互斥体": "互斥体",
     "系统组件的互斥体": "系统组件的互斥体",
+    "(Default)": "(Default)",
     "network.remoteAddress": "network.remoteAddress",
     "network.remotePort": "network.remotePort",
     "network.socketType": "network.socketType",

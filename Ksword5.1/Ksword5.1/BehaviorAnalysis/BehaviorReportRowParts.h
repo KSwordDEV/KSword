@@ -31,7 +31,7 @@ namespace ks::behavior_analysis::report::rowparts
         QString registryPath;    // registry.path。
         QString registryKey;     // registry.key。
         QString registrySubkey;  // registry.subkey。
-        QString registryValue;   // registry.valueName。
+        QString registryValue;   // registry.valueName；读写默认值时为 kDefaultValueName。
         QString networkHost;     // network.host。
         QString networkObject;   // network.object（请求路径）。
         QString networkMethod;   // network.method（请求方法）。
@@ -56,6 +56,9 @@ namespace ks::behavior_analysis::report::rowparts
 
     // ReadApiParams：从行为观察的参数表读取报告关心的字段；没有观察时全部为空。
     ApiParams ReadApiParams(const SegmentApiClue& api);
+
+    // kDefaultValueName：注册表默认值没有名字，按 Sysmon 的写法显示；导出清单时据此区分键与值。
+    inline constexpr char kDefaultValueName[] = "(Default)";
 
     // RegistryValueText：注册表键与值名拼成与 ETW targetObject 相同的写法（键\值名）。
     QString RegistryValueText(const QString& key, const QString& valueName);

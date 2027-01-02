@@ -142,7 +142,9 @@ ApiParams ReadApiParams(const SegmentApiClue& api)
         {
             if (binding.id == id)
             {
-                params.*(binding.field) = QString::fromStdString(*text).trimmed();
+                // 采到了值名而且是空的，说明操作的是默认值；没有采到值名时字段保持为空。
+                params.*(binding.field) = text->empty() && binding.field == &ApiParams::registryValue
+                    ? QString::fromLatin1(kDefaultValueName) : QString::fromStdString(*text).trimmed();
                 break;
             }
         }
