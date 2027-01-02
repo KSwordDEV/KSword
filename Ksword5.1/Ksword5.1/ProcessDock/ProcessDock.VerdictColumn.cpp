@@ -9,7 +9,9 @@
 // - 本文件只把行上的判定转成显示文字、悬停说明、文字颜色、排序键与导出文字；
 // - 只画着色文字（ks::ui::VerdictTextColor），不画胶囊；不加整行判定底色：
 //   进程表的整行底色已经承担新增（绿）、退出（灰）、仅内核可见（红）与占用热度，判定单元格沿用这些底色。
-// - 判定列可见时刷新需要签名结论，与判定筛选走同一条后台补齐路径（按进程身份缓存）。
+// - 进程列表不再显示判定列，改在进程名前画小图标（绘制在 ProcessDock.cpp 的进程名代理里），
+//   判定、检测结果、发现方式三列只在右侧详情显示；深度检测页仍保留判定列；
+// - 图标始终显示，刷新始终需要签名结论，与判定筛选走同一条后台补齐路径（按进程身份缓存）。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
@@ -23,9 +25,46 @@
 
 bool ProcessDock::processVerdictNeedsSignature() const
 {
-    // 判定筛选需要签名结论（需关注 / 签名不可信 / 无签名），或判定列当前可见：本轮刷新补做签名校验。
-    // 判定列隐藏且筛选不需要签名时，签名校验回到原来的“详细列可见才做”。
-    return processVerdictFilterNeedsSignature() || isProcessColumnVisible(TableColumn::Verdict);
+    // 进程列表在进程名前用小图标标出判定（签名不可信、隐藏、无签名），图标始终显示，
+    // 每轮刷新都需要签名结论；签名校验在后台按进程身份缓存复用，与原先默认显示判定列时的开销相同。
+    return true;
+}
+
+bool ProcessDock::isProcessListDetailOnlyColumn(const TableColumn column)
+{
+    // 判定：改为进程名前的小图标；检测结果、发现方式：大多数进程没有内容，只在右侧详情显示。
+    return column == TableColumn::Verdict || column == TableColumn::DetectionResult
+        || column == TableColumn::DetectionMethods;
+}
+
+void ProcessDock::hideProcessListDetailOnlyColumns()
+{
+    // 输入：进程列表表格；处理：逐列隐藏只在详情显示的列；返回：无。
+    if (m_processTable == nullptr)
+    {
+        return;
+    }
+    for (const TableColumn column : {TableColumn::Verdict, TableColumn::DetectionResult, TableColumn::DetectionMethods})
+    {
+        m_processTable->setColumnHidden(static_cast<int>(column), true);
+    }
+}
+
+QString ProcessDock::processVerdictTooltipSource(const ProcessVerdictKind kind)
+{
+    // 输入：判定种类；返回：悬停说明的中文源串，复用判定筛选标签的说明文字。
+    switch (kind)
+    {
+    case ProcessVerdictKind::Untrusted:
+        return QStringLiteral("有签名，但签名损坏或证书不受信任的进程");
+    case ProcessVerdictKind::Hidden:
+        return QStringLiteral("只在内核枚举或部分进程视图中出现的进程");
+    case ProcessVerdictKind::NoSignature:
+        return QStringLiteral("映像没有签名，也不在系统签名目录中；不计入需关注");
+    default:
+        break;
+    }
+    return QString();
 }
 
 QString ProcessDock::processVerdictSourceText(const ProcessVerdictKind kind)
@@ -127,19 +166,7 @@ std::optional<QVariant> ProcessDock::processVerdictCellData(const ProcessTableRo
     case Qt::ToolTipRole:
     {
         // 悬停说明：复用判定筛选标签的说明文字；可信 / 待检查 / 无法检查不需要额外说明。
-        QString tooltipSource;
-        if (tableRow.verdictKind == ProcessVerdictKind::Untrusted)
-        {
-            tooltipSource = QStringLiteral("有签名，但签名损坏或证书不受信任的进程");
-        }
-        else if (tableRow.verdictKind == ProcessVerdictKind::Hidden)
-        {
-            tooltipSource = QStringLiteral("只在内核枚举或部分进程视图中出现的进程");
-        }
-        else if (tableRow.verdictKind == ProcessVerdictKind::NoSignature)
-        {
-            tooltipSource = QStringLiteral("映像没有签名，也不在系统签名目录中；不计入需关注");
-        }
+        const QString tooltipSource = processVerdictTooltipSource(tableRow.verdictKind); // 说明源串。
         if (tooltipSource.isEmpty())
         {
             return std::nullopt;

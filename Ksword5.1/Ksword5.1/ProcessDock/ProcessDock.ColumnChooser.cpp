@@ -231,7 +231,8 @@ void ProcessDock::setProcessColumnVisible(
 
     // R0-only 列在扩展整轮不可用时不允许手动显示：整列都会是 Unavailable，没有信息量。
     const TableColumn column = static_cast<TableColumn>(columnIndex);
-    if (column == TableColumn::Ram)
+    // 旧 RAM 列与只在详情显示的列（判定、检测结果、发现方式）不接受表格显隐请求。
+    if (column == TableColumn::Ram || isProcessListDetailOnlyColumn(column))
     {
         return;
     }
@@ -313,6 +314,11 @@ void ProcessDock::loadProcessColumnLayoutFromSettings()
         bool parseOk = false;
         const int columnIndex = savedKey.toInt(&parseOk);
         if (!parseOk || columnIndex < 0 || columnIndex >= static_cast<int>(TableColumn::Count))
+        {
+            continue;
+        }
+        // 旧版本保存过的判定、检测结果、发现方式显隐不再恢复：这些列只在右侧详情显示。
+        if (isProcessListDetailOnlyColumn(static_cast<TableColumn>(columnIndex)))
         {
             continue;
         }
@@ -743,7 +749,8 @@ QDialog* ProcessDock::createColumnChooserDialog()
         for (int columnIndex = 0; columnIndex < static_cast<int>(TableColumn::Count); ++columnIndex)
         {
             const TableColumn column = static_cast<TableColumn>(columnIndex);
-            if (column == TableColumn::Ram)
+            // 旧 RAM 列与只在详情显示的列不出现在“选择列”里。
+            if (column == TableColumn::Ram || isProcessListDetailOnlyColumn(column))
             {
                 continue;
             }
