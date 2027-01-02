@@ -1,5 +1,6 @@
 #include "BehaviorPresets.h"
 #include "ProcessMitigationRules.h"
+#include "RuleSelection.h"
 #include "SandboxEventProjection.h"
 
 #ifndef NOMINMAX
@@ -622,6 +623,9 @@ ApiPresetReport AnalyzePresetRows(const ApiPresetDatabase& database, std::span<c
         const bool hasReturnEvidence = returned.has_value() || std::ranges::any_of(fields,
             [](const FieldSample& sample) { return sample.id == "evidence.phase"; }); // 协议核对后才有此字段。
         for (const auto& preset : database.behaviorRules) {
+            if (!preset.enabled) {
+                continue; // 规则选择器停用的规则不求值。
+            }
             if (preset.description.sourceId == "ksword-sandbox" &&
                 database.sandboxOriginalRuleIds.contains(preset.description.sourceRuleId))
             {
@@ -665,6 +669,10 @@ ApiPresetReport AnalyzePresetRows(const ApiPresetDatabase& database, std::span<c
             if (!row.evidence.sandbox)
             {
                 break; // 无同包业务来源时不得靠外置 true 条件命中沙箱规则。
+            }
+            if (!preset.enabled)
+            {
+                continue; // 规则选择器停用的规则不求值。
             }
             if (preset.description.sourceId == "ksword-sandbox" &&
                 database.sandboxOriginalRuleIds.contains(preset.description.sourceRuleId))
@@ -944,8 +952,8 @@ ApiPresetDatabase LoadApiPresetDatabase(const std::filesystem::path& path, bool 
         if (database.error.empty()) {
             // Source data is a separate frozen package.  A missing package does
             // not invalidate the legacy profile; callers see its explicit error.
-            database.sourceRules = LoadSourceRuleDatabase(path.parent_path() / L"behavior_analysis_source_rules.json",
-                {}, requirePublishedSource);
+            ApplySourceRuleSelection(database, LoadSourceRuleDatabase(path.parent_path() / L"behavior_analysis_source_rules.json",
+                {}, requirePublishedSource));
         }
         return database;
     } catch (const std::bad_alloc&) {
@@ -968,13 +976,14 @@ std::shared_ptr<const ApiPresetDatabase> LoadApiPresetDatabase(const std::filesy
         // 旁置来源包也读取真实原字节；仅其准备对象与旧API字节同时相同才复用整库。
         const auto sourceRules = LoadSourceRuleDatabase(
             sourcePath.empty() ? path.parent_path() / L"behavior_analysis_source_rules.json" : sourcePath,
-            cache.database ? cache.database->sourceRules : std::shared_ptr<const SourceRuleDatabase>{}, requirePublishedSource);
-        if (cache.database && cache.bytes && *cache.bytes == bytes && cache.database->sourceRules == sourceRules)
+            cache.database ? cache.database->sourceRulesLoaded : std::shared_ptr<const SourceRuleDatabase>{}, requirePublishedSource);
+        // 比对完整来源包：启用副本每次重建，身份以实际读到的整包为准。
+        if (cache.database && cache.bytes && *cache.bytes == bytes && cache.database->sourceRulesLoaded == sourceRules)
         {
             return cache.database;
         }
         auto parsed = ParseApiPresetDatabase(bytes);
-        if (parsed.error.empty()) parsed.sourceRules = sourceRules;
+        if (parsed.error.empty()) ApplySourceRuleSelection(parsed, sourceRules);
         auto database = std::make_shared<const ApiPresetDatabase>(std::move(parsed));
         if (database->error.empty()) {
             cache.bytes = std::make_shared<const std::string>(std::move(bytes));
@@ -1073,6 +1082,8 @@ ApiPresetDatabase ParseApiPresetDatabase(const std::string_view bytes)
                 return ProfileError(std::move(error));
             }
         }
+        // 规则选择器：停用列表落到各类规则上；写错只记提示，不拒绝整份文件。
+        ApplyApiRuleSelection(json.value, database);
         database.sourceSha256 = SourceSha256(bytes); // 解析与摘要使用同一份原字节，只在完整成功后发布身份。
         if (database.sourceSha256.empty()) {
             return ProfileError("rules-profile-sha256-failed");

@@ -34,6 +34,7 @@
     { "name": "ADDR numeric text",   "minAssertions": 60 },
     { "name": "BA report classify",  "minAssertions": 136 },
     { "name": "BA memory chain",     "minAssertions": 40 },
+    { "name": "BA rule selection",   "minAssertions": 20 },
     { "name": "T memory tamper cross-view", "minAssertions": 40 },
     { "name": "DMA process op plan", "minAssertions": 35 },
     { "name": "ARK risk score",      "minAssertions": 550 },

@@ -2,6 +2,7 @@
 
 #include "OfflineSegmentReader.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresets.h"
+#include <QStringList>
 
 namespace ks::behavior_analysis
 {
@@ -35,6 +36,9 @@ namespace ks::behavior_analysis
         std::optional<Ksword::Evidence::ApiMonitorArchiveSource> archiveSource; // 来自已核验的导入尾记或检查点计划。
         QString presetSet; // 本次回放实际加载的规则集标识。
         QString ruleSourceSha256; // 本次回放实际解析的规则文件字节摘要，不借版本名推断内容。
+        QStringList disabledRules; // 规则文件里停用的规则 ID（规则选择器）。
+        QStringList disabledSources; // 规则文件里停用的来源 ID。
+        qsizetype disabledRuleCount = 0; // 因停用而不运行的规则条数（含来源规则包）。
         QString recordedRulePresetSet; // 已核验采集计划声明的规则集标识，旧档缺失时为空。
         QString recordedRuleSourceSha256; // 采集时计划中的摘要，旧档未知时保持空值。
         QString configError; // 外置规则库加载失败时的诊断。

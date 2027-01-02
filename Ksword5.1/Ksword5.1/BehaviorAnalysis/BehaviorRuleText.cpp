@@ -315,6 +315,23 @@ namespace
             return tr(QStringLiteral("规则分组“%1”里有多条分类规则同时匹配 %2，按文件里先出现的一条处理（%3）"))
                 .arg(group, parts.value(2), code);
         }
+        // 规则选择器的四个提示码：写错的停用项被忽略，其余规则照常运行。
+        if (base == QLatin1String("rules-profile-disable-classification") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("分类规则 %1 决定调用归到哪一类，不能停用，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-disabled-rule-unknown") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("停用列表里的规则 %1 不存在，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-disabled-source-unknown") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("停用列表里的来源 %1 没有对应的规则，已忽略（%2）")).arg(parts.value(1), code);
+        }
+        if (base == QLatin1String("rules-profile-invalid-disabled-list") && parts.size() == 2)
+        {
+            return tr(QStringLiteral("%1 应当是由 ID 组成的列表，格式不对，已忽略（%2）")).arg(parts.value(1), code);
+        }
         return {};
     }
 

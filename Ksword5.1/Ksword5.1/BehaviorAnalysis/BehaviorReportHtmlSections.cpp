@@ -269,6 +269,12 @@ namespace
         const auto orUnknown = [&unknown](const QString& text) { return text.isEmpty() ? unknown : text; };
         writer.raw(QStringLiteral("<p class=\"small\">") + writer.text(writer.tr(QStringLiteral("规则按当前规则文件回放，结果可能与采集时不同。回放规则集：%1（摘要 %2）"))
             .arg(orUnknown(coverage.replayPresetSet), orUnknown(coverage.replaySourceSha256))) + QStringLiteral("</p>\n"));
+        if (coverage.replayDisabledRuleCount > 0)
+        {
+            // 停用的规则不会命中：提醒读者“没有命中”可能是规则被停用了。
+            writer.note(writer.text(writer.tr(QStringLiteral("规则文件停用了 %1 条规则，这些规则没有运行，也不会出现在命中里。停用项见技术信息。"))
+                .arg(coverage.replayDisabledRuleCount)));
+        }
         if (!coverage.replaySourceSha256.isEmpty() && !coverage.recordedSourceSha256.isEmpty()
             && coverage.replaySourceSha256.compare(coverage.recordedSourceSha256, Qt::CaseInsensitive) != 0)
         {

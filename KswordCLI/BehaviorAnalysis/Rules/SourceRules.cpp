@@ -1412,6 +1412,38 @@ std::shared_ptr<const SourceRuleDatabase> LoadSourceRuleDatabase(const std::file
     return database;
 }
 
+// 规则选择器去掉停用规则后重算类别统计；只统计已准备好的 Sigma 规则，与整包加载时同一口径。
+void RecountSourceRuleCategories(SourceRuleDatabase& database)
+{
+    if (!database.preparedSigmaCount)
+    {
+        return; // 手工构造的子集本来就按实际内容计数，不补一个整包统计。
+    }
+    std::size_t sigma = 0; // 剩下的 Sigma 规则条数。
+    bool hasImageLoadRules = false; // 剩下的规则里有没有映像加载类。
+    bool hasFileEventRules = false; // 有没有文件创建类。
+    bool hasRegistrySetRules = false; // 有没有注册表写入类。
+    for (const auto& rule : database.rules)
+    {
+        if (rule.kind != "sigma")
+        {
+            continue;
+        }
+        ++sigma;
+        if (!rule.prepared)
+        {
+            continue;
+        }
+        hasImageLoadRules = hasImageLoadRules || rule.prepared->sigmaEvent == SigmaEvent::ImageLoad;
+        hasFileEventRules = hasFileEventRules || rule.prepared->sigmaEvent == SigmaEvent::FileCreation;
+        hasRegistrySetRules = hasRegistrySetRules || rule.prepared->sigmaEvent == SigmaEvent::RegistrySet;
+    }
+    database.preparedSigmaCount = sigma;
+    database.hasImageLoadRules = hasImageLoadRules;
+    database.hasFileEventRules = hasFileEventRules;
+    database.hasRegistrySetRules = hasRegistrySetRules;
+}
+
 // 保留原默认入口，路径缓冲由Windows模块路径的可表示范围决定，与规则包容量无关。
 std::shared_ptr<const SourceRuleDatabase> LoadSourceRuleDatabase()
 {

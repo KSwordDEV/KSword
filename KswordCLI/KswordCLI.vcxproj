@@ -206,6 +206,7 @@
     <ClCompile Include="BehaviorAnalysis\Cli\NetworkTrafficCommand.cpp" />
     <ClCompile Include="BehaviorAnalysis\Rules\BehaviorPresets.cpp" />
     <ClCompile Include="BehaviorAnalysis\Rules\SourceRules.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\RuleSelection.cpp" />
     <ClCompile Include="BehaviorAnalysis\Rules\SourceRuleRelease.cpp" />
     <ClInclude Include="BehaviorAnalysis\Rules\SourceRuleRelease.h" />
     <ClCompile Include="BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp" />
@@ -485,6 +486,7 @@
     <ClInclude Include="BehaviorAnalysis\Cli\NetworkCaptureCommand.h" />
     <ClInclude Include="BehaviorAnalysis\Cli\NetworkTrafficCommand.h" />
     <ClInclude Include="BehaviorAnalysis\Rules\BehaviorPresets.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\RuleSelection.h" />
     <ClInclude Include="BehaviorAnalysis\Rules\RuleExpression.h" />
     <ClInclude Include="BehaviorAnalysis\Rules\ExpressionVariables.h" />
     <ClInclude Include="BehaviorAnalysis\Rules\RuleVariableCatalog.h" />

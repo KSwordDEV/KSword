@@ -11,9 +11,12 @@
 
 #include <QAbstractTableModel>
 #include <QByteArray>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+
+#include <functional>
 
 namespace ks::behavior_analysis::rules_catalog
 {
@@ -99,10 +102,34 @@ namespace ks::behavior_analysis::rules_catalog
     QString DisplayName(const RuleRow& row);
     // DisplaySummary：按当前语言返回说明文字；没有说明时返回空字符串。
     QString DisplaySummary(const RuleRow& row);
+    // DisplaySourceName：返回来源名称（不带作者），如“KSword 沙箱规则库”“Sigma”；来源开关与停用提示使用。
+    QString DisplaySourceName(const QString& sourceId);
     // DisplaySource：返回“来源”列文字，如“KSword 自带”“Sigma · 作者”。
     QString DisplaySource(const RuleRow& row);
     // DisplaySourceLong：返回详情里的来源全文：名称 · 版本 · 作者 · 许可。
     QString DisplaySourceLong(const RuleRow& row);
+
+    // RuleSelectionState：规则选择器里一条规则的运行状态。
+    enum class RuleSelectionState
+    {
+        Classification, // 分类规则：决定调用归到哪一类，始终运行，不能停用。
+        Enabled,        // 启用。
+        DisabledByRule, // 按规则 ID 停用，可以单独重新启用。
+        DisabledBySource // 整个来源停用，单条不能启用，要在来源开关里启用。
+    };
+
+    // IsClassificationGroup：分组码是否属于分类规则（grouped / by-category）。
+    bool IsClassificationGroup(const QString& group);
+
+    // SelectionIds：停用这条规则时写进 disabledRules 的 ID；原规则另带统一 ID 空间的前缀写法，
+    //               启用时两种写法都要移出。第一个元素是停用时写入的 ID。
+    QStringList SelectionIds(const RuleRow& row);
+
+    // SelectionState：
+    // - 作用：按草稿里的停用列表判断一条规则的运行状态；
+    // - 传入 row：目录行；disabledRules / disabledSources：草稿根对象上的两个停用列表；
+    // - 返回：运行状态，来源停用优先于按 ID 停用。
+    RuleSelectionState SelectionState(const RuleRow& row, const QSet<QString>& disabledRules, const QSet<QString>& disabledSources);
 
     // CatalogModel：规则目录表模型；行数据只保存原目录下标，过滤和排序只重排下标。
     class CatalogModel final : public QAbstractTableModel
@@ -111,13 +138,24 @@ namespace ks::behavior_analysis::rules_catalog
         using QAbstractTableModel::QAbstractTableModel;
         QVector<RuleRow> entries; // 当前范围的目录快照（隐式共享）。
         QVector<int> visible; // 过滤并排序后的原目录下标。
-        QStringList headings; // 四列标题：名称、分类、来源、可否编辑。
+        QStringList headings; // 五列标题：启用、名称、分类、来源、可否编辑。
+        QStringList stateTips; // 启用列四种状态的悬停释义，顺序同 RuleSelectionState；由页面按当前语言填写。
+        QSet<QString> disabledRules; // 草稿里的停用规则 ID，决定启用列的勾选。
+        QSet<QString> disabledSources; // 草稿里的停用来源 ID。
+        // toggled：用户点了启用列的勾选框；参数为原目录下标与新状态（true 为启用）。由页面改写草稿。
+        std::function<void(int entry, bool enabled)> toggled;
 
         // rowCount/columnCount：平面表，不产生子项。
         int rowCount(const QModelIndex& parent = {}) const override;
         int columnCount(const QModelIndex& parent = {}) const override;
-        // data：DisplayRole/ToolTipRole 返回单元格文字，UserRole 返回原目录下标。
+        // data：DisplayRole/ToolTipRole 返回单元格文字，CheckStateRole 返回启用列勾选，UserRole 返回原目录下标。
         QVariant data(const QModelIndex& index, int role) const override;
+        // flags：启用列在可切换时带 ItemIsUserCheckable；分类规则和整源停用的规则不能单条切换。
+        Qt::ItemFlags flags(const QModelIndex& index) const override;
+        // setData：启用列勾选变化时交给 toggled 回调，模型自己不改停用集合（等草稿改写后统一刷新）。
+        bool setData(const QModelIndex& index, const QVariant& value, int role) override;
+        // setSelection：换成草稿里最新的两个停用列表，只刷新启用列。
+        void setSelection(const QSet<QString>& rules, const QSet<QString>& sources);
         // headerData：返回已缓存的当前语言标题。
         QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
         // sort：按列文字重排可见下标，表头点击排序调用。

@@ -749,6 +749,7 @@
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.cpp" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h" />
@@ -1427,6 +1428,7 @@
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresetFields.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleSelection.h" />
     <ClInclude Include="BehaviorAnalysis\LiveEtwCapture.h" />
     <ClInclude Include="BehaviorAnalysis\LiveSampleArchive.h" />
     <ClInclude Include="BehaviorAnalysis\PassiveApiCaptureOwner.h" />
@@ -3088,6 +3090,7 @@
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassify.cpp" />
     <ClCompile Include="..\..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
     <ClCompile Include="..\..\shared\evidence\BehaviorMemoryChain.cpp" />
+    <ClCompile Include="..\..\shared\evidence\RuleSelectionText.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
     <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
   </ItemGroup>
@@ -3152,5 +3155,6 @@
     <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorReportClassify.h" />
     <ClInclude Include="..\..\shared\evidence\BehaviorMemoryChain.h" />
+    <ClInclude Include="..\..\shared\evidence\RuleSelectionText.h" />
   </ItemGroup>
 </Project>

@@ -22,6 +22,7 @@
 #include "../UI/UI_All.h"
 #include "../theme.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -96,6 +97,15 @@ namespace
         filter->addWidget(m_filter, 1);
         ks::ui::NormalizeToolbarRow(filter);
         root->addLayout(filter);
+        // 来源开关：当前范围里出现的每个来源一个勾选框，窄窗自动换行；没有来源时整行隐藏。
+        m_sourceBar = new QWidget(this);
+        m_sourceBar->setObjectName(QStringLiteral("ks_behavior_rules_sources"));
+        auto* sourceLayout = new ks::ui::FlowLayout(m_sourceBar, 0, 8, 6); // 来源开关排布。
+        m_sourceLabel = new QLabel(m_sourceBar);
+        ks::ui::StyleParameterSecondaryText(m_sourceLabel);
+        sourceLayout->addWidget(m_sourceLabel);
+        m_sourceBar->hide();
+        root->addWidget(m_sourceBar);
         m_catalogIdentity = Label(this);
         root->addWidget(m_catalogIdentity);
 
@@ -111,9 +121,12 @@ namespace
         m_table->verticalHeader()->hide();
         m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
         m_table->horizontalHeader()->setStretchLastSection(true);
-        m_table->setColumnWidth(0, 320);
-        m_table->setColumnWidth(1, 120);
-        m_table->setColumnWidth(2, 200);
+        m_table->setColumnWidth(0, 56);
+        m_table->setColumnWidth(1, 320);
+        m_table->setColumnWidth(2, 120);
+        m_table->setColumnWidth(3, 200);
+        // 启用列勾选：模型只转交，由本页改写草稿里的停用列表。
+        m_model->toggled = [this](int entry, bool enabled) { toggleRule(entry, enabled); };
         m_fields = new ks::ui::StructuredFieldView(splitter);
         splitter->addWidget(m_table);
         splitter->addWidget(m_fields);
@@ -122,8 +135,8 @@ namespace
         ks::ui::ResultTableCapabilities capabilities; // 复制、搜索和列选择沿用共享能力。
         capabilities.actionBar = ks::ui::TableActionBarMode::None;
         capabilities.headerClickSorting = true;
-        tableHost->bindModel(m_table->model(), {{0, QStringLiteral("name")}, {1, QStringLiteral("group")},
-            {2, QStringLiteral("source")}, {3, QStringLiteral("editable")}}, capabilities);
+        tableHost->bindModel(m_table->model(), {{0, QStringLiteral("enabled")}, {1, QStringLiteral("name")},
+            {2, QStringLiteral("group")}, {3, QStringLiteral("source")}, {4, QStringLiteral("editable")}}, capabilities);
         m_details = ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_fields, this, splitter, m_table, m_fields);
         // 自适应详情：条件满足时规则详情显示在主窗口右侧面板（标题“详情 · 管理行为规则”），否则仍在下方折叠；
         // 下方的条件编辑区在分隔器之外，始终留在页面里。
@@ -322,12 +335,19 @@ namespace
         m_intro->setText(sourceText(QStringLiteral("规则在监控时自动运行。修改保存后对新开始的监控生效；在项目页选中采样后点“用规则分析”可回放。")));
         m_jsonWindow->setWindowTitle(sourceText(QStringLiteral("编辑行为规则 JSON")));
         m_scope->setItemText(0, sourceText(QStringLiteral("当前规则")));
-        m_scope->setItemText(1, sourceText(QStringLiteral("来源规则（Sigma/YARA，只读）")));
-        m_scope->setToolTip(sourceText(QStringLiteral("来源规则是监控时一并加载的第三方规则，只能查看")));
+        m_scope->setItemText(1, sourceText(QStringLiteral("来源规则（Sigma/YARA）")));
+        m_scope->setToolTip(sourceText(QStringLiteral("来源规则是监控时一并加载的第三方规则，条件只能查看，可以停用")));
         m_filter->setPlaceholderText(sourceText(QStringLiteral("搜索规则名称、分类、来源或作者")));
-        m_model->headings = {sourceText(QStringLiteral("名称")), sourceText(QStringLiteral("分类")),
+        m_model->headings = {sourceText(QStringLiteral("启用")), sourceText(QStringLiteral("名称")), sourceText(QStringLiteral("分类")),
             sourceText(QStringLiteral("来源")), sourceText(QStringLiteral("可否编辑"))};
-        emit m_model->headerDataChanged(Qt::Horizontal, 0, 3);
+        // 启用列四种状态的释义，顺序同 RuleSelectionState。
+        m_model->stateTips = {
+            sourceText(QStringLiteral("分类规则决定每条调用归到哪一类，始终运行，不能停用")),
+            sourceText(QStringLiteral("勾选表示这条规则会运行；取消勾选即停用，保存规则后生效")),
+            sourceText(QStringLiteral("已停用，不会运行；勾选后重新启用，保存规则后生效")),
+            sourceText(QStringLiteral("整个来源“%1”已停用；在列表上方的来源开关里启用"))};
+        emit m_model->headerDataChanged(Qt::Horizontal, 0, 4);
+        m_sourceLabel->setText(sourceText(QStringLiteral("按来源启用：")));
         m_save->setText(sourceText(QStringLiteral("保存规则")));
         m_discard->setText(sourceText(QStringLiteral("放弃修改")));
         m_full->setText(sourceText(QStringLiteral("编辑 JSON（高级）")));
@@ -365,6 +385,7 @@ namespace
             }
         }
         renderStatus();
+        sourceBar();
         select();
     }
 
@@ -434,8 +455,15 @@ namespace
         m_identity->setToolTip(m_profile);
         m_jsonIdentity->setText(identity);
 
-        // 2) 目录说明：数量、只读说明或加载失败原因。
+        // 2) 目录说明：数量、停用条数、只读说明或加载失败原因。
         QString catalog; // 目录说明文字。
+        qsizetype disabled = 0; // 当前范围里已停用的规则数（按草稿里的停用列表）。
+        for (const auto& scopeRow : scopeRows())
+        {
+            const auto selection = rules_catalog::SelectionState(scopeRow, m_model->disabledRules, m_model->disabledSources); // 运行状态。
+            disabled += selection == rules_catalog::RuleSelectionState::DisabledByRule ||
+                selection == rules_catalog::RuleSelectionState::DisabledBySource ? 1 : 0;
+        }
         if (!sourceScope)
         {
             if (!m_catalog.valid && busy)
@@ -452,6 +480,10 @@ namespace
                     [](const RuleRow& row) { return row.editable; }); // 可编辑规则数。
                 catalog = sourceText(QStringLiteral("共 %1 条规则，其中 %2 条可编辑。"))
                     .arg(m_catalog.configured.size()).arg(static_cast<qlonglong>(editable));
+                if (disabled > 0)
+                {
+                    catalog += QLatin1Char(' ') + sourceText(QStringLiteral("%1 条已停用，不会运行。")).arg(disabled);
+                }
                 if (!current)
                 {
                     catalog += QLatin1Char('\n') + sourceText(QStringLiteral("JSON 已修改，列表显示的是上次检查通过的规则。"));
@@ -473,8 +505,12 @@ namespace
         }
         else
         {
-            catalog = sourceText(QStringLiteral("共 %1 条来源规则，只能查看。作者、许可和原文链接见详情。"))
+            catalog = sourceText(QStringLiteral("共 %1 条来源规则，条件只能查看，可以停用。作者、许可和原文链接见详情。"))
                 .arg(m_catalog.sources.size());
+            if (disabled > 0)
+            {
+                catalog += QLatin1Char(' ') + sourceText(QStringLiteral("%1 条已停用，不会运行。")).arg(disabled);
+            }
         }
         m_catalogIdentity->setText(catalog);
 
@@ -486,7 +522,7 @@ namespace
         }
         else if (sourceScope)
         {
-            m_conditionIdentity->setText(sourceText(QStringLiteral("条件（只读）：来源规则只能查看，可打开原文或原规则页面。")));
+            m_conditionIdentity->setText(sourceText(QStringLiteral("条件（只读）：来源规则的条件只能查看，可打开原文或原规则页面。")));
         }
         else if (!row->editable)
         {
@@ -523,6 +559,7 @@ namespace
             button->setToolTip(busy ? busyTip : button->accessibleName());
         }
         m_scope->setEnabled(!busy);
+        m_sourceBar->setEnabled(!busy);
         m_condition->setEnabled(!busy && current && !sourceScope && row && row->editable);
         m_json->setReadOnly(busy);
         if (busy)
@@ -545,6 +582,7 @@ namespace
         m_details->prepareDataRebuild();
         const auto& source = scopeRows(); // 当前范围目录。
         m_model->publish(source, m_filter->text());
+        sourceBar();
         int restore = -1; // 仍可见的原选中行。
         for (int index = 0; index < m_model->visible.size(); ++index)
         {
@@ -616,9 +654,27 @@ namespace
         ks::ui::FieldDocument document; // 详情唯一规范文档。
         document.title = rules_catalog::DisplayName(row);
         const auto summary = rules_catalog::DisplaySummary(row); // 当前语言说明。
+        // 运行状态按草稿里的停用列表显示，与启用列一致。
+        QString running; // 运行状态文字。
+        switch (rules_catalog::SelectionState(row, m_model->disabledRules, m_model->disabledSources))
+        {
+        case rules_catalog::RuleSelectionState::Classification:
+            running = sourceText(QStringLiteral("始终运行（分类规则）"));
+            break;
+        case rules_catalog::RuleSelectionState::Enabled:
+            running = sourceText(QStringLiteral("会运行"));
+            break;
+        case rules_catalog::RuleSelectionState::DisabledByRule:
+            running = sourceText(QStringLiteral("已停用"));
+            break;
+        case rules_catalog::RuleSelectionState::DisabledBySource:
+            running = sourceText(QStringLiteral("已停用（整个来源“%1”停用）")).arg(rules_catalog::DisplaySourceName(row.sourceId));
+            break;
+        }
         document.section(QStringLiteral("规则"))
             .field(QStringLiteral("名称"), rules_catalog::DisplayName(row))
             .field(QStringLiteral("说明"), summary.isEmpty() ? sourceText(QStringLiteral("无")) : summary)
+            .field(QStringLiteral("运行状态"), running)
             .field(QStringLiteral("分类"), BehaviorRuleGroupText(row.group));
         if (!row.evidence.isEmpty())
         {

@@ -65,6 +65,7 @@ struct ApiPresetDefinition {
     ApiPresetBehavior description; // 目录和命中共用的规则说明。
     std::string predicate; // 规则文件中的 UTF-8 谓词。
     PreparedPredicate prepared; // 装载时校验，分段时复用。
+    bool enabled = true; // 规则选择器：false 表示被 disabledRules/disabledSources 停用，留在目录里但不求值。
 };
 
 struct SandboxRuleDisplayText {
@@ -88,6 +89,13 @@ struct ApiPresetDatabase {
     std::set<std::string> sandboxOriginalRuleIds; // 同来源原ID优先，兼容转换不能重复发布或回退未知结果。
     std::shared_ptr<const SourceRuleDatabase> sourceRules; // Sigma/YARA source IR, frozen beside the legacy profile.
     std::map<std::string, SandboxRuleDisplayText, std::less<>> sandboxDisplayText; // 以原ID索引的显示文案，随数据库冻结。
+    // 规则选择器（RuleSelection.h）：规则文件根对象上的 disabledRules / disabledSources。
+    // sandboxOriginalRules 与 sourceRules 只含启用的规则（求值用）；完整列表另存，供目录显示与缓存比对。
+    std::shared_ptr<const std::vector<SandboxBehaviorRulePtr>> sandboxOriginalCatalog; // 全部原规则（含停用）。
+    std::shared_ptr<const SourceRuleDatabase> sourceRulesLoaded; // 实际读到的完整来源包（含停用）。
+    std::vector<std::string> disabledRules; // 文件里写的停用规则 ID（去重、保持文件顺序、已去掉分类规则）。
+    std::vector<std::string> disabledSources; // 文件里写的停用来源 ID（去重、保持文件顺序）。
+    std::size_t disabledRuleCount = 0; // 因停用而不运行的规则条数（含来源规则包）。
 };
 
 // 输入冻结数据库及原身份，返回产品显示文本；未配置覆盖时逐字段沿用来源原文，不改身份或条件。

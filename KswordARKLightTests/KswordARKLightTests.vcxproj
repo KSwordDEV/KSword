@@ -87,6 +87,8 @@
     <ClCompile Include="..\shared\evidence\BehaviorReportClassifyNetwork.cpp" />
     <ClCompile Include="BehaviorMemoryChainTests.cpp" />
     <ClCompile Include="..\shared\evidence\BehaviorMemoryChain.cpp" />
+    <ClCompile Include="RuleSelectionTextTests.cpp" />
+    <ClCompile Include="..\shared\evidence\RuleSelectionText.cpp" />
     <ClCompile Include="MemoryTamperCrossViewTests.cpp" />
     <ClCompile Include="DmaProcessOpPlanTests.cpp" />
     <ClCompile Include="..\shared\evidence\DmaProcessOpPlan.cpp" />
